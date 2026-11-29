@@ -870,6 +870,9 @@ async def test_google_adk_instrumentor(
     assert call_llm_attributes0.pop("gcp.vertex.agent.invocation_id", None)
     _pop_adk_schema_call_llm_attributes(call_llm_attributes0)
     assert call_llm_attributes0.pop("gen_ai.request.model", None) == "gemini-2.0-flash"
+    assert (
+        call_llm_attributes0.pop("gen_ai.response.model", "gemini-2.0-flash") == "gemini-2.0-flash"
+    )
     assert call_llm_attributes0.pop("gen_ai.usage.input_tokens", None) == 107
     assert call_llm_attributes0.pop("gen_ai.usage.output_tokens", None) == 6
     call_llm_attributes0.pop("gen_ai.response.finish_reasons", None)
@@ -992,6 +995,9 @@ async def test_google_adk_instrumentor(
     assert call_llm_attributes1.pop("gcp.vertex.agent.invocation_id", None)
     _pop_adk_schema_call_llm_attributes(call_llm_attributes1)
     assert call_llm_attributes1.pop("gen_ai.request.model", None) == "gemini-2.0-flash"
+    assert (
+        call_llm_attributes1.pop("gen_ai.response.model", "gemini-2.0-flash") == "gemini-2.0-flash"
+    )
     assert call_llm_attributes1.pop("gen_ai.usage.input_tokens", None) == 141
     assert call_llm_attributes1.pop("gen_ai.usage.output_tokens", None) == 24
     call_llm_attributes1.pop("gen_ai.response.finish_reasons", None)
@@ -1143,6 +1149,9 @@ async def test_google_adk_instrumentor_multi_tool_call(
     assert call_llm_attributes0.pop("gcp.vertex.agent.invocation_id", None)
     _pop_adk_schema_call_llm_attributes(call_llm_attributes0)
     assert call_llm_attributes0.pop("gen_ai.request.model", None) == "gemini-2.5-flash"
+    assert (
+        call_llm_attributes0.pop("gen_ai.response.model", "gemini-2.5-flash") == "gemini-2.5-flash"
+    )
     assert call_llm_attributes0.pop("gen_ai.usage.input_tokens", None) == 136
     # Output tokens include reasoning tokens.
     assert call_llm_attributes0.pop("gen_ai.usage.output_tokens", None) == 92
@@ -1271,6 +1280,9 @@ async def test_google_adk_instrumentor_multi_tool_call(
     assert call_llm_attributes1.pop("gcp.vertex.agent.invocation_id", None)
     _pop_adk_schema_call_llm_attributes(call_llm_attributes1)
     assert call_llm_attributes1.pop("gen_ai.request.model", None) == "gemini-2.5-flash"
+    assert (
+        call_llm_attributes1.pop("gen_ai.response.model", "gemini-2.5-flash") == "gemini-2.5-flash"
+    )
     assert call_llm_attributes1.pop("gen_ai.usage.input_tokens", None) == 194
     assert call_llm_attributes1.pop("gen_ai.usage.output_tokens", None) == 15
     call_llm_attributes1.pop("gen_ai.response.finish_reasons", None)
@@ -1415,6 +1427,9 @@ async def test_google_adk_instrumentor_multi_tool_call(
     assert call_llm_attributes2.pop("gcp.vertex.agent.invocation_id", None)
     _pop_adk_schema_call_llm_attributes(call_llm_attributes2)
     assert call_llm_attributes2.pop("gen_ai.request.model", None) == "gemini-2.5-flash"
+    assert (
+        call_llm_attributes2.pop("gen_ai.response.model", "gemini-2.5-flash") == "gemini-2.5-flash"
+    )
     assert call_llm_attributes2.pop("gen_ai.usage.input_tokens", None) == 250
     assert call_llm_attributes2.pop("gen_ai.usage.output_tokens", None) == 43
     call_llm_attributes2.pop("gen_ai.response.finish_reasons", None)
@@ -1670,6 +1685,9 @@ async def test_google_adk_instrumentor_multi_agent(
     assert call_llm_attributes0.pop("gcp.vertex.agent.invocation_id", None)
     _pop_adk_schema_call_llm_attributes(call_llm_attributes0)
     assert call_llm_attributes0.pop("gen_ai.request.model", None) == "gemini-2.0-flash"
+    assert (
+        call_llm_attributes0.pop("gen_ai.response.model", "gemini-2.0-flash") == "gemini-2.0-flash"
+    )
     assert call_llm_attributes0.pop("gen_ai.usage.input_tokens", None) == 323
     assert call_llm_attributes0.pop("gen_ai.usage.output_tokens", None) == 11
     call_llm_attributes0.pop("gen_ai.response.finish_reasons", None)
@@ -1846,6 +1864,9 @@ async def test_google_adk_instrumentor_multi_agent(
     assert call_llm_attributes1.pop("gcp.vertex.agent.invocation_id", None)
     _pop_adk_schema_call_llm_attributes(call_llm_attributes1)
     assert call_llm_attributes1.pop("gen_ai.request.model", None) == "gemini-2.0-flash"
+    assert (
+        call_llm_attributes1.pop("gen_ai.response.model", "gemini-2.0-flash") == "gemini-2.0-flash"
+    )
     assert call_llm_attributes1.pop("gen_ai.usage.input_tokens", None) == 453
     assert call_llm_attributes1.pop("gen_ai.usage.output_tokens", None) == 6
     call_llm_attributes1.pop("gen_ai.response.finish_reasons", None)
@@ -2022,6 +2043,9 @@ async def test_google_adk_instrumentor_multi_agent(
     assert call_llm_attributes2.pop("gcp.vertex.agent.invocation_id", None)
     _pop_adk_schema_call_llm_attributes(call_llm_attributes2)
     assert call_llm_attributes2.pop("gen_ai.request.model", None) == "gemini-2.0-flash"
+    assert (
+        call_llm_attributes2.pop("gen_ai.response.model", "gemini-2.0-flash") == "gemini-2.0-flash"
+    )
     assert call_llm_attributes2.pop("gen_ai.usage.input_tokens", None) == 487
     assert call_llm_attributes2.pop("gen_ai.usage.output_tokens", None) == 25
     call_llm_attributes2.pop("gen_ai.response.finish_reasons", None)
@@ -2237,6 +2261,9 @@ async def test_google_adk_instrumentor_image_artifacts(
     assert call_llm_attributes.pop("gcp.vertex.agent.invocation_id", None)
     _pop_adk_schema_call_llm_attributes(call_llm_attributes)
     assert call_llm_attributes.pop("gen_ai.request.model", None) == "gemini-2.0-flash"
+    assert (
+        call_llm_attributes.pop("gen_ai.response.model", "gemini-2.0-flash") == "gemini-2.0-flash"
+    )
     assert call_llm_attributes.pop("gen_ai.usage.input_tokens", None) == 608
     assert call_llm_attributes.pop("gen_ai.usage.output_tokens", None) == 115
     call_llm_attributes.pop("gen_ai.response.finish_reasons", None)
