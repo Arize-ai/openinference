@@ -423,6 +423,62 @@ def test_get_genai_attributes_maps_tool_span_attributes() -> None:
     }
 
 
+def test_get_genai_attributes_prefers_json_input_over_tool_definition_for_tool_arguments() -> None:
+    openinference_attributes = {
+        SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.TOOL.value,
+        SpanAttributes.TOOL_NAME: "lookup_weather",
+        SpanAttributes.INPUT_VALUE: '{"city": "Denver"}',
+        SpanAttributes.INPUT_MIME_TYPE: OpenInferenceMimeTypeValues.JSON.value,
+        SpanAttributes.TOOL_PARAMETERS: (
+            '{"type": "object", "properties": {"city": {"type": "string"}}}'
+        ),
+    }
+
+    genai_attributes = get_genai_attributes(openinference_attributes)
+
+    assert _load_json_attribute(genai_attributes, GenAIAttributes.GEN_AI_TOOL_CALL_ARGUMENTS) == {
+        "city": "Denver"
+    }
+
+
+def test_get_genai_attributes_falls_back_to_tool_parameters_for_text_tool_input() -> None:
+    openinference_attributes = {
+        SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.TOOL.value,
+        SpanAttributes.TOOL_NAME: "lookup_weather",
+        SpanAttributes.INPUT_VALUE: "Denver",
+        SpanAttributes.TOOL_PARAMETERS: '{"city": "Denver"}',
+    }
+
+    genai_attributes = get_genai_attributes(openinference_attributes)
+
+    assert _load_json_attribute(genai_attributes, GenAIAttributes.GEN_AI_TOOL_CALL_ARGUMENTS) == {
+        "city": "Denver"
+    }
+
+
+def test_oi_tracer_tool_decorator_exports_call_arguments_not_the_schema(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    tracer = OITracer(
+        tracer_provider.get_tracer(__name__),
+        TraceConfig(enable_genai_semconv=True),
+    )
+
+    @tracer.tool
+    def get_weather(city: str) -> str:
+        """Look up the weather."""
+        return "sunny"
+
+    get_weather("Denver")
+
+    attributes = dict(in_memory_span_exporter.get_finished_spans()[0].attributes or {})
+    assert json.loads(str(attributes[GenAIAttributes.GEN_AI_TOOL_CALL_ARGUMENTS])) == {
+        "city": "Denver"
+    }
+    assert "properties" in json.loads(str(attributes[SpanAttributes.TOOL_PARAMETERS]))
+
+
 @pytest.mark.parametrize(
     ("output_value", "expected_result"),
     [

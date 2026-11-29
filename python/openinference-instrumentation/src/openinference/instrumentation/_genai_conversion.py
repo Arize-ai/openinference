@@ -1027,6 +1027,12 @@ def _with_default_tool_type(tool_definition: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _get_tool_call_arguments(attributes: Mapping[str, AttributeValue]) -> Optional[str]:
+    # A JSON object in input.value holds the arguments of this call. tool.parameters is the
+    # tool's definition for most writers, so it is read only when input.value has no object.
+    input_arguments = _maybe_parse_json(attributes.get(SpanAttributes.INPUT_VALUE))
+    if isinstance(input_arguments, Mapping):
+        return safe_json_dumps(input_arguments)
+
     if SpanAttributes.TOOL_PARAMETERS in attributes:
         return _serialize_jsonish_attribute_value(attributes[SpanAttributes.TOOL_PARAMETERS])
 
