@@ -1,5 +1,20 @@
 # @arizeai/openinference-instrumentation-bedrock-agent-runtime
 
+## 1.2.10
+
+### Patch Changes
+
+- Updated dependencies [15a4c5e]
+  - @arizeai/openinference-semantic-conventions@2.18.0
+  - @arizeai/openinference-core@2.9.1
+
+## 1.2.9
+
+### Patch Changes
+
+- Updated dependencies [5f72487]
+  - @arizeai/openinference-core@2.9.0
+
 ## 1.2.8
 
 ### Patch Changes

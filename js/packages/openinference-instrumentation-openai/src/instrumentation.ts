@@ -72,6 +72,8 @@ import {
   getResponsesOutputImageAttributes,
   getResponsesOutputMessagesAttributes,
   getResponsesUsageAttributes,
+  stringifyResponse,
+  stringifyResponseCreateParams,
 } from "./responsesAttributes";
 import { assertUnreachable, getNumberProperty, isString } from "./typeUtils";
 import { VERSION } from "./version";
@@ -384,6 +386,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
             attributes: {
               [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
               [SemanticConventions.LLM_MODEL_NAME]: body.model,
+              [SemanticConventions.LLM_REQUEST_MODEL_NAME]: body.model,
               [SemanticConventions.INPUT_VALUE]: JSON.stringify(body),
               [SemanticConventions.INPUT_MIME_TYPE]: MimeType.JSON,
               [SemanticConventions.LLM_INVOCATION_PARAMETERS]: JSON.stringify(invocationParameters),
@@ -422,6 +425,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
                 [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
                 // Override the model from the value sent by the server
                 [SemanticConventions.LLM_MODEL_NAME]: result.model,
+                [SemanticConventions.LLM_RESPONSE_MODEL_NAME]: result.model,
                 ...getChatCompletionLLMOutputMessagesAttributes(result),
                 ...getChatCompletionFinishReasonAttributes(result),
                 ...getUsageAttributes(result),
@@ -462,6 +466,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
             attributes: {
               [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
               [SemanticConventions.LLM_MODEL_NAME]: body.model,
+              [SemanticConventions.LLM_REQUEST_MODEL_NAME]: body.model,
               [SemanticConventions.LLM_INVOCATION_PARAMETERS]: JSON.stringify(invocationParameters),
               [SemanticConventions.LLM_SYSTEM]: LLMSystem.OPENAI,
               [SemanticConventions.LLM_PROVIDER]: getLLMProvider(this),
@@ -492,6 +497,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
                 [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
                 // Override the model from the value sent by the server
                 [SemanticConventions.LLM_MODEL_NAME]: result.model,
+                [SemanticConventions.LLM_RESPONSE_MODEL_NAME]: result.model,
                 ...getCompletionOutputValueAndMimeType(result),
                 ...getUsageAttributes(result),
               });
@@ -586,7 +592,8 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
               attributes: {
                 [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
                 [SemanticConventions.LLM_MODEL_NAME]: body.model,
-                [SemanticConventions.INPUT_VALUE]: JSON.stringify(body),
+                [SemanticConventions.LLM_REQUEST_MODEL_NAME]: body.model,
+                [SemanticConventions.INPUT_VALUE]: stringifyResponseCreateParams(body),
                 [SemanticConventions.INPUT_MIME_TYPE]: MimeType.JSON,
                 [SemanticConventions.LLM_INVOCATION_PARAMETERS]:
                   JSON.stringify(invocationParameters),
@@ -620,10 +627,11 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
                   return;
                 }
                 span.setAttributes({
-                  [SemanticConventions.OUTPUT_VALUE]: JSON.stringify(result),
+                  [SemanticConventions.OUTPUT_VALUE]: stringifyResponse(result),
                   [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
                   // Override the model from the value sent by the server
                   [SemanticConventions.LLM_MODEL_NAME]: result.model,
+                  [SemanticConventions.LLM_RESPONSE_MODEL_NAME]: result.model,
                   ...getResponsesOutputMessagesAttributes(result),
                   ...getResponsesOutputImageAttributes({ response: result, body }),
                   ...getResponsesUsageAttributes(result),
@@ -744,6 +752,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
           attributes: {
             [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
             [SemanticConventions.LLM_MODEL_NAME]: body.model ?? undefined,
+            [SemanticConventions.LLM_REQUEST_MODEL_NAME]: body.model ?? undefined,
             ...getInputAttributes({ value: JSON.stringify(requestBody), mimeType: MimeType.JSON }),
             [SemanticConventions.LLM_INVOCATION_PARAMETERS]: JSON.stringify(invocationParameters),
             [SemanticConventions.LLM_SYSTEM]: LLMSystem.OPENAI,
@@ -1004,7 +1013,7 @@ async function consumeImagesStreamEvents({
   span,
   getUploadAttributes,
 }: {
-  stream: AsyncIterable<ImagesStreamEvent>;
+  stream: Stream<ImagesStreamEvent>;
   span: Span;
   getUploadAttributes: () => Attributes;
 }) {
@@ -1024,7 +1033,8 @@ async function consumeImagesStreamEvents({
         ...getCompletedImageEventAttributes(completedEvents),
       });
       span.setStatus({ code: SpanStatusCode.OK });
-    } else {
+    } else if (!stream.controller.signal.aborted) {
+      // An aborted request ends the stream without a completed image, but without an error either
       span.setStatus({ code: SpanStatusCode.ERROR });
     }
   } catch (error) {
@@ -1467,10 +1477,15 @@ async function consumeChatCompletionStreamChunks(stream: Stream<ChatCompletionCh
   const toolAndFunctionCallAttributes: Attributes = {};
   const getToolCallIndex = createStreamToolCallIndexResolver();
   let finishReason: string | undefined;
+  // The model that served the stream, which every chunk repeats
+  let responseModel: string | undefined;
   let streamFailed = false;
   let streamError: unknown;
   try {
     for await (const chunk of stream) {
+      if (chunk.model) {
+        responseModel = chunk.model;
+      }
       // With `stream_options.include_usage`, the final chunk carries the request's
       // usage and an empty `choices` array, so read it before the guard below.
       if (chunk.usage) {
@@ -1515,6 +1530,11 @@ async function consumeChatCompletionStreamChunks(stream: Stream<ChatCompletionCh
   };
   if (finishReason) {
     attributes[SemanticConventions.LLM_FINISH_REASON] = finishReason;
+  }
+  if (responseModel) {
+    // Override the model from the value sent by the server
+    attributes[SemanticConventions.LLM_MODEL_NAME] = responseModel;
+    attributes[SemanticConventions.LLM_RESPONSE_MODEL_NAME] = responseModel;
   }
   // Add the tool and function call attributes
   for (const [key, value] of Object.entries(toolAndFunctionCallAttributes)) {

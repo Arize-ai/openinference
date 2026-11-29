@@ -1,5 +1,20 @@
 # @arizeai/openinference-instrumentation-bedrock
 
+## 0.5.12
+
+### Patch Changes
+
+- Updated dependencies [15a4c5e]
+  - @arizeai/openinference-semantic-conventions@2.18.0
+  - @arizeai/openinference-core@2.9.1
+
+## 0.5.11
+
+### Patch Changes
+
+- Updated dependencies [5f72487]
+  - @arizeai/openinference-core@2.9.0
+
 ## 0.5.10
 
 ### Patch Changes
