@@ -1,8 +1,9 @@
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Type
 
 import openai
 import pytest
 from openai.types.responses import Response, ResponseUsage
+from pydantic import BaseModel
 
 from openinference.instrumentation.openai._response_accumulator import _ResponsesAccumulator
 from openinference.instrumentation.openai._response_attributes_extractor import (
@@ -13,7 +14,11 @@ from openinference.semconv.trace import SpanAttributes
 
 # Newer SDKs require extra token-detail fields; fill every required one with 0.
 def _details(model: Any, **given: int) -> Dict[str, int]:
-    return {name: given.get(name, 0) for name in model.model_fields}
+    return {
+        name: given.get(name, 0)
+        for name, field in model.model_fields.items()
+        if field.is_required()
+    }
 
 
 def _response(status: str, **extra: Any) -> Dict[str, Any]:
@@ -59,12 +64,14 @@ def _event(event_type: str, response: Dict[str, Any]) -> Any:
         ResponseIncompleteEvent,
     )
 
-    cls = {
+    classes: Dict[str, Type[BaseModel]] = {
         "response.completed": ResponseCompletedEvent,
         "response.incomplete": ResponseIncompleteEvent,
         "response.failed": ResponseFailedEvent,
-    }[event_type]
-    return cls.model_validate({"type": event_type, "sequence_number": 9, "response": response})
+    }
+    return classes[event_type].model_validate(
+        {"type": event_type, "sequence_number": 9, "response": response}
+    )
 
 
 def _attributes(events: List[Any]) -> Dict[str, Any]:
