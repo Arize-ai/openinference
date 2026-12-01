@@ -29,6 +29,7 @@ from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
 
 from openinference.instrumentation import safe_json_dumps
 from openinference.semconv.trace import (
+    EmbeddingAttributes,
     MessageAttributes,
     MessageContentAttributes,
     OpenInferenceMimeTypeValues,
@@ -277,8 +278,29 @@ def get_attributes(gen_ai_attrs: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]
     """
     yield from _extract_agent_attributes(gen_ai_attrs)
     yield from _extract_common_attributes(gen_ai_attrs)
+    if gen_ai_attrs.get(GEN_AI_OPERATION_NAME) == GenAiOperationNameValues.EMBEDDINGS.value:
+        yield from _extract_embedding_attributes(gen_ai_attrs)
     yield from _extract_llm_attributes(gen_ai_attrs)
     yield from _extract_tool_attributes(gen_ai_attrs)
+
+
+def _extract_embedding_attributes(gen_ai_attrs: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
+    if isinstance(model := gen_ai_attrs.get(GEN_AI_REQUEST_MODEL), str):
+        yield SpanAttributes.EMBEDDING_MODEL_NAME, model
+
+    # Pydantic AI can record the input texts without recording the vectors.
+    prefix = SpanAttributes.EMBEDDING_EMBEDDINGS
+    inputs = _parse_json_value(gen_ai_attrs.get("inputs"))
+    if isinstance(inputs, list):
+        for index, text in enumerate(inputs):
+            if isinstance(text, str):
+                yield f"{prefix}.{index}.{EmbeddingAttributes.EMBEDDING_TEXT}", text
+
+    vectors = _parse_json_value(gen_ai_attrs.get("embeddings"))
+    if isinstance(vectors, list):
+        for index, vector in enumerate(vectors):
+            if isinstance(vector, list) and all(type(v) in (int, float) for v in vector):
+                yield f"{prefix}.{index}.{EmbeddingAttributes.EMBEDDING_VECTOR}", vector
 
 
 def _extract_common_attributes(gen_ai_attrs: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
