@@ -1,3 +1,4 @@
+import asyncio
 import json
 import warnings
 from dataclasses import dataclass
@@ -50,6 +51,7 @@ from openinference.instrumentation import (
     ToolCall,
     ToolCallFunction,
     TraceConfig,
+    get_attributes_from_context,
     get_decision_attributes,
     get_llm_attributes,
     get_output_attributes,
@@ -2413,6 +2415,445 @@ class TestTracerLLMDecorator:
         attributes = dict(event.attributes or {})
         assert attributes["exception.type"] == "ValueError"
         assert attributes["exception.message"] == "Something went wrong"
+
+
+class TestDecoratorsOnGenerators:
+    @pytest.mark.parametrize(
+        "decorator_name, span_kind",
+        [
+            pytest.param("chain", OpenInferenceSpanKindValues.CHAIN.value, id="chain"),
+            pytest.param("agent", OpenInferenceSpanKindValues.AGENT.value, id="agent"),
+            pytest.param("retriever", OpenInferenceSpanKindValues.RETRIEVER.value, id="retriever"),
+            pytest.param("reranker", OpenInferenceSpanKindValues.RERANKER.value, id="reranker"),
+            pytest.param("guardrail", OpenInferenceSpanKindValues.GUARDRAIL.value, id="guardrail"),
+            pytest.param("evaluator", OpenInferenceSpanKindValues.EVALUATOR.value, id="evaluator"),
+        ],
+    )
+    def test_sync_generator_span_covers_body_and_records_yielded_items(
+        self,
+        decorator_name: str,
+        span_kind: str,
+        in_memory_span_exporter: InMemorySpanExporter,
+        tracer: OITracer,
+    ) -> None:
+        decorator: Callable[[Callable[..., Any]], Callable[..., Any]]
+        decorator = getattr(tracer, decorator_name)
+
+        @decorator
+        def stream(input: str) -> Generator[str, None, None]:
+            for token in ("a", "b"):
+                with tracer.start_as_current_span("child"):
+                    pass
+                yield token
+
+        assert list(stream("input")) == ["a", "b"]
+
+        spans = in_memory_span_exporter.get_finished_spans()
+        assert [span.name for span in spans] == ["child", "child", "stream"]
+        *children, span = spans
+        for child in children:
+            assert child.parent is not None
+            assert child.parent.span_id == span.context.span_id
+        assert span.parent is None
+        assert span.status.is_ok
+        attributes = dict(span.attributes or {})
+        assert attributes.pop(OPENINFERENCE_SPAN_KIND) == span_kind
+        assert attributes.pop(INPUT_MIME_TYPE) == TEXT
+        assert attributes.pop(INPUT_VALUE) == "input"
+        assert attributes.pop(OUTPUT_MIME_TYPE) == JSON
+        assert attributes.pop(OUTPUT_VALUE) == json.dumps(["a", "b"])
+        assert not attributes
+
+    @pytest.mark.parametrize(
+        "decorator_name, span_kind",
+        [
+            pytest.param("chain", OpenInferenceSpanKindValues.CHAIN.value, id="chain"),
+            pytest.param("agent", OpenInferenceSpanKindValues.AGENT.value, id="agent"),
+        ],
+    )
+    async def test_async_generator_span_covers_body_and_records_yielded_items(
+        self,
+        decorator_name: str,
+        span_kind: str,
+        in_memory_span_exporter: InMemorySpanExporter,
+        tracer: OITracer,
+    ) -> None:
+        decorator: Callable[[Callable[..., Any]], Callable[..., Any]]
+        decorator = getattr(tracer, decorator_name)
+
+        @decorator
+        async def astream(input: str) -> AsyncGenerator[str, None]:
+            for token in ("a", "b"):
+                with tracer.start_as_current_span("child"):
+                    await asyncio.sleep(0)
+                yield token
+
+        assert [token async for token in astream("input")] == ["a", "b"]
+
+        spans = in_memory_span_exporter.get_finished_spans()
+        assert [span.name for span in spans] == ["child", "child", "astream"]
+        *children, span = spans
+        for child in children:
+            assert child.parent is not None
+            assert child.parent.span_id == span.context.span_id
+        assert span.status.is_ok
+        attributes = dict(span.attributes or {})
+        assert attributes.pop(OPENINFERENCE_SPAN_KIND) == span_kind
+        assert attributes.pop(INPUT_MIME_TYPE) == TEXT
+        assert attributes.pop(INPUT_VALUE) == "input"
+        assert attributes.pop(OUTPUT_MIME_TYPE) == JSON
+        assert attributes.pop(OUTPUT_VALUE) == json.dumps(["a", "b"])
+        assert not attributes
+
+    async def test_async_generator_tool(
+        self,
+        in_memory_span_exporter: InMemorySpanExporter,
+        tracer: OITracer,
+    ) -> None:
+        @tracer.tool
+        async def search(query: str) -> AsyncGenerator[str, None]:
+            with tracer.start_as_current_span("child"):
+                await asyncio.sleep(0)
+            yield "result"
+
+        assert [result async for result in search("query")] == ["result"]
+
+        child, span = in_memory_span_exporter.get_finished_spans()
+        assert child.parent is not None
+        assert child.parent.span_id == span.context.span_id
+        assert span.name == "search"
+        assert span.status.is_ok
+        attributes = dict(span.attributes or {})
+        assert attributes.pop(OPENINFERENCE_SPAN_KIND) == TOOL
+        assert attributes.pop(INPUT_MIME_TYPE) == JSON
+        assert attributes.pop(INPUT_VALUE) == json.dumps({"query": "query"})
+        assert attributes.pop(TOOL_NAME) == "search"
+        assert isinstance(tool_parameters := attributes.pop(TOOL_PARAMETERS), str)
+        assert json.loads(tool_parameters)["properties"] == {"query": {"type": "string"}}
+        assert attributes.pop(OUTPUT_MIME_TYPE) == JSON
+        assert attributes.pop(OUTPUT_VALUE) == json.dumps(["result"])
+        assert not attributes
+
+    def test_sync_generator_does_not_leak_span_into_consumer(
+        self,
+        in_memory_span_exporter: InMemorySpanExporter,
+        tracer: OITracer,
+    ) -> None:
+        @tracer.chain
+        def stream(input: str) -> Generator[str, None, None]:
+            yield "a"
+            yield "b"
+
+        with tracer.start_as_current_span("request") as request_span:
+            for _ in stream("input"):
+                assert get_current_span() is request_span
+                with tracer.start_as_current_span("consumer"):
+                    pass
+
+        spans = {span.name: span for span in in_memory_span_exporter.get_finished_spans()}
+        request_span_id = spans["request"].context.span_id
+        for name in ("consumer", "stream"):
+            parent = spans[name].parent
+            assert parent is not None
+            assert parent.span_id == request_span_id
+
+    def test_sync_generator_closed_early_ends_span_with_partial_output(
+        self,
+        in_memory_span_exporter: InMemorySpanExporter,
+        tracer: OITracer,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        cleaned_up = []
+
+        @tracer.chain
+        def stream(input: str) -> Generator[str, None, None]:
+            try:
+                yield "a"
+                yield "b"
+            finally:
+                with tracer.start_as_current_span("cleanup"):
+                    cleaned_up.append(True)
+
+        generator = stream("input")
+        assert next(generator) == "a"
+        assert not in_memory_span_exporter.get_finished_spans()
+        generator.close()
+
+        assert cleaned_up == [True]
+        assert "Failed to detach context" not in caplog.text
+        cleanup_span, span = in_memory_span_exporter.get_finished_spans()
+        assert cleanup_span.parent is not None
+        assert cleanup_span.parent.span_id == span.context.span_id
+        assert span.status.status_code == StatusCode.UNSET
+        assert not span.events
+        assert dict(span.attributes or {})[OUTPUT_VALUE] == json.dumps(["a"])
+
+    async def test_async_generator_closed_early_from_another_task_ends_span(
+        self,
+        in_memory_span_exporter: InMemorySpanExporter,
+        tracer: OITracer,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        @tracer.agent
+        async def astream(input: str) -> AsyncGenerator[str, None]:
+            yield "a"
+            yield "b"
+
+        with tracer.start_as_current_span("request") as request_span:
+            generator = astream("input")
+            async for _ in generator:
+                break
+            assert get_current_span() is request_span
+            with tracer.start_as_current_span("after-break"):
+                pass
+
+        async def close() -> None:
+            await generator.aclose()
+
+        await asyncio.create_task(close())  # how the event loop finalizes abandoned generators
+
+        assert "Failed to detach context" not in caplog.text
+        spans = {span.name: span for span in in_memory_span_exporter.get_finished_spans()}
+        assert set(spans) == {"request", "after-break", "astream"}
+        request_span_id = spans["request"].context.span_id
+        for name in ("after-break", "astream"):
+            parent = spans[name].parent
+            assert parent is not None
+            assert parent.span_id == request_span_id
+        span = spans["astream"]
+        assert span.status.status_code == StatusCode.UNSET
+        assert dict(span.attributes or {})[OUTPUT_VALUE] == json.dumps(["a"])
+
+    def test_unhandled_exception_in_sync_generator(
+        self,
+        in_memory_span_exporter: InMemorySpanExporter,
+        tracer: OITracer,
+    ) -> None:
+        @tracer.chain
+        def stream(input: str) -> Generator[str, None, None]:
+            yield "a"
+            raise ValueError("error message")
+
+        with pytest.raises(ValueError, match="error message"):
+            list(stream("input"))
+
+        spans = in_memory_span_exporter.get_finished_spans()
+        assert len(spans) == 1
+        span = spans[0]
+        assert span.status.status_code == StatusCode.ERROR
+        assert span.status.description == "ValueError: error message"
+        assert len(span.events) == 1
+        assert span.events[0].name == "exception"
+        assert dict(span.attributes or {})[OUTPUT_VALUE] == json.dumps(["a"])
+
+    async def test_unhandled_exception_in_async_generator(
+        self,
+        in_memory_span_exporter: InMemorySpanExporter,
+        tracer: OITracer,
+    ) -> None:
+        @tracer.chain
+        async def astream(input: str) -> AsyncGenerator[str, None]:
+            yield "a"
+            raise ValueError("error message")
+
+        with pytest.raises(ValueError, match="error message"):
+            async for _ in astream("input"):
+                pass
+
+        spans = in_memory_span_exporter.get_finished_spans()
+        assert len(spans) == 1
+        span = spans[0]
+        assert span.status.status_code == StatusCode.ERROR
+        assert span.status.description == "ValueError: error message"
+        assert len(span.events) == 1
+        assert span.events[0].name == "exception"
+        assert dict(span.attributes or {})[OUTPUT_VALUE] == json.dumps(["a"])
+
+    def test_sync_generator_forwards_sent_values_and_return_value(
+        self,
+        in_memory_span_exporter: InMemorySpanExporter,
+        tracer: OITracer,
+    ) -> None:
+        @tracer.chain
+        def accumulate(input: str) -> Generator[int, int, str]:
+            total = 0
+            while total < 3:
+                total += yield total
+            return "done"
+
+        generator = accumulate("input")
+        assert next(generator) == 0
+        assert generator.send(1) == 1
+        with pytest.raises(StopIteration) as stop:
+            generator.send(2)
+        assert stop.value.value == "done"
+
+        spans = in_memory_span_exporter.get_finished_spans()
+        assert len(spans) == 1
+        assert spans[0].status.is_ok
+        assert dict(spans[0].attributes or {})[OUTPUT_VALUE] == json.dumps([0, 1])
+
+    def test_suppress_tracing(
+        self,
+        in_memory_span_exporter: InMemorySpanExporter,
+        tracer: OITracer,
+    ) -> None:
+        @tracer.chain
+        def stream(input: str) -> Generator[str, None, None]:
+            with tracer.start_as_current_span("child"):
+                pass
+            yield "a"
+
+        with suppress_tracing():
+            assert list(stream("input")) == ["a"]
+
+        assert not in_memory_span_exporter.get_finished_spans()
+
+    def test_invalid_arguments_raise_at_call_and_unstarted_generator_creates_no_span(
+        self,
+        in_memory_span_exporter: InMemorySpanExporter,
+        tracer: OITracer,
+    ) -> None:
+        @tracer.chain
+        def stream(input: str) -> Generator[str, None, None]:
+            yield input
+
+        with pytest.raises(TypeError):
+            stream()  # type: ignore[call-arg]
+        generator = stream("input")
+        generator.close()
+
+        assert not in_memory_span_exporter.get_finished_spans()
+
+    async def test_using_session_around_async_generator(
+        self,
+        in_memory_span_exporter: InMemorySpanExporter,
+        tracer: OITracer,
+    ) -> None:
+        @using_session("session-id")
+        @tracer.agent
+        async def astream(input: str) -> AsyncGenerator[str, None]:
+            with tracer.start_as_current_span("child"):
+                await asyncio.sleep(0)
+            yield "a"
+
+        assert [token async for token in astream("input")] == ["a"]
+
+        child, span = in_memory_span_exporter.get_finished_spans()
+        assert span.name == "astream"
+        assert child.parent is not None
+        assert child.parent.span_id == span.context.span_id
+        assert dict(span.attributes or {})[SESSION_ID] == "session-id"
+        assert dict(child.attributes or {})[SESSION_ID] == "session-id"
+
+    def test_using_session_inside_sync_generator(
+        self,
+        in_memory_span_exporter: InMemorySpanExporter,
+        tracer: OITracer,
+    ) -> None:
+        @tracer.chain
+        def stream(input: str) -> Generator[str, None, None]:
+            with using_session("session-id"):
+                with tracer.start_as_current_span("child"):
+                    pass
+                yield "a"
+
+        assert list(stream("input")) == ["a"]
+        assert not dict(get_attributes_from_context())
+
+        child, span = in_memory_span_exporter.get_finished_spans()
+        assert child.parent is not None
+        assert child.parent.span_id == span.context.span_id
+        assert dict(child.attributes or {})[SESSION_ID] == "session-id"
+        assert SESSION_ID not in dict(span.attributes or {})
+
+    def test_decision_sync_generator(
+        self,
+        in_memory_span_exporter: InMemorySpanExporter,
+        tracer: OITracer,
+    ) -> None:
+        @tracer.decision
+        def rank(input: str) -> Generator[str, None, None]:
+            with tracer.start_as_current_span("child"):
+                pass
+            yield "option-1"
+            yield "option-2"
+
+        generator = rank("input")
+        assert next(generator) == "option-1"
+        assert not get_current_span().get_span_context().is_valid
+        assert list(generator) == ["option-2"]
+
+        child, span = in_memory_span_exporter.get_finished_spans()
+        assert child.parent is not None
+        assert child.parent.span_id == span.context.span_id
+        assert span.status.is_ok
+        attributes = dict(span.attributes or {})
+        assert attributes.pop(OPENINFERENCE_SPAN_KIND) == DECISION
+        assert attributes.pop(INPUT_MIME_TYPE) == JSON
+        assert attributes.pop(INPUT_VALUE) == json.dumps({"input": "input"})
+        assert attributes.pop(OUTPUT_MIME_TYPE) == JSON
+        assert attributes.pop(OUTPUT_VALUE) == json.dumps(["option-1", "option-2"])
+        assert not attributes
+
+    def test_llm_sync_generator_does_not_leak_span_into_consumer(
+        self,
+        in_memory_span_exporter: InMemorySpanExporter,
+        tracer: OITracer,
+    ) -> None:
+        @tracer.llm
+        def llm_stream(input: str) -> Generator[str, None, None]:
+            with tracer.start_as_current_span("child"):
+                pass
+            yield "a"
+            yield "b"
+
+        generator = llm_stream("input")
+        assert next(generator) == "a"
+        assert not get_current_span().get_span_context().is_valid
+        with tracer.start_as_current_span("consumer"):
+            pass
+        assert list(generator) == ["b"]
+
+        spans = {span.name: span for span in in_memory_span_exporter.get_finished_spans()}
+        assert spans["consumer"].parent is None
+        child_parent = spans["child"].parent
+        assert child_parent is not None
+        assert child_parent.span_id == spans["llm_stream"].context.span_id
+        assert spans["llm_stream"].status.is_ok
+
+    async def test_llm_async_generator_abandoned_after_break_does_not_leak_span(
+        self,
+        in_memory_span_exporter: InMemorySpanExporter,
+        tracer: OITracer,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        @tracer.llm
+        async def llm_astream(input: str) -> AsyncGenerator[str, None]:
+            for token in "abc":
+                yield token
+
+        with tracer.start_as_current_span("request") as request_span:
+            generator = llm_astream("input")
+            async for _ in generator:
+                break
+            assert get_current_span() is request_span
+            with tracer.start_as_current_span("after-break"):
+                pass
+
+        async def close() -> None:
+            await generator.aclose()
+
+        await asyncio.create_task(close())  # how the event loop finalizes abandoned generators
+
+        assert "Failed to detach context" not in caplog.text
+        spans = {span.name: span for span in in_memory_span_exporter.get_finished_spans()}
+        after_break_parent = spans["after-break"].parent
+        assert after_break_parent is not None
+        assert after_break_parent.span_id == spans["request"].context.span_id
+        llm_span = spans["llm_astream"]
+        assert llm_span.status.status_code == StatusCode.UNSET
+        assert dict(llm_span.attributes or {})[OUTPUT_VALUE] == json.dumps(["a"])
 
 
 class TestTracerDecisionDecorator:
