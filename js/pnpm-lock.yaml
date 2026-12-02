@@ -868,6 +868,9 @@ importers:
       '@types/node':
         specifier: ^20.14.11
         version: 20.19.23
+      nock:
+        specifier: ^14.0.17
+        version: 14.0.17
       typescript:
         specifier: ^7.0.2
         version: 7.0.2

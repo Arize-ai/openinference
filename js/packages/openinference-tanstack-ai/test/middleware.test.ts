@@ -208,7 +208,10 @@ describe("openInferenceMiddleware", () => {
     expect(secondLLMSpan?.name).toBe("ai.llm 2");
     expect(inputMessage(1, SemanticConventions.MESSAGE_ROLE)).toBe("assistant");
     expect(
-      inputMessage(1, `${SemanticConventions.MESSAGE_TOOL_CALLS}.0.${SemanticConventions.TOOL_CALL_ID}`),
+      inputMessage(
+        1,
+        `${SemanticConventions.MESSAGE_TOOL_CALLS}.0.${SemanticConventions.TOOL_CALL_ID}`,
+      ),
     ).toBe("call-1");
     expect(inputMessage(2, SemanticConventions.MESSAGE_ROLE)).toBe("tool");
     expect(inputMessage(2, SemanticConventions.MESSAGE_TOOL_CALL_ID)).toBe("call-1");
@@ -404,7 +407,9 @@ describe("openInferenceMiddleware", () => {
     expect(llmSpan.attributes[SemanticConventions.INPUT_VALUE]).toBe("__REDACTED__");
     expect(llmSpan.attributes[SemanticConventions.OUTPUT_VALUE]).toBe("__REDACTED__");
     expect(
-      llmSpan.attributes[`${SemanticConventions.LLM_INPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_CONTENT}`],
+      llmSpan.attributes[
+        `${SemanticConventions.LLM_INPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_CONTENT}`
+      ],
     ).toBeUndefined();
   });
 
