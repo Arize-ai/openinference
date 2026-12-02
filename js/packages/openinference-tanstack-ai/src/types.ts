@@ -53,6 +53,8 @@ export type RequestState = {
   currentLLMSpan?: CurrentLLMSpanState;
   /** How many LLM spans this run has started, used to number them. */
   llmSpanCount: number;
+  /** When the run started, in epoch milliseconds. */
+  startTime: number;
 };
 
 /**

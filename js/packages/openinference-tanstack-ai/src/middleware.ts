@@ -48,6 +48,7 @@ import {
 } from "./converters";
 import type {
   OpenInferenceTanStackAIMiddlewareOptions,
+  CurrentLLMSpanState,
   RequestState,
   TracedToolRegistry,
 } from "./types";
@@ -134,18 +135,68 @@ function endOpenToolSpans({
  * Ends the spans of a run that paused at an interrupt, such as a tool call
  * waiting for approval.
  *
- * TanStack calls no terminal hook for a paused run: its last chunk is a
- * `RUN_FINISHED` with an `interrupt` outcome. Resuming starts a new `chat()`
- * run, which gets its own AGENT span in the same session. A model call that
- * was opened but not sent before the pause ends with an unset status.
+ * The last chunk of a paused run is a `RUN_FINISHED` with an `interrupt`
+ * outcome. TanStack calls `onFinish` after it for a pending tool call, but no
+ * terminal hook for an `onInterruptBoundary` pause, so the spans are ended at
+ * the chunk. Resuming starts a new `chat()` run, which gets its own AGENT
+ * span. A model call that was opened but not sent before the pause ends with
+ * an unset status.
  *
- * @param state - The paused run.
+ * @param params - The paused run.
+ * @param params.state - The spans of the run.
+ * @param params.ctx - The middleware context of the run.
  */
-function endPausedRun(state: RequestState) {
+function endPausedRun({ state, ctx }: { state: RequestState; ctx: ChatMiddlewareContext }) {
   endCurrentLLMSpan({ state, status: { code: SpanStatusCode.UNSET } });
   endOpenToolSpans({ state, status: { code: SpanStatusCode.UNSET } });
-  state.agentSpan.setStatus({ code: SpanStatusCode.OK });
-  state.agentSpan.end();
+  endAgentSpan({
+    state,
+    content: ctx.accumulatedContent,
+    duration: Date.now() - state.startTime,
+  });
+}
+
+/**
+ * Ends the AGENT span of a run that finished or paused.
+ *
+ * @param params - The run and its result.
+ * @param params.state - The spans of the run.
+ * @param params.content - The text the run produced.
+ * @param params.duration - How long the run took, in milliseconds.
+ */
+function endAgentSpan({
+  state,
+  content,
+  duration,
+}: {
+  state: RequestState;
+  content: string;
+  duration: number;
+}) {
+  const { agentSpan } = state;
+  if (content.length > 0) {
+    agentSpan.setAttributes(getOutputAttributes(content));
+  }
+  agentSpan.setAttribute("tanstack.ai.duration_ms", duration);
+  agentSpan.setStatus({ code: SpanStatusCode.OK });
+  agentSpan.end();
+}
+
+/**
+ * Records a failed model call on its LLM span: the exception event and the
+ * error message the span ends with. A call already marked as failed is left
+ * as it is, so the exception is recorded once.
+ *
+ * @param params - The model call and its error.
+ * @param params.llmState - The LLM span of the failed call.
+ * @param params.error - The error the call failed with.
+ */
+function recordModelError({ llmState, error }: { llmState: CurrentLLMSpanState; error: Error }) {
+  if (isDefined(llmState.outcome?.errorMessage)) {
+    return;
+  }
+  llmState.span.recordException(error);
+  llmState.outcome = { errorMessage: error.message };
 }
 
 /**
@@ -370,9 +421,7 @@ function recordChunk({ state, chunk }: { state: RequestState; chunk: StreamChunk
       break;
     }
     case EventType.RUN_ERROR: {
-      const errorMessage = chunk.error?.message ?? chunk.message;
-      llmState.span.recordException(new Error(errorMessage));
-      llmState.outcome = { errorMessage };
+      recordModelError({ llmState, error: new Error(chunk.error?.message ?? chunk.message) });
       break;
     }
   }
@@ -464,6 +513,7 @@ export function openInferenceMiddleware({
             agentSpan,
             toolSpans: new Map(),
             llmSpanCount: 0,
+            startTime: Date.now(),
           });
         },
       });
@@ -506,10 +556,28 @@ export function openInferenceMiddleware({
             chunk.type === EventType.RUN_FINISHED && chunk.outcome?.type === "interrupt";
           if (isPause) {
             requestStates.delete(ctx);
-            endPausedRun(state);
+            endPausedRun({ state, ctx });
             return;
           }
           recordChunk({ state, chunk });
+        },
+      });
+    },
+
+    // TanStack drops the `RUN_ERROR` of a model call that a middleware retries
+    // with `ctx.retry()`, so `onChunk` never sees it. This hook records the
+    // error before the retry starts the next LLM span. With an `onModelError`
+    // hook present, TanStack holds each call's `RUN_STARTED` until the call
+    // yields its next chunk; the stream is otherwise unchanged.
+    onModelError(ctx, error) {
+      runSafely({
+        hookName: "onModelError",
+        run: () => {
+          const llmState = requestStates.get(ctx)?.currentLLMSpan;
+          if (!isDefined(llmState)) {
+            return;
+          }
+          recordModelError({ llmState, error: new Error(error.error?.message ?? error.message) });
         },
       });
     },
@@ -618,13 +686,7 @@ export function openInferenceMiddleware({
               message: "The run finished before the tool returned",
             },
           });
-          const { agentSpan } = state;
-          if (info.content.length > 0) {
-            agentSpan.setAttributes(getOutputAttributes(info.content));
-          }
-          agentSpan.setAttribute("tanstack.ai.duration_ms", info.duration);
-          agentSpan.setStatus({ code: SpanStatusCode.OK });
-          agentSpan.end();
+          endAgentSpan({ state, content: info.content, duration: info.duration });
         },
       });
     },
@@ -665,6 +727,9 @@ export function openInferenceMiddleware({
             error: info.error,
             fallback: "TanStack AI run failed",
           });
+          if (isDefined(state.currentLLMSpan) && info.error instanceof Error) {
+            recordModelError({ llmState: state.currentLLMSpan, error: info.error });
+          }
           endCurrentLLMSpan({ state, status: { code: SpanStatusCode.ERROR, message } });
           endOpenToolSpans({ state, status: { code: SpanStatusCode.ERROR, message } });
           const { agentSpan } = state;

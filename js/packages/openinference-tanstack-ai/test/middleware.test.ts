@@ -1,4 +1,4 @@
-import { context, trace, type Tracer } from "@opentelemetry/api";
+import { context, SpanKind, trace, type Tracer } from "@opentelemetry/api";
 import { suppressTracing } from "@opentelemetry/core";
 import {
   InMemorySpanExporter,
@@ -391,9 +391,43 @@ describe("openInferenceMiddleware", () => {
       const finishedSpanNames = exporter.getFinishedSpans().map((span) => span.name);
       expect(startedSpanNames).toContain("ai.chat");
       expect(finishedSpanNames.sort()).toEqual([...startedSpanNames].sort());
-      expect(getOnlySpanOfKind(OpenInferenceSpanKind.AGENT).status.code).toBe(1);
+      const agentSpan = getOnlySpanOfKind(OpenInferenceSpanKind.AGENT);
+      expect(agentSpan.status.code).toBe(1);
+      expect(agentSpan.attributes["tanstack.ai.duration_ms"]).toBeGreaterThanOrEqual(0);
+      expect(agentSpan.attributes[SemanticConventions.OUTPUT_VALUE]).toBe(
+        pausePhase === "afterModel" ? "Hello." : undefined,
+      );
     },
   );
+
+  it("ends every span when a tool call waits for approval", async () => {
+    const approvalTool = toolDefinition({
+      name: "get_weather",
+      description: "Get the weather for a city",
+      inputSchema: z.object({ city: z.string() }),
+      needsApproval: true,
+    }).server(async () => ({ forecast: "Sunny" }));
+    const adapter = fakeText();
+    adapter.setResponses([
+      { text: "Let me check.", toolCalls: [{ name: "get_weather", input: { city: "Paris" } }] },
+    ]);
+
+    await drain(
+      chat({
+        adapter,
+        threadId: "thread-1",
+        messages: USER_MESSAGES,
+        tools: [approvalTool],
+        middleware: [openInferenceMiddleware({ tracer })],
+      }),
+    );
+
+    const agentSpan = getOnlySpanOfKind(OpenInferenceSpanKind.AGENT);
+    expect(agentSpan.status.code).toBe(1);
+    expect(agentSpan.attributes[SemanticConventions.OUTPUT_VALUE]).toBe("Let me check.");
+    expect(agentSpan.attributes["tanstack.ai.duration_ms"]).toBeGreaterThanOrEqual(0);
+    expect(getOnlySpanOfKind(OpenInferenceSpanKind.LLM).ended).toBe(true);
+  });
 
   it("makes the TOOL span active for a tool call resumed from the conversation", async () => {
     const adapter = fakeText();
@@ -549,7 +583,133 @@ describe("openInferenceMiddleware", () => {
     ).toBeUndefined();
   });
 
-  it("creates no spans when tracing is suppressed", async () => {
+  it("records the model names, cached tokens and the CLIENT kind on LLM spans", async () => {
+    const adapter = fakeText({ model: "fake-model", cache: true });
+    adapter.setResponses([
+      { toolCalls: [{ name: "get_weather", input: { city: "Paris" } }] },
+      { text: "Sunny." },
+    ]);
+
+    await drain(
+      chat({
+        adapter,
+        threadId: "thread-1",
+        messages: USER_MESSAGES,
+        tools: [weatherTool],
+        middleware: [openInferenceMiddleware({ tracer })],
+      }),
+    );
+
+    const llmSpans = getSpansOfKind(OpenInferenceSpanKind.LLM);
+    expect(llmSpans).toHaveLength(2);
+    for (const span of llmSpans) {
+      expect(span.kind).toBe(SpanKind.CLIENT);
+      expect(span.attributes).toMatchObject({
+        [SemanticConventions.LLM_REQUEST_MODEL_NAME]: "fake-model",
+        [SemanticConventions.LLM_RESPONSE_MODEL_NAME]: "fake-model",
+      });
+    }
+    const secondCall = llmSpans[1]!.attributes;
+    expect(
+      secondCall[SemanticConventions.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ],
+    ).toBeGreaterThan(0);
+    expect(
+      secondCall[SemanticConventions.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE],
+    ).toBeDefined();
+  });
+
+  it("records the error of a model call that another middleware retries", async () => {
+    const adapter = fakeText();
+    adapter.setResponses([{ error: "The model is overloaded" }, { text: "Hello." }]);
+    const retryOnce: ChatMiddleware = {
+      name: "retry-once",
+      onModelError: (ctx) => {
+        if (adapter.state.callCount === 1) {
+          ctx.retry();
+        }
+      },
+    };
+
+    await drain(
+      chat({
+        adapter,
+        threadId: "thread-1",
+        messages: USER_MESSAGES,
+        middleware: [openInferenceMiddleware({ tracer }), retryOnce],
+      }),
+    );
+
+    const [failedCall, retriedCall] = getSpansOfKind(OpenInferenceSpanKind.LLM);
+    expect(failedCall?.status).toMatchObject({ code: 2, message: "The model is overloaded" });
+    expect(failedCall?.events.map((event) => event.name)).toEqual(["exception"]);
+    expect(retriedCall?.status.code).toBe(1);
+    expect(getOnlySpanOfKind(OpenInferenceSpanKind.AGENT).status.code).toBe(1);
+  });
+
+  it("records the exception on the LLM span when the adapter throws", async () => {
+    const adapter = fakeText();
+    adapter.setResponses([
+      () => {
+        throw new Error("Socket closed");
+      },
+    ]);
+
+    await drain(
+      chat({
+        adapter,
+        threadId: "thread-1",
+        messages: USER_MESSAGES,
+        middleware: [openInferenceMiddleware({ tracer })],
+      }),
+    ).catch(() => {});
+
+    const llmSpan = getOnlySpanOfKind(OpenInferenceSpanKind.LLM);
+    expect(llmSpan.status).toMatchObject({ code: 2, message: "Socket closed" });
+    expect(llmSpan.events).toHaveLength(1);
+    expect(llmSpan.events[0]?.attributes?.["exception.message"]).toBe("Socket closed");
+  });
+
+  it("ends a running tool's span as an error when the consumer stops reading", async () => {
+    const slowTool = toolDefinition({
+      name: "get_weather",
+      description: "Get the weather for a city",
+      inputSchema: z.object({ city: z.string() }),
+    }).server(async (_input, toolContext) => {
+      toolContext?.emitCustomEvent("progress", { step: 1 });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return { forecast: "Sunny" };
+    });
+    const adapter = fakeText();
+    adapter.setResponses([
+      { toolCalls: [{ name: "get_weather", input: { city: "Paris" } }] },
+      { text: "Sunny." },
+    ]);
+
+    for await (const chunk of chat({
+      adapter,
+      threadId: "thread-1",
+      messages: USER_MESSAGES,
+      tools: [slowTool],
+      middleware: [openInferenceMiddleware({ tracer })],
+    })) {
+      if (chunk.type === "CUSTOM") {
+        break;
+      }
+    }
+
+    expect(getOnlySpanOfKind(OpenInferenceSpanKind.TOOL).status.code).toBe(2);
+    expect(getOnlySpanOfKind(OpenInferenceSpanKind.AGENT).status.code).toBe(2);
+  });
+
+  it("starts no spans when tracing is suppressed", async () => {
+    const startedSpanNames: string[] = [];
+    const countingTracer: Tracer = {
+      startSpan: (...args: Parameters<Tracer["startSpan"]>) => {
+        startedSpanNames.push(args[0]);
+        return tracer.startSpan(...args);
+      },
+      startActiveSpan: tracer.startActiveSpan.bind(tracer),
+    };
     const adapter = fakeText();
     adapter.setResponses([
       { toolCalls: [{ name: "get_weather", input: { city: "Paris" } }] },
@@ -563,15 +723,12 @@ describe("openInferenceMiddleware", () => {
           threadId: "thread-1",
           messages: USER_MESSAGES,
           tools: [weatherTool],
-          middleware: [openInferenceMiddleware({ tracer })],
+          middleware: [openInferenceMiddleware({ tracer: countingTracer })],
         }),
       ),
     );
 
-    const openInferenceSpans = exporter
-      .getFinishedSpans()
-      .filter((span) => span.attributes[SemanticConventions.OPENINFERENCE_SPAN_KIND] != null);
-    expect(openInferenceSpans).toHaveLength(0);
+    expect(startedSpanNames).toEqual([]);
   });
 
   it("never fails the run when tracing itself throws", async () => {
