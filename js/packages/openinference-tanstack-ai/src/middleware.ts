@@ -148,10 +148,7 @@ function getAgentAttributes({
     ...(hasContextSession ? {} : { [SemanticConventions.SESSION_ID]: ctx.threadId }),
     ...(isDefined(ctx.subagentName) ? { [SemanticConventions.AGENT_NAME]: ctx.subagentName } : {}),
     "tanstack.ai.request.id": ctx.requestId,
-    "tanstack.ai.run.id": ctx.runId,
-    "tanstack.ai.thread.id": ctx.threadId,
-    ...(isDefined(ctx.parentRunId) ? { "tanstack.ai.parent_run.id": ctx.parentRunId } : {}),
-    ...(isDefined(ctx.subagentRunId) ? { "tanstack.ai.subagent_run.id": ctx.subagentRunId } : {}),
+    "tanstack.ai.stream.id": ctx.streamId,
     "tanstack.ai.source": ctx.source,
     "tanstack.ai.streaming": ctx.streaming,
     ...(isPresent(input) ? getInputAttributes({ value: input, mimeType: MimeType.JSON }) : {}),
@@ -266,7 +263,6 @@ function startLLMSpan({
       kind: SpanKind.CLIENT,
       attributes: {
         [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
-        "tanstack.ai.iteration": ctx.iteration,
         ...(isDefined(inputValue)
           ? getInputAttributes({ value: inputValue, mimeType: MimeType.JSON })
           : {}),
