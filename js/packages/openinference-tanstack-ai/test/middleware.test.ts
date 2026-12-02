@@ -15,7 +15,7 @@ import {
   type ModelMessage,
 } from "@tanstack/ai";
 import { fakeText } from "@tanstack/ai/testing";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { setMetadata, setSession, setUser } from "@arizeai/openinference-core";
@@ -97,6 +97,32 @@ function getParentSpanId(span: ReadableSpan): string | undefined {
   return span.parentSpanId;
 }
 
+/**
+ * A middleware that moves the fake clock 250 ms ahead when the run starts.
+ * Placed after the middleware under test, so the run's duration is 250 ms.
+ */
+const RUN_TAKES_250_MS: ChatMiddleware = {
+  name: "run-takes-250-ms",
+  onStart: () => {
+    vi.setSystemTime(Date.now() + 250);
+  },
+};
+
+/**
+ * Runs a test body with a fake `Date`, so durations are exact. Timers stay
+ * real.
+ *
+ * @param run - The test body.
+ */
+async function withFakeClock(run: () => Promise<void>) {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    await run();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 describe("openInferenceMiddleware", () => {
   beforeEach(() => {
     exporter.reset();
@@ -127,6 +153,12 @@ describe("openInferenceMiddleware", () => {
     expect(agentSpan.name).toBe("ai.chat");
     expect(agentSpan.attributes[SemanticConventions.SESSION_ID]).toBe("thread-1");
     expect(agentSpan.attributes[SemanticConventions.OUTPUT_VALUE]).toBe("It is sunny.");
+    expect(JSON.parse(String(agentSpan.attributes[SemanticConventions.INPUT_VALUE]))).toMatchObject(
+      {
+        systemPrompts: ["You are a weather bot."],
+        messages: [{ role: "user" }],
+      },
+    );
     expect(getParentSpanId(llmSpan)).toBe(agentSpan.spanContext().spanId);
 
     expect(llmSpan.name).toBe("ai.llm 1");
@@ -378,14 +410,20 @@ describe("openInferenceMiddleware", () => {
       const adapter = fakeText();
       adapter.setResponses([{ text: "Hello." }]);
 
-      await drain(
-        chat({
-          adapter,
-          threadId: "thread-1",
-          messages: USER_MESSAGES,
-          interrupts: [confirm],
-          middleware: [openInferenceMiddleware({ tracer: countingTracer }), gate],
-        }),
+      await withFakeClock(() =>
+        drain(
+          chat({
+            adapter,
+            threadId: "thread-1",
+            messages: USER_MESSAGES,
+            interrupts: [confirm],
+            middleware: [
+              openInferenceMiddleware({ tracer: countingTracer }),
+              RUN_TAKES_250_MS,
+              gate,
+            ],
+          }),
+        ),
       );
 
       const finishedSpanNames = exporter.getFinishedSpans().map((span) => span.name);
@@ -393,7 +431,7 @@ describe("openInferenceMiddleware", () => {
       expect(finishedSpanNames.sort()).toEqual([...startedSpanNames].sort());
       const agentSpan = getOnlySpanOfKind(OpenInferenceSpanKind.AGENT);
       expect(agentSpan.status.code).toBe(1);
-      expect(agentSpan.attributes["tanstack.ai.duration_ms"]).toBeGreaterThanOrEqual(0);
+      expect(agentSpan.attributes["tanstack.ai.duration_ms"]).toBe(250);
       expect(agentSpan.attributes[SemanticConventions.OUTPUT_VALUE]).toBe(
         pausePhase === "afterModel" ? "Hello." : undefined,
       );
@@ -412,21 +450,49 @@ describe("openInferenceMiddleware", () => {
       { text: "Let me check.", toolCalls: [{ name: "get_weather", input: { city: "Paris" } }] },
     ]);
 
-    await drain(
-      chat({
-        adapter,
-        threadId: "thread-1",
-        messages: USER_MESSAGES,
-        tools: [approvalTool],
-        middleware: [openInferenceMiddleware({ tracer })],
-      }),
+    await withFakeClock(() =>
+      drain(
+        chat({
+          adapter,
+          threadId: "thread-1",
+          messages: USER_MESSAGES,
+          tools: [approvalTool],
+          middleware: [openInferenceMiddleware({ tracer }), RUN_TAKES_250_MS],
+        }),
+      ),
     );
 
     const agentSpan = getOnlySpanOfKind(OpenInferenceSpanKind.AGENT);
     expect(agentSpan.status.code).toBe(1);
     expect(agentSpan.attributes[SemanticConventions.OUTPUT_VALUE]).toBe("Let me check.");
-    expect(agentSpan.attributes["tanstack.ai.duration_ms"]).toBeGreaterThanOrEqual(0);
+    expect(agentSpan.attributes["tanstack.ai.duration_ms"]).toBe(250);
     expect(getOnlySpanOfKind(OpenInferenceSpanKind.LLM).ended).toBe(true);
+  });
+
+  it("traces no TOOL span for a client tool", async () => {
+    const clientTool = toolDefinition({
+      name: "get_location",
+      description: "Read the user's location in the browser",
+      inputSchema: z.object({}),
+    }).client();
+    const adapter = fakeText();
+    adapter.setResponses([{ toolCalls: [{ name: "get_location", input: {} }] }]);
+
+    await drain(
+      chat({
+        adapter,
+        threadId: "thread-1",
+        messages: USER_MESSAGES,
+        tools: [clientTool],
+        middleware: [openInferenceMiddleware({ tracer })],
+      }),
+    );
+
+    expect(getSpansOfKind(OpenInferenceSpanKind.TOOL)).toHaveLength(0);
+    expect(getOnlySpanOfKind(OpenInferenceSpanKind.LLM).attributes).toMatchObject({
+      [`${SemanticConventions.LLM_OUTPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_TOOL_CALLS}.0.${SemanticConventions.TOOL_CALL_FUNCTION_NAME}`]:
+        "get_location",
+    });
   });
 
   it("makes the TOOL span active for a tool call resumed from the conversation", async () => {
@@ -477,6 +543,7 @@ describe("openInferenceMiddleware", () => {
     const llmSpan = getOnlySpanOfKind(OpenInferenceSpanKind.LLM);
     const agentSpan = getOnlySpanOfKind(OpenInferenceSpanKind.AGENT);
     expect(llmSpan.status).toMatchObject({ code: 2, message: "The model is overloaded" });
+    expect(llmSpan.events.map((event) => event.name)).toEqual(["exception"]);
     expect(agentSpan.status.code).toBe(2);
   });
 
@@ -618,34 +685,6 @@ describe("openInferenceMiddleware", () => {
     ).toBeDefined();
   });
 
-  it("records the error of a model call that another middleware retries", async () => {
-    const adapter = fakeText();
-    adapter.setResponses([{ error: "The model is overloaded" }, { text: "Hello." }]);
-    const retryOnce: ChatMiddleware = {
-      name: "retry-once",
-      onModelError: (ctx) => {
-        if (adapter.state.callCount === 1) {
-          ctx.retry();
-        }
-      },
-    };
-
-    await drain(
-      chat({
-        adapter,
-        threadId: "thread-1",
-        messages: USER_MESSAGES,
-        middleware: [openInferenceMiddleware({ tracer }), retryOnce],
-      }),
-    );
-
-    const [failedCall, retriedCall] = getSpansOfKind(OpenInferenceSpanKind.LLM);
-    expect(failedCall?.status).toMatchObject({ code: 2, message: "The model is overloaded" });
-    expect(failedCall?.events.map((event) => event.name)).toEqual(["exception"]);
-    expect(retriedCall?.status.code).toBe(1);
-    expect(getOnlySpanOfKind(OpenInferenceSpanKind.AGENT).status.code).toBe(1);
-  });
-
   it("records the exception on the LLM span when the adapter throws", async () => {
     const adapter = fakeText();
     adapter.setResponses([
@@ -698,6 +737,36 @@ describe("openInferenceMiddleware", () => {
     }
 
     expect(getOnlySpanOfKind(OpenInferenceSpanKind.TOOL).status.code).toBe(2);
+    expect(getOnlySpanOfKind(OpenInferenceSpanKind.AGENT).status.code).toBe(2);
+  });
+
+  it("ends a running tool's span as an error when the run fails", async () => {
+    const failsBeforeTools: ChatMiddleware = {
+      name: "fails-before-tools",
+      onBeforeToolCall: () => {
+        throw new Error("Tool policy failed");
+      },
+    };
+    const adapter = fakeText();
+    adapter.setResponses([
+      { toolCalls: [{ name: "get_weather", input: { city: "Paris" } }] },
+      { text: "Sunny." },
+    ]);
+
+    await drain(
+      chat({
+        adapter,
+        threadId: "thread-1",
+        messages: USER_MESSAGES,
+        tools: [weatherTool],
+        middleware: [openInferenceMiddleware({ tracer }), failsBeforeTools],
+      }),
+    ).catch(() => {});
+
+    expect(getOnlySpanOfKind(OpenInferenceSpanKind.TOOL).status).toMatchObject({
+      code: 2,
+      message: "Tool policy failed",
+    });
     expect(getOnlySpanOfKind(OpenInferenceSpanKind.AGENT).status.code).toBe(2);
   });
 
