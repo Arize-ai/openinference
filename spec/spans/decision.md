@@ -10,6 +10,7 @@ Representative decision model families:
 
 - **TypeSafe AI System One models (Jev).** TypeSafe describes System One models as "a new class of frontier models built to make fast, structured decisions that software can use directly": unstructured state in, typed probabilistic decisions out, with no string generation. [Jev](https://typesafe.ai/blog/introducing-system-one-models-and-jev) is their first public model and is served through the [`system_one` API](https://docs.typesafe.ai/). A System One request sends a `state` plus a map of typed questions of three kinds (Noul for yes/no conditions, Choice for picking among options, Score for ordered rubrics) and returns one typed answer per question. Callers typically request the floating alias `jev-latest`, and the response reports the resolved version that answered, for example `jev-1.13.0`. The model's pricing and provider coverage are catalogued at [models.dev](https://models.dev/models/typesafe/jev-latest/).
 - **OpenAI Decisions API.** Announced at [DevDay 2026](https://openai.com/index/devday-2026-recap/), the Decisions API "enables real-time decision-making by focusing Luna's intelligence on a specific set of user-defined questions with finite pre-defined answers." Developers supply context as text or images and get back answers they can use to classify content, route requests, or choose an agent's next action. It launched in limited preview; the public announcement does not yet document an endpoint path, model identifier, or response schema, so `decision.system` / `decision.provider` for these spans should use the well-known value `openai` and the model attributes whatever identifier the API returns.
+- **Gemini Decisions API.** Google launched the [Gemini Decisions API](https://aistudio.google.com/docs/decisions-api) (2026-11-11), served by the `gemini-decision-1` model over a new `POST /v1beta/decisions` endpoint on the Gemini Developer API ([announcement](https://blog.google/innovation-and-ai/technology/developers-tools/gemini-decisions-api/)). A request sends shared `input` (text or multimodal `Content`) plus a map of typed `questions` of three kinds (`noul` for yes/no conditions, `choice` for picking among options, `score` for ordered rubrics) and returns one calibrated answer per question, with no generated text. The question vocabulary mirrors TypeSafe's System One, but the request envelope, endpoint, and `usage` field names differ, so it is a distinct decision system. Both `decision.system` and `decision.provider` are `google`. The response does not echo the model, so instrumentations set `decision.model_name` / `decision.request.model_name` from the request and leave `decision.response.model_name` unset; `usage.total_input_tokens` maps to `decision.token_count.input` and `usage.total_output_tokens` (always 0 today) to `decision.token_count.output`.
 - **vLLM structured decisions.** vLLM serves Jev-style decisions over open models. Its [structured reads example](https://docs.vllm.ai/en/latest/examples/features/structured_diffusion/) exposes a Jev-compatible `POST /v1/systemone` endpoint that takes `model`, `state`, and `questions` and returns calibrated probabilities from a single forward pass, and [vllm-project/vllm#59365](https://github.com/vllm-project/vllm/issues/59365) proposes a first-class `/v1/decisions` route with `/v1/systemone` kept as a compatibility layer. Spans for these calls use the self-hosted model's name and whichever `decision.provider` applies to the deployment.
 - **vLLM Semantic Router Decision 1.0.** An open-weight family of six "Decision Foundation Models" (Kai, Lex, Eos, Sol, Nox, Lux) that exposes the same shape of interface: "state + questions + criteria → typed probability distributions", with Choice, Noul, and Score answer types. See the [Decision 1.0 announcement](https://vllm-sr.ai/blog/decision-models/).
 
@@ -19,21 +20,28 @@ OpenInference models these calls as `DECISION` spans rather than `LLM` spans bec
 
 [Requirement levels](../attributes/conventions.md#requirement-levels) follow the OpenTelemetry definitions.
 
-| Attribute | Requirement level | Notes |
-| --- | --- | --- |
-| `openinference.span.kind` | Required | `"DECISION"` |
-| `decision.system` | Required | The decision API ecosystem the call conforms to, i.e. which request/response shape the client speaks (e.g. `"typesafe"` for the System One / Jev API, `"openai"` for the OpenAI Decisions API) |
-| `decision.model_name` | Recommended | The decision model used, e.g. `"jev-1.13.0"` |
-| `decision.request.model_name` | Recommended | The model requested by the caller, when it can differ from the model that served the response (e.g. an alias such as `"jev-latest"`) |
-| `decision.response.model_name` | Recommended | The model that actually produced the decision, as reported by the provider, e.g. `"jev-1.13.0"` |
-| `decision.provider` | Recommended | Who hosts the model that answered, when it differs from the system (e.g. a self-hosted vLLM deployment serving a Jev-compatible API) |
-| `input.value` | Recommended | The raw request as a JSON string, including the candidate options |
-| `input.mime_type` | Recommended | Usually `"application/json"` |
-| `output.value` | Recommended | The raw response as a JSON string, including the selection or scores |
-| `output.mime_type` | Recommended | Usually `"application/json"` |
-| `decision.token_count.input` | Recommended | Number of input tokens consumed (state, questions, and candidate options) |
-| `decision.token_count.output` | Recommended | Number of output tokens produced; typically small because the answers are typed values, not text |
-| `llm.*` identification and token counts | Not used | See [Attributes Not Used in Decision Spans](#attributes-not-used-in-decision-spans) |
+<!-- weaver ["openinference.span.kind", "decision.system", "decision.model_name", "decision.request.model_name", "decision.response.model_name", "decision.provider", "input.value", "input.mime_type", "output.value", "output.mime_type", "decision.token_count.input", "decision.token_count.output"] as $keys | .registry.spans[] | select(.type == "openinference.decision") | {span: .type, span_attributes: [$keys[] as $k | .attributes[] | select(.key == $k)]} -->
+<!-- Generated from semantic-conventions/model. Do not edit by hand: change the model and run `make -C semantic-conventions generate`. -->
+
+| Attribute | Stability | Requirement level | Type | Notes |
+| --- | --- | --- | --- | --- |
+| `openinference.span.kind` | ![Development](https://img.shields.io/badge/-development-blue) | Required | String | `"DECISION"` |
+| `decision.system` | ![Development](https://img.shields.io/badge/-development-blue) | Required | String | The decision API ecosystem the call conforms to, i.e. which request/response shape the client speaks, as identified by the client or server instrumentation: `typesafe` for the TypeSafe System One / Jev API, `openai` for the OpenAI Decisions API. A self-hosted vLLM server answering the Jev-compatible `/v1/systemone` shape is still `typesafe`. Distinct from `decision.provider`, which says who hosts the model. The well-known values alias the matching `llm.system` values. |
+| `decision.model_name` | ![Development](https://img.shields.io/badge/-development-blue) | Recommended | String | The name of the decision model being utilized. Mirrors `llm.model_name` for `DECISION` spans. |
+| `decision.request.model_name` | ![Development](https://img.shields.io/badge/-development-blue) | Recommended | String | The decision model requested by the caller, as sent in the request. May differ from `decision.response.model_name` when the provider resolves an alias or routes the request. When the requested model can differ from the model that served the response. |
+| `decision.response.model_name` | ![Development](https://img.shields.io/badge/-development-blue) | Recommended | String | The decision model that actually produced the response, as reported by the provider. May differ from `decision.request.model_name`. When the requested model can differ from the model that served the response. |
+| `decision.provider` | ![Development](https://img.shields.io/badge/-development-blue) | Recommended | String | The hosting provider of the decision model: who runs the hardware that answered, e.g. `typesafe` when calling TypeSafe directly, `openai` for the OpenAI Decisions API, or the cloud or self-hosting provider for a model served elsewhere. Distinct from `decision.system`, which names the API shape. The well-known values alias the matching `llm.provider` values. When the hosting provider differs from the system. |
+| `input.value` | ![Development](https://img.shields.io/badge/-development-blue) | Recommended | String | The raw request as a JSON string, including the candidate options. |
+| `input.mime_type` | ![Development](https://img.shields.io/badge/-development-blue) | Recommended | String | MIME type of `input.value`, usually `application/json`. When `input.value` is set and is not plain text. |
+| `output.value` | ![Development](https://img.shields.io/badge/-development-blue) | Recommended | String | The raw response as a JSON string, including the selection or scores. |
+| `output.mime_type` | ![Development](https://img.shields.io/badge/-development-blue) | Recommended | String | MIME type of `output.value`, usually `application/json`. When `output.value` is set and is not plain text. |
+| `decision.token_count.input` | ![Development](https://img.shields.io/badge/-development-blue) | Recommended | Integer | The number of input tokens consumed by a decision model call: the state, questions, and candidate options. Maps to `usage.input_tokens` in TypeSafe System One responses. |
+| `decision.token_count.output` | ![Development](https://img.shields.io/badge/-development-blue) | Recommended | Integer | The number of output tokens produced by a decision model call. Decision models emit typed answers rather than text, so this is typically small. Maps to `usage.output_tokens` in TypeSafe System One responses. |
+
+<!-- endweaver -->
+
+The `llm.*` identification and token count attributes are not used on decision spans; see
+[Attributes Not Used in Decision Spans](#attributes-not-used-in-decision-spans).
 
 ## Model Identification
 
@@ -47,7 +55,7 @@ The `decision.*` identification attributes mirror their `llm.*` counterparts and
 | `decision.request.model_name`  | `llm.request.model_name`  |
 | `decision.response.model_name` | `llm.response.model_name` |
 
-- `decision.system` and `decision.provider` MUST use the [well-known decision values](../attributes/semantic-conventions.md#decision-system-and-provider-values) when one applies; otherwise a custom value MAY be used. Those values are aliases of the matching `llm.system` and `llm.provider` values, so the same string names the same vendor whether a span is an `LLM` span or a `DECISION` span. Today the canonical list is `typesafe` and `openai`.
+- `decision.system` and `decision.provider` MUST use the [well-known decision values](../attributes/semantic-conventions.md#decision-system-and-provider-values) when one applies; otherwise a custom value MAY be used. Those values are aliases of the matching `llm.system` and `llm.provider` values, so the same string names the same vendor whether a span is an `LLM` span or a `DECISION` span. Today the canonical list is `typesafe`, `openai`, and `google`.
 
 ### System versus Provider
 
@@ -61,11 +69,12 @@ The `decision.*` identification attributes mirror their `llm.*` counterparts and
 | TypeSafe SDK calling `api.typesafe.ai` `system_one` with Jev           | `typesafe`                             | `typesafe`                                           |
 | Jev reached through a gateway that resells TypeSafe's API unchanged    | `typesafe`                             | the gateway's provider value                         |
 | OpenAI Decisions API                                                   | `openai`                               | `openai`                                             |
+| Gemini Decisions API (`gemini-decision-1`, Gemini Developer API)       | `google`                               | `google`                                             |
 | Self-hosted vLLM serving the Jev-compatible `POST /v1/systemone` shape | `typesafe`                             | the deployment's provider value (for example `vllm`) |
 | vLLM's native `POST /v1/decisions` API                                 | custom value (no well-known value yet) | the deployment's provider value                      |
 | vLLM Semantic Router Decision 1.0 models through the router's own API  | custom value (no well-known value yet) | the deployment's provider value                      |
 
-When a well-known value exists for the ecosystem (`typesafe`, `openai`), it MUST be used. vLLM's native decision API has no well-known value yet, so a custom value is used for it; one may be added once that API stabilizes.
+When a well-known value exists for the ecosystem (`typesafe`, `openai`, `google`), it MUST be used. vLLM's native decision API has no well-known value yet, so a custom value is used for it; one may be added once that API stabilizes.
 
 - `decision.request.model_name` and `decision.response.model_name` are optional. Set them only when the response distinguishes the requested model from the model that served it, for example when the caller requests a floating alias (`jev-latest`) and the provider reports the pinned version that answered (`jev-1.13.0`).
 - `decision.model_name` SHOULD equal `decision.response.model_name` when known, falling back to `decision.request.model_name` otherwise, so consumers that only read `decision.model_name` see the most specific model identifier available.
