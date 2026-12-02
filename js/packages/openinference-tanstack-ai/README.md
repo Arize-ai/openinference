@@ -10,6 +10,8 @@ This package provides an OpenInference middleware for [TanStack AI](https://tans
 npm install --save @arizeai/openinference-tanstack-ai @tanstack/ai
 ```
 
+This package requires `@tanstack/ai` 1.5.0 or later.
+
 You will also need an OpenTelemetry setup in your application. For example:
 
 ```shell
@@ -40,6 +42,7 @@ import { openInferenceMiddleware } from "@arizeai/openinference-tanstack-ai";
 
 const stream = chat({
   adapter: openaiText("gpt-4o-mini"),
+  threadId: conversationId,
   messages: [{ role: "user", content: "What is OpenInference?" }],
   middleware: [openInferenceMiddleware()],
 });
@@ -48,8 +51,9 @@ const stream = chat({
 The middleware works for both streaming and non-streaming TanStack AI calls.
 
 ```ts
-const text = await chat({
+const result = await chat({
   adapter: openaiText("gpt-4o-mini"),
+  threadId: conversationId,
   stream: false,
   systemPrompts: ["You are a concise technical explainer."],
   messages: [{ role: "user", content: "Explain OpenInference in one sentence." }],
@@ -126,17 +130,51 @@ This is useful when you want the middleware to participate in a specific tracer 
 The middleware emits the following span structure for a TanStack AI run:
 
 - One `AGENT` span for the overall `chat()` invocation
-- One `LLM` span for each model turn
-- One `TOOL` span for each executed tool call
+- One `LLM` span for each model call
+- One `TOOL` span for each server tool call
 
 For a tool loop, the trace will typically look like:
 
 - `AGENT`
-- `LLM 1`
-- `TOOL`
-- `LLM 2`
+  - `LLM 1`
+  - `TOOL`
+  - `LLM 2`
 
-The `AGENT` span captures the top-level request and final response. The `LLM` spans capture provider/model metadata, input messages, output messages, tool definitions, token counts, and the model's finish reason (`llm.finish_reason`) when provided. The `TOOL` spans capture tool names, arguments, outputs, and errors.
+The `AGENT` span captures the top-level request and final response. Its `session.id` is the TanStack `threadId`, unless you set a session id on the OpenInference context (for example with `setSession` from `@arizeai/openinference-core`).
+
+The `LLM` spans capture the provider and model, the input messages (including earlier tool calls and tool results), the tool definitions, the model settings from `modelOptions`, the output text and tool calls, token counts (including cached prompt tokens) and the finish reason (`llm.finish_reason`).
+
+The `TOOL` spans capture tool names, arguments, outputs, and errors. Client tools, which the browser runs, get no `TOOL` span.
+
+### Nesting
+
+Each `TOOL` span is the active span while its tool runs. Spans created inside a tool, such as a database query or an HTTP call, nest under the `TOOL` span.
+
+A child agent that calls `chat()` inside a tool nests under that tool's span when it also has the middleware:
+
+```ts
+const researchTool = toolDefinition({
+  name: "research",
+  description: "Ask the research agent",
+  inputSchema: z.object({ topic: z.string() }),
+}).server(async ({ topic }) =>
+  chat({
+    adapter: openaiText("gpt-4o-mini"),
+    threadId: conversationId,
+    messages: [{ role: "user", content: topic }],
+    stream: false,
+    middleware: [openInferenceMiddleware()],
+  }),
+);
+```
+
+### Provider SDK spans
+
+Some provider SDKs emit OpenTelemetry spans of their own. TanStack AI calls the provider outside of any span this middleware owns, so those spans appear as separate traces. For example, `@tanstack/ai-anthropic` uses the Anthropic SDK, which traces each request when a global tracer provider is registered. Set `ANTHROPIC_OPEN_TELEMETRY=false` to turn that off and keep one trace per run.
+
+### Errors
+
+The middleware never fails a run. If recording a span throws, the error is reported through the OpenTelemetry diagnostic logger (`diag`) and the run continues.
 
 ## Examples
 

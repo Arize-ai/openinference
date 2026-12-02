@@ -6,7 +6,6 @@ import {
   type ChatMiddleware,
   type ChatMiddlewareConfig,
   type ChatMiddlewareContext,
-  type FetchWrapper,
   type StreamChunk,
   type Tool as TanStackTool,
 } from "@tanstack/ai";
@@ -20,10 +19,10 @@ import {
   getToolAttributes,
   isDefined,
   isPresent,
+  isString,
   OITracer,
   safelyJSONStringify,
 } from "@arizeai/openinference-core";
-import type { OISpan } from "@arizeai/openinference-core";
 import {
   MimeType,
   OpenInferenceSpanKind,
@@ -47,13 +46,7 @@ import {
   toTokenCount,
 } from "./converters";
 import type { OpenInferenceTanStackAIMiddlewareOptions, RequestState } from "./types";
-import {
-  getChunkSubagentRunId,
-  getErrorMessage,
-  isServerTool,
-  runSafely,
-  toRecord,
-} from "./utils";
+import { getChunkSubagentRunId, getErrorMessage, isServerTool, runSafely, toRecord } from "./utils";
 import { VERSION } from "./version";
 
 /** The span status message of an LLM span that the next model call replaced. */
@@ -236,18 +229,6 @@ function getTracedTools({
 }
 
 /**
- * Builds a fetch wrapper that sends the model request with the LLM span
- * active, so HTTP client spans nest under the LLM span.
- *
- * @param span - The LLM span of the model call.
- */
-function getLLMFetchWrapper(span: OISpan): FetchWrapper {
-  return (next) =>
-    (...args: Parameters<typeof fetch>) =>
-      context.with(trace.setSpan(context.active(), span), () => next(...args));
-}
-
-/**
  * Starts the LLM span of a model call. Ends the previous model call's span
  * first if TanStack never reported its end.
  *
@@ -267,7 +248,7 @@ function startLLMSpan({
   state: RequestState;
   ctx: ChatMiddlewareContext;
   config: ChatMiddlewareConfig;
-}): OISpan {
+}): void {
   endCurrentLLMSpan({
     state,
     status: { code: SpanStatusCode.ERROR, message: LLM_SPAN_NOT_FINISHED_MESSAGE },
@@ -303,7 +284,6 @@ function startLLMSpan({
     trace.setSpan(context.active(), state.agentSpan),
   );
   state.currentLLMSpan = { span, outputText: "", outputToolCalls: new Map() };
-  return span;
 }
 
 /**
@@ -335,8 +315,9 @@ function recordChunk({ state, chunk }: { state: RequestState; chunk: StreamChunk
     }
     case EventType.TOOL_CALL_ARGS: {
       const toolCall = llmState.outputToolCalls.get(chunk.toolCallId);
-      if (isDefined(toolCall?.function)) {
-        toolCall.function.arguments = `${toolCall.function.arguments ?? ""}${chunk.delta}`;
+      const streamedArguments = toolCall?.function?.arguments;
+      if (isDefined(toolCall?.function) && isString(streamedArguments)) {
+        toolCall.function.arguments = streamedArguments + chunk.delta;
       }
       break;
     }
@@ -374,10 +355,9 @@ function recordChunk({ state, chunk }: { state: RequestState; chunk: StreamChunk
  *   token counts and finish reason,
  * - one TOOL span per server tool call, with arguments and result.
  *
- * TOOL spans are active while the tool runs and LLM spans are active while
- * the model request is sent, so spans created there nest correctly. A child
- * agent that runs `chat()` inside a tool with this middleware nests under that
- * tool's span.
+ * TOOL spans are active while the tool runs, so spans created inside a tool
+ * nest under it. A child agent that runs `chat()` inside a tool with this
+ * middleware nests under that tool's span.
  *
  * Errors inside the middleware are reported with `diag.warn` and never fail
  * the run.
@@ -450,11 +430,8 @@ export function openInferenceMiddleware({
           if (!isModelCall) {
             return isDefined(tools) ? { tools } : undefined;
           }
-          const llmSpan = startLLMSpan({ oiTracer, state, ctx, config });
-          return {
-            ...(isDefined(tools) ? { tools } : {}),
-            wrapFetch: getLLMFetchWrapper(llmSpan),
-          };
+          startLLMSpan({ oiTracer, state, ctx, config });
+          return isDefined(tools) ? { tools } : undefined;
         },
       });
     },
@@ -614,7 +591,10 @@ export function openInferenceMiddleware({
             return;
           }
           requestStates.delete(ctx);
-          const message = getErrorMessage({ error: info.error, fallback: "TanStack AI run failed" });
+          const message = getErrorMessage({
+            error: info.error,
+            fallback: "TanStack AI run failed",
+          });
           endCurrentLLMSpan({ state, status: { code: SpanStatusCode.ERROR, message } });
           endToolSpansWithError({ state, message });
           const { agentSpan } = state;
