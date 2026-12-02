@@ -98,11 +98,29 @@ _LITELLM_TO_OPENINFERENCE_PROVIDERS = {
     "xai": OpenInferenceLLMProviderValues.XAI,
     "deepseek": OpenInferenceLLMProviderValues.DEEPSEEK,
 }
-# ORACLE joined OpenInferenceLLMProviderValues after semconv 0.1.37; guard the
-# reference so an older semconv release degrades to "no oci mapping" instead of
-# an import-time AttributeError.
-if _oracle_provider := getattr(OpenInferenceLLMProviderValues, "ORACLE", None):
-    _LITELLM_TO_OPENINFERENCE_PROVIDERS["oci"] = _oracle_provider
+# Guard references to provider enum members added in newer semconv releases so
+# older semconv versions degrade gracefully instead of raising AttributeError.
+for _litellm_name, _oi_attr in (
+    ("cohere_chat", "COHERE"),
+    ("bedrock_converse", "AWS"),
+    ("azure_ai", "AZURE"),
+    ("groq", "GROQ"),
+    ("fireworks_ai", "FIREWORKS"),
+    ("together_ai", "TOGETHER"),
+    ("ollama", "OLLAMA"),
+    ("ollama_chat", "OLLAMA"),
+    ("perplexity", "PERPLEXITY"),
+    ("cerebras", "CEREBRAS"),
+    ("moonshot", "MOONSHOT"),
+    ("watsonx", "IBM"),
+    ("watsonx_text", "IBM"),
+    ("meta_llama", "META"),
+    ("zai", "ZAI"),
+    ("minimax", "MINIMAX"),
+    ("oci", "ORACLE"),
+):
+    if _oi_provider := getattr(OpenInferenceLLMProviderValues, _oi_attr, None):
+        _LITELLM_TO_OPENINFERENCE_PROVIDERS[_litellm_name] = _oi_provider
 
 
 def _get_oi_provider_from_litellm_model_name(
