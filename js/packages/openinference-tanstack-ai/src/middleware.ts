@@ -55,7 +55,13 @@ import type {
 import { getErrorMessage, isServerTool, runSafely, toRecord } from "./utils";
 import { VERSION } from "./version";
 
-/** The span status message of an LLM span that the next model call replaced. */
+/**
+ * The span status message of an LLM span that the next model call replaced.
+ * A call that another middleware retries with `ctx.retry()` ends with it:
+ * TanStack drops the failed call's `RUN_ERROR` from the stream. Only an
+ * `onModelError` hook sees that error, and registering one makes TanStack
+ * hold back every model call's `RUN_STARTED`, so this middleware has none.
+ */
 const LLM_SPAN_NOT_FINISHED_MESSAGE = "The next model call started before this one finished";
 
 /**
@@ -184,8 +190,9 @@ function endAgentSpan({
 
 /**
  * Records a failed model call on its LLM span: the exception event and the
- * error message the span ends with. A call already marked as failed is left
- * as it is, so the exception is recorded once.
+ * error message the span ends with. A failed call usually reports its error
+ * twice, as a `RUN_ERROR` chunk and then through `onError`. A call already
+ * marked as failed is left as it is, so the exception is recorded once.
  *
  * @param params - The model call and its error.
  * @param params.llmState - The LLM span of the failed call.
@@ -560,24 +567,6 @@ export function openInferenceMiddleware({
             return;
           }
           recordChunk({ state, chunk });
-        },
-      });
-    },
-
-    // TanStack drops the `RUN_ERROR` of a model call that a middleware retries
-    // with `ctx.retry()`, so `onChunk` never sees it. This hook records the
-    // error before the retry starts the next LLM span. With an `onModelError`
-    // hook present, TanStack holds each call's `RUN_STARTED` until the call
-    // yields its next chunk; the stream is otherwise unchanged.
-    onModelError(ctx, error) {
-      runSafely({
-        hookName: "onModelError",
-        run: () => {
-          const llmState = requestStates.get(ctx)?.currentLLMSpan;
-          if (!isDefined(llmState)) {
-            return;
-          }
-          recordModelError({ llmState, error: new Error(error.error?.message ?? error.message) });
         },
       });
     },
