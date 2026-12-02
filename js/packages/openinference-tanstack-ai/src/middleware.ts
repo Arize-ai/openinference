@@ -23,6 +23,7 @@ import {
   OITracer,
   safelyJSONStringify,
 } from "@arizeai/openinference-core";
+import type { OISpan } from "@arizeai/openinference-core";
 import {
   MimeType,
   OpenInferenceSpanKind,
@@ -45,8 +46,12 @@ import {
   toOpenInferenceTools,
   toTokenCount,
 } from "./converters";
-import type { OpenInferenceTanStackAIMiddlewareOptions, RequestState } from "./types";
-import { getChunkSubagentRunId, getErrorMessage, isServerTool, runSafely, toRecord } from "./utils";
+import type {
+  OpenInferenceTanStackAIMiddlewareOptions,
+  RequestState,
+  TracedToolRegistry,
+} from "./types";
+import { getErrorMessage, isServerTool, runSafely, toRecord } from "./utils";
 import { VERSION } from "./version";
 
 /** The span status message of an LLM span that the next model call replaced. */
@@ -104,19 +109,43 @@ function endCurrentLLMSpan({
 }
 
 /**
- * Ends every open TOOL span of a run as failed. Used when the run stops
- * before TanStack reports the tool results.
+ * Ends every open TOOL span of a run. Used when the run stops before
+ * TanStack reports the tool results.
  *
- * @param params - The run and the failure message.
+ * @param params - The run and the status to end the spans with.
  * @param params.state - The run whose TOOL spans are ended.
- * @param params.message - The span status message.
+ * @param params.status - The span status.
  */
-function endToolSpansWithError({ state, message }: { state: RequestState; message: string }) {
+function endOpenToolSpans({
+  state,
+  status,
+}: {
+  state: RequestState;
+  status: { code: SpanStatusCode; message?: string };
+}) {
   state.toolSpans.forEach((span) => {
-    span.setStatus({ code: SpanStatusCode.ERROR, message });
+    span.setStatus(status);
     span.end();
   });
   state.toolSpans.clear();
+}
+
+/**
+ * Ends the spans of a run that paused at an interrupt, such as a tool call
+ * waiting for approval.
+ *
+ * TanStack calls no terminal hook for a paused run: its last chunk is a
+ * `RUN_FINISHED` with an `interrupt` outcome. Resuming starts a new `chat()`
+ * run, which gets its own AGENT span in the same session. A model call that
+ * was opened but not sent before the pause ends with an unset status.
+ *
+ * @param state - The paused run.
+ */
+function endPausedRun(state: RequestState) {
+  endCurrentLLMSpan({ state, status: { code: SpanStatusCode.UNSET } });
+  endOpenToolSpans({ state, status: { code: SpanStatusCode.UNSET } });
+  state.agentSpan.setStatus({ code: SpanStatusCode.OK });
+  state.agentSpan.end();
 }
 
 /**
@@ -163,20 +192,25 @@ function getAgentAttributes({
  * Without this, spans created inside the tool (an HTTP call, a database
  * query, a child agent's `chat()`) would attach to whatever context called
  * `chat()` instead of nesting under the TOOL span. The copy keeps every other
- * field of the tool. A tool call with no open TOOL span runs unchanged.
+ * field of the tool. The TOOL span is looked up when the tool runs, so a copy
+ * made before the run's AGENT span exists still works. A tool call with no
+ * open TOOL span runs unchanged.
  *
- * @param params - The tool and the run.
+ * @param params - The tool and where to find its spans.
  * @param params.tool - A server tool of the run.
- * @param params.state - The run, which holds the open TOOL spans.
+ * @param params.registry - The run's traced copies.
+ * @param params.getToolSpan - Finds the open TOOL span of a tool call.
  */
 function getTracedTool({
   tool,
-  state,
+  registry,
+  getToolSpan,
 }: {
   tool: TanStackTool & { execute: NonNullable<TanStackTool["execute"]> };
-  state: RequestState;
+  registry: TracedToolRegistry;
+  getToolSpan: (toolCallId: string) => OISpan | undefined;
 }): TanStackTool {
-  const cached = state.tracedTools.get(tool);
+  const cached = registry.copies.get(tool);
   if (isDefined(cached)) {
     return cached;
   }
@@ -185,7 +219,7 @@ function getTracedTool({
     ...tool,
     execute: (...args: Parameters<typeof originalExecute>) => {
       const toolCallId = args[1]?.toolCallId;
-      const toolSpan = isDefined(toolCallId) ? state.toolSpans.get(toolCallId) : undefined;
+      const toolSpan = isDefined(toolCallId) ? getToolSpan(toolCallId) : undefined;
       if (!isDefined(toolSpan)) {
         return originalExecute.apply(tool, args);
       }
@@ -194,33 +228,36 @@ function getTracedTool({
       );
     },
   };
-  state.tracedTools.set(tool, tracedTool);
-  state.tracedToolCopies.add(tracedTool);
+  registry.copies.set(tool, tracedTool);
+  registry.copySet.add(tracedTool);
   return tracedTool;
 }
 
 /**
- * Replaces the server tools of a model call with traced copies.
+ * Replaces the server tools of a run with traced copies.
  *
- * @param params - The config and the run.
- * @param params.config - The resolved config of the model call.
- * @param params.state - The run.
+ * @param params - The config and where to find the tool spans.
+ * @param params.config - The resolved config of the run or model call.
+ * @param params.registry - The run's traced copies.
+ * @param params.getToolSpan - Finds the open TOOL span of a tool call.
  * @returns The new tool list, or `undefined` when no tool needed a copy.
  */
 function getTracedTools({
   config,
-  state,
+  registry,
+  getToolSpan,
 }: {
   config: ChatMiddlewareConfig;
-  state: RequestState;
+  registry: TracedToolRegistry;
+  getToolSpan: (toolCallId: string) => OISpan | undefined;
 }): TanStackTool[] | undefined {
   let hasNewCopy = false;
   const tools = config.tools.map((tool) => {
-    if (!isServerTool(tool) || state.tracedToolCopies.has(tool)) {
+    if (!isServerTool(tool) || registry.copySet.has(tool)) {
       return tool;
     }
     hasNewCopy = true;
-    return getTracedTool({ tool, state });
+    return getTracedTool({ tool, registry, getToolSpan });
   });
   return hasNewCopy ? tools : undefined;
 }
@@ -382,6 +419,27 @@ export function openInferenceMiddleware({
   });
   /** The traced runs. A run started with tracing suppressed has no entry. */
   const requestStates = new WeakMap<ChatMiddlewareContext, RequestState>();
+  /**
+   * The traced tool copies of each run. Kept apart from `requestStates`
+   * because the tools are first wrapped in the `init` config, before
+   * `onStart` creates the run's state.
+   */
+  const toolRegistries = new WeakMap<ChatMiddlewareContext, TracedToolRegistry>();
+
+  /**
+   * Returns the traced tool copies of a run, creating the registry on first use.
+   *
+   * @param ctx - The middleware context of the run.
+   */
+  const getToolRegistry = (ctx: ChatMiddlewareContext): TracedToolRegistry => {
+    const existing = toolRegistries.get(ctx);
+    if (isDefined(existing)) {
+      return existing;
+    }
+    const registry: TracedToolRegistry = { copies: new WeakMap(), copySet: new WeakSet() };
+    toolRegistries.set(ctx, registry);
+    return registry;
+  };
 
   return {
     name: INSTRUMENTATION_NAME,
@@ -406,8 +464,6 @@ export function openInferenceMiddleware({
             agentSpan,
             toolSpans: new Map(),
             llmSpanCount: 0,
-            tracedTools: new WeakMap(),
-            tracedToolCopies: new WeakSet(),
           });
         },
       });
@@ -418,15 +474,21 @@ export function openInferenceMiddleware({
         hookName: "onConfig",
         run: (): Partial<ChatMiddlewareConfig> | undefined => {
           const state = requestStates.get(ctx);
-          if (!isDefined(state)) {
+          // `init` runs before `onStart`. Wrapping the tools here covers tool
+          // calls resumed from the conversation, which run before any model call.
+          const isTracedRun = isDefined(state) || ctx.phase === "init";
+          if (!isTracedRun || isTracingSuppressed(context.active())) {
             return undefined;
           }
-          const tools = getTracedTools({ config, state });
+          const tools = getTracedTools({
+            config,
+            registry: getToolRegistry(ctx),
+            getToolSpan: (toolCallId) => requestStates.get(ctx)?.toolSpans.get(toolCallId),
+          });
           const isModelCall = ctx.phase === "beforeModel" || ctx.phase === "structuredOutput";
-          if (!isModelCall) {
-            return isDefined(tools) ? { tools } : undefined;
+          if (isModelCall && isDefined(state)) {
+            startLLMSpan({ oiTracer, state, ctx, config });
           }
-          startLLMSpan({ oiTracer, state, ctx, config });
           return isDefined(tools) ? { tools } : undefined;
         },
       });
@@ -437,8 +499,14 @@ export function openInferenceMiddleware({
         hookName: "onChunk",
         run: () => {
           const state = requestStates.get(ctx);
-          const isChildChunk = getChunkSubagentRunId(chunk) !== ctx.subagentRunId;
-          if (!isDefined(state) || isChildChunk) {
+          if (!isDefined(state)) {
+            return;
+          }
+          const isPause =
+            chunk.type === EventType.RUN_FINISHED && chunk.outcome?.type === "interrupt";
+          if (isPause) {
+            requestStates.delete(ctx);
+            endPausedRun(state);
             return;
           }
           recordChunk({ state, chunk });
@@ -543,7 +611,13 @@ export function openInferenceMiddleware({
           }
           requestStates.delete(ctx);
           endCurrentLLMSpan({ state, status: { code: SpanStatusCode.OK } });
-          endToolSpansWithError({ state, message: "The run finished before the tool returned" });
+          endOpenToolSpans({
+            state,
+            status: {
+              code: SpanStatusCode.ERROR,
+              message: "The run finished before the tool returned",
+            },
+          });
           const { agentSpan } = state;
           if (info.content.length > 0) {
             agentSpan.setAttributes(getOutputAttributes(info.content));
@@ -566,7 +640,7 @@ export function openInferenceMiddleware({
           requestStates.delete(ctx);
           const message = info.reason ?? "TanStack AI run aborted";
           endCurrentLLMSpan({ state, status: { code: SpanStatusCode.ERROR, message } });
-          endToolSpansWithError({ state, message });
+          endOpenToolSpans({ state, status: { code: SpanStatusCode.ERROR, message } });
           const { agentSpan } = state;
           agentSpan.setAttributes({
             "tanstack.ai.abort.reason": info.reason ?? "",
@@ -592,7 +666,7 @@ export function openInferenceMiddleware({
             fallback: "TanStack AI run failed",
           });
           endCurrentLLMSpan({ state, status: { code: SpanStatusCode.ERROR, message } });
-          endToolSpansWithError({ state, message });
+          endOpenToolSpans({ state, status: { code: SpanStatusCode.ERROR, message } });
           const { agentSpan } = state;
           if (info.error instanceof Error) {
             agentSpan.recordException(info.error);

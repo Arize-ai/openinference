@@ -1,7 +1,7 @@
 import { diag } from "@opentelemetry/api";
-import type { StreamChunk, Tool as TanStackTool } from "@tanstack/ai";
+import type { Tool as TanStackTool } from "@tanstack/ai";
 
-import { isObjectWithStringKeys, isString } from "@arizeai/openinference-core";
+import { isObjectWithStringKeys, isPresent } from "@arizeai/openinference-core";
 
 /**
  * Runs a middleware hook body and swallows anything it throws.
@@ -31,21 +31,6 @@ export function runSafely<Result>({
 }
 
 /**
- * Reads the subagent run a stream chunk belongs to.
- *
- * When a run streams a child agent, the child's chunks pass through the
- * parent's middleware carrying the child's `subagentRunId`. The parent must
- * not record them as its own model output.
- *
- * @param chunk - A chunk seen by `onChunk`.
- * @returns The child run id, or `undefined` for a chunk of the run itself.
- */
-export function getChunkSubagentRunId(chunk: StreamChunk): string | undefined {
-  const subagentRunId: unknown = Reflect.get(chunk, "subagentRunId");
-  return isString(subagentRunId) ? subagentRunId : undefined;
-}
-
-/**
  * Tells whether a tool runs on the server, inside the agent loop.
  *
  * Client tools (no `execute`) are run by the browser and get no TOOL span.
@@ -55,7 +40,7 @@ export function getChunkSubagentRunId(chunk: StreamChunk): string | undefined {
 export function isServerTool(
   tool: TanStackTool | undefined,
 ): tool is TanStackTool & { execute: NonNullable<TanStackTool["execute"]> } {
-  return tool?.execute != null;
+  return isPresent(tool?.execute);
 }
 
 /**
