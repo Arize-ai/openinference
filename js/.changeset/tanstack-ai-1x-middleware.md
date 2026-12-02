@@ -1,5 +1,5 @@
 ---
-"@arizeai/openinference-tanstack-ai": minor
+"@arizeai/openinference-tanstack-ai": major
 ---
 
 Support TanStack AI 1.x. The package now requires `@tanstack/ai` 1.5.0 or later; 0.x is no longer supported.
@@ -9,3 +9,5 @@ Support TanStack AI 1.x. The package now requires `@tanstack/ai` 1.5.0 or later;
 - TOOL spans are active while the tool runs, so spans created inside a tool, including a child agent's `chat()` run, nest under the TOOL span.
 - A child agent's stream chunks are no longer recorded as the parent's model output.
 - Errors inside the middleware are reported with `diag.warn` and never fail the run.
+
+Other span changes: TOOL spans record the call id as `tool_call.id` instead of `tanstack.ai.tool.call.id`, LLM spans are `CLIENT` spans, and the AGENT span no longer has a `tanstack.ai.iteration` event per model call (the LLM spans are numbered instead).
