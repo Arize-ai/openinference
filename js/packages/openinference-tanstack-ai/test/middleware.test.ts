@@ -6,7 +6,14 @@ import {
   type ReadableSpan,
 } from "@opentelemetry/sdk-trace-base";
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
-import { chat, toolDefinition, type ModelMessage } from "@tanstack/ai";
+import {
+  chat,
+  defineAgent,
+  defineInterrupt,
+  toolDefinition,
+  type ChatMiddleware,
+  type ModelMessage,
+} from "@tanstack/ai";
 import { fakeText } from "@tanstack/ai/testing";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -289,6 +296,135 @@ describe("openInferenceMiddleware", () => {
       .filter((span) => span.attributes[SemanticConventions.LLM_MODEL_NAME] === "parent-model")
       .map((span) => span.attributes[SemanticConventions.OUTPUT_VALUE]);
     expect(parentLLMOutputs).not.toContain("Research notes.");
+  });
+
+  it("records a subagent's own model output on its LLM span, not the parent's", async () => {
+    const childAdapter = fakeText({ model: "child-model" });
+    childAdapter.setResponses([{ text: "Research notes." }]);
+    const researcher = defineAgent({
+      name: "researcher",
+      description: "Research a topic",
+      run: (agentContext) =>
+        agentContext.chat({
+          adapter: childAdapter,
+          middleware: [openInferenceMiddleware({ tracer })],
+        }),
+    });
+    const adapter = fakeText({ model: "parent-model" });
+    adapter.setResponses([
+      { toolCalls: [{ name: "researcher", input: { prompt: "Paris" } }] },
+      { text: "Here is what I found." },
+    ]);
+
+    await drain(
+      chat({
+        adapter,
+        threadId: "thread-1",
+        messages: USER_MESSAGES,
+        subagents: { agents: [researcher] },
+        middleware: [openInferenceMiddleware({ tracer })],
+      }),
+    );
+
+    const llmSpans = getSpansOfKind(OpenInferenceSpanKind.LLM);
+    const childLLMSpan = llmSpans.find(
+      (span) => span.attributes[SemanticConventions.LLM_MODEL_NAME] === "child-model",
+    );
+    expect(childLLMSpan?.attributes).toMatchObject({
+      [SemanticConventions.OUTPUT_VALUE]: "Research notes.",
+      [SemanticConventions.LLM_FINISH_REASON]: "stop",
+    });
+    const parentOutputs = llmSpans
+      .filter((span) => span.attributes[SemanticConventions.LLM_MODEL_NAME] === "parent-model")
+      .map((span) => span.attributes[SemanticConventions.OUTPUT_VALUE]);
+    expect(parentOutputs).not.toContain("Research notes.");
+    const childAgentSpan = getSpansOfKind(OpenInferenceSpanKind.AGENT).find(
+      (span) => span.attributes[SemanticConventions.AGENT_NAME] === "researcher",
+    );
+    expect(childAgentSpan).toBeDefined();
+  });
+
+  it.each(["beforeModel", "afterModel"] as const)(
+    "ends every span when the run pauses at an interrupt (%s)",
+    async (pausePhase) => {
+      const confirm = defineInterrupt({
+        id: "confirm",
+        payloadSchema: z.object({ question: z.string() }),
+      });
+      const gate: ChatMiddleware<unknown, typeof confirm> = {
+        name: "gate",
+        onInterruptBoundary: (boundaryContext) =>
+          boundaryContext.phase === pausePhase
+            ? {
+                interrupts: [
+                  confirm.interrupt({
+                    key: "confirm-1",
+                    reason: "confirm",
+                    message: "Continue?",
+                    payload: { question: "Continue?" },
+                  }),
+                ],
+              }
+            : undefined,
+      };
+      const startedSpanNames: string[] = [];
+      const countingTracer: Tracer = {
+        startSpan: (...args: Parameters<Tracer["startSpan"]>) => {
+          startedSpanNames.push(args[0]);
+          return tracer.startSpan(...args);
+        },
+        startActiveSpan: tracer.startActiveSpan.bind(tracer),
+      };
+      const adapter = fakeText();
+      adapter.setResponses([{ text: "Hello." }]);
+
+      await drain(
+        chat({
+          adapter,
+          threadId: "thread-1",
+          messages: USER_MESSAGES,
+          interrupts: [confirm],
+          middleware: [openInferenceMiddleware({ tracer: countingTracer }), gate],
+        }),
+      );
+
+      const finishedSpanNames = exporter.getFinishedSpans().map((span) => span.name);
+      expect(startedSpanNames).toContain("ai.chat");
+      expect(finishedSpanNames.sort()).toEqual([...startedSpanNames].sort());
+      expect(getOnlySpanOfKind(OpenInferenceSpanKind.AGENT).status.code).toBe(1);
+    },
+  );
+
+  it("makes the TOOL span active for a tool call resumed from the conversation", async () => {
+    const adapter = fakeText();
+    adapter.setResponses([{ text: "Sunny." }]);
+
+    await drain(
+      chat({
+        adapter,
+        threadId: "thread-1",
+        tools: [weatherTool],
+        messages: [
+          ...USER_MESSAGES,
+          {
+            role: "assistant",
+            content: null,
+            toolCalls: [
+              {
+                id: "call-1",
+                type: "function",
+                function: { name: "get_weather", arguments: JSON.stringify({ city: "Paris" }) },
+              },
+            ],
+          },
+        ],
+        middleware: [openInferenceMiddleware({ tracer })],
+      }),
+    );
+
+    const toolSpan = getOnlySpanOfKind(OpenInferenceSpanKind.TOOL);
+    const lookupSpan = exporter.getFinishedSpans().find((span) => span.name === "weather lookup");
+    expect(getParentSpanId(lookupSpan!)).toBe(toolSpan.spanContext().spanId);
   });
 
   it("marks LLM and AGENT spans as errors when the model call fails", async () => {

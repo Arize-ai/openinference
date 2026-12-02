@@ -146,6 +146,8 @@ The `LLM` spans capture the provider and model, the input messages (including ea
 
 The `TOOL` spans capture tool names, arguments, outputs, and errors. Client tools, which the browser runs, get no `TOOL` span.
 
+A run that pauses at an interrupt, such as a tool call that waits for approval, ends its spans when it pauses. The resumed run gets its own `AGENT` span, and with the same `threadId` it is in the same session.
+
 ### Nesting
 
 Each `TOOL` span is the active span while its tool runs. Spans created inside a tool, such as a database query or an HTTP call, nest under the `TOOL` span.

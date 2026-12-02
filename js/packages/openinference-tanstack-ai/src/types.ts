@@ -53,12 +53,16 @@ export type RequestState = {
   currentLLMSpan?: CurrentLLMSpanState;
   /** How many LLM spans this run has started, used to number them. */
   llmSpanCount: number;
-  /**
-   * The traced copy of each server tool, by original tool. The copy runs
-   * `execute` with the tool call's TOOL span active, so spans created inside
-   * the tool (including a child agent's spans) nest under it.
-   */
-  tracedTools: WeakMap<TanStackTool, TanStackTool>;
+};
+
+/**
+ * The traced copies of one run's server tools. A copy runs `execute` with the
+ * tool call's TOOL span active, so spans created inside the tool (including a
+ * child agent's spans) nest under it.
+ */
+export type TracedToolRegistry = {
+  /** The traced copy of each server tool, by original tool. */
+  copies: WeakMap<TanStackTool, TanStackTool>;
   /** The traced copies themselves, so a copy is never wrapped twice. */
-  tracedToolCopies: WeakSet<TanStackTool>;
+  copySet: WeakSet<TanStackTool>;
 };
