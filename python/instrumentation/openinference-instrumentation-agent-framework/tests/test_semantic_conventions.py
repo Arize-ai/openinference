@@ -188,10 +188,26 @@ def test_tool_call_arguments_dict_is_serialized() -> None:
 
 
 def test_tool_call_id_uses_openinference_semantic_convention() -> None:
-    result = dict(_extract_tool_attributes({"gen_ai.tool.call.id": "call_42"}))
+    # A TOOL span records the id of the call it executes as tool.id (spec/general/span-kinds.md)
+    result = _attributes({"gen_ai.tool.call.id": "call_42"}, "execute_tool get_weather")
 
-    assert result["tool_call.id"] == "call_42"
+    assert result["openinference.span.kind"] == "TOOL"
+    assert result["tool.id"] == "call_42"
     assert "tool.call_id" not in result
+    assert "tool_call.id" not in result
+
+
+@pytest.mark.parametrize(
+    "tool_result, mime_type",
+    [
+        pytest.param("It is sunny.", "text/plain", id="str"),
+        pytest.param({"forecast": "sunny"}, "application/json", id="dict"),
+    ],
+)
+def test_tool_result_mime_type(tool_result: Any, mime_type: str) -> None:
+    result = dict(_extract_tool_attributes({"gen_ai.tool.call.result": tool_result}))
+
+    assert result["output.mime_type"] == mime_type
 
 
 def test_tool_calling_turn_output_value_includes_tool_calls() -> None:
