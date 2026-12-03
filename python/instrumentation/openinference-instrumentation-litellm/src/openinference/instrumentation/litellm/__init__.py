@@ -86,23 +86,41 @@ def _set_span_attribute(span: trace_api.Span, name: str, value: AttributeValue) 
         span.set_attribute(name, value)
 
 
+# Keys are `litellm.LlmProviders` values, as returned by `litellm.get_llm_provider`.
 _LITELLM_TO_OPENINFERENCE_PROVIDERS = {
     "openai": OpenInferenceLLMProviderValues.OPENAI,
+    "text-completion-openai": OpenInferenceLLMProviderValues.OPENAI,
     "anthropic": OpenInferenceLLMProviderValues.ANTHROPIC,
+    "anthropic_text": OpenInferenceLLMProviderValues.ANTHROPIC,
     "cohere": OpenInferenceLLMProviderValues.COHERE,
+    "cohere_chat": OpenInferenceLLMProviderValues.COHERE,
     "mistral": OpenInferenceLLMProviderValues.MISTRALAI,
+    "codestral": OpenInferenceLLMProviderValues.MISTRALAI,
+    "text-completion-codestral": OpenInferenceLLMProviderValues.MISTRALAI,
     "vertex_ai": OpenInferenceLLMProviderValues.GOOGLE,
+    "vertex_ai_beta": OpenInferenceLLMProviderValues.GOOGLE,
     "gemini": OpenInferenceLLMProviderValues.GOOGLE,
     "azure": OpenInferenceLLMProviderValues.AZURE,
+    "azure_text": OpenInferenceLLMProviderValues.AZURE,
+    "azure_ai": OpenInferenceLLMProviderValues.AZURE,
     "bedrock": OpenInferenceLLMProviderValues.AWS,
     "xai": OpenInferenceLLMProviderValues.XAI,
     "deepseek": OpenInferenceLLMProviderValues.DEEPSEEK,
+    "groq": OpenInferenceLLMProviderValues.GROQ,
+    "fireworks_ai": OpenInferenceLLMProviderValues.FIREWORKS,
+    "together_ai": OpenInferenceLLMProviderValues.TOGETHER,
+    "ollama": OpenInferenceLLMProviderValues.OLLAMA,
+    "ollama_chat": OpenInferenceLLMProviderValues.OLLAMA,
+    "perplexity": OpenInferenceLLMProviderValues.PERPLEXITY,
+    "cerebras": OpenInferenceLLMProviderValues.CEREBRAS,
+    "moonshot": OpenInferenceLLMProviderValues.MOONSHOT,
+    "watsonx": OpenInferenceLLMProviderValues.IBM,
+    "watsonx_text": OpenInferenceLLMProviderValues.IBM,
+    "meta_llama": OpenInferenceLLMProviderValues.META,
+    "zai": OpenInferenceLLMProviderValues.ZAI,
+    "minimax": OpenInferenceLLMProviderValues.MINIMAX,
+    "oci": OpenInferenceLLMProviderValues.ORACLE,
 }
-# ORACLE joined OpenInferenceLLMProviderValues after semconv 0.1.37; guard the
-# reference so an older semconv release degrades to "no oci mapping" instead of
-# an import-time AttributeError.
-if _oracle_provider := getattr(OpenInferenceLLMProviderValues, "ORACLE", None):
-    _LITELLM_TO_OPENINFERENCE_PROVIDERS["oci"] = _oracle_provider
 
 
 def _get_oi_provider_from_litellm_model_name(
