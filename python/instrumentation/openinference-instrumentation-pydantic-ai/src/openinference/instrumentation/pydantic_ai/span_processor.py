@@ -1,12 +1,14 @@
 import logging
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from opentelemetry.context import Context
 from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor
 from opentelemetry.trace import Span, Status, StatusCode
 
+from openinference.instrumentation import TraceConfig
 from openinference.instrumentation.pydantic_ai.semantic_conventions import get_attributes
 from openinference.instrumentation.pydantic_ai.utils import SpanFilter, should_export_span
+from openinference.semconv.trace import SpanAttributes
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +24,8 @@ class OpenInferenceSpanProcessor(SpanProcessor):
 
     Args:
         span_filter: Optional filter function to determine if a span should be processed
+        config: Controls which inputs and outputs are kept on the OpenInference attributes.
+            Defaults to a TraceConfig built from the OPENINFERENCE_HIDE_* environment variables.
 
     Example:
         ```python
@@ -43,8 +47,13 @@ class OpenInferenceSpanProcessor(SpanProcessor):
         ```
     """
 
-    def __init__(self, span_filter: Optional[SpanFilter] = None):
+    def __init__(
+        self,
+        span_filter: Optional[SpanFilter] = None,
+        config: Optional[TraceConfig] = None,
+    ):
         self._span_filter = span_filter
+        self._config = config or TraceConfig()
 
     def on_start(self, span: Span, parent_context: Optional[Context] = None) -> None:
         """Called when a span starts. No processing needed at start."""
@@ -58,7 +67,7 @@ class OpenInferenceSpanProcessor(SpanProcessor):
 
             # Get the openinference attributes from the span
             openinference_attributes_iter = get_attributes(span.attributes)
-            openinference_attributes = dict(openinference_attributes_iter)
+            openinference_attributes = self._mask_attributes(dict(openinference_attributes_iter))
 
             # Combine the attributes with the openinference attributes
             span._attributes = {**span.attributes, **openinference_attributes}
@@ -72,6 +81,18 @@ class OpenInferenceSpanProcessor(SpanProcessor):
             span._status = Status(status_code=StatusCode.ERROR, description=str(e))
             logger.exception(e)
             logger.warning(f"Error processing span in OpenInferenceSpanProcessor: {e}")
+
+    def _mask_attributes(self, attributes: Dict[str, Any]) -> Dict[str, Any]:
+        """Apply the TraceConfig to OpenInference attributes; hidden ones are dropped."""
+        masked: Dict[str, Any] = {}
+        for key, value in attributes.items():
+            if key == SpanAttributes.TOOL_PARAMETERS and self._config.hide_inputs:
+                # This processor puts the call's argument values in tool.parameters.
+                continue
+            masked_value = self._config.mask(key, value)
+            if masked_value is not None:
+                masked[key] = masked_value
+        return masked
 
     def shutdown(self) -> None:
         """Shutdown the processor. No cleanup needed."""
