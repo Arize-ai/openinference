@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.7.0](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-google-genai-v1.6.7...python-openinference-instrumentation-google-genai-v1.7.0) (2026-12-03)
+
+
+### Features
+
+* **google-genai:** trace the Gemini Decisions API (decisions.create) as DECISION spans ([#4477](https://github.com/Arize-ai/openinference/issues/4477)) ([dc7cc58](https://github.com/Arize-ai/openinference/commit/dc7cc58df7d149bfb59667f669f1e91d8f2a141c))
+* **instrumentation:** add using_trace_config for context-scoped TraceConfig overrides ([#4440](https://github.com/Arize-ai/openinference/issues/4440)) ([7c92ae3](https://github.com/Arize-ai/openinference/commit/7c92ae3f7066031fcb6fb296f30260d5e8424423))
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.83 ([#4429](https://github.com/Arize-ai/openinference/issues/4429)) ([1d6cf21](https://github.com/Arize-ai/openinference/commit/1d6cf21550b91f8d136db94d4bf81a50fbdc5c16))
+
 ## [1.6.7](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-google-genai-v1.6.6...python-openinference-instrumentation-google-genai-v1.6.7) (2026-11-21)
 
 
