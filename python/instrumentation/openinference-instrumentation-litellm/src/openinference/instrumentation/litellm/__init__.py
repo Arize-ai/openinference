@@ -333,16 +333,11 @@ def _get_attributes_from_message_content(
 
 
 def _get_attributes_from_image(
-    image: Union[Mapping[str, Any], str],
+    image: Union[str, Mapping[str, Any]],
 ) -> Iterator[Tuple[str, AttributeValue]]:
-    # LiteLLM accepts `image_url` either as `{"url": ...}` or as the URL string itself.
-    if isinstance(image, str):
-        url: Any = image
-    elif isinstance(image, Mapping):
-        url = image.get("url")
-    else:
-        return
-    if url:
+    # `image_url` is either {"url": ...} or the URL string itself.
+    url = image.get("url") if isinstance(image, Mapping) else image
+    if isinstance(url, str) and url:
         yield f"{ImageAttributes.IMAGE_URL}", url
 
 
