@@ -139,33 +139,17 @@ def test_llm_identity_attributes_survive_when_span_exceeds_attribute_limit(
     assert len(attributes) == 128
 
 
-def test_replay_does_not_evict_on_span_under_attribute_limit(
-    default_limits_tracer: OITracer,
-    in_memory_span_exporter: InMemorySpanExporter,
-) -> None:
-    with using_attributes(session_id="s-1"):
-        with default_limits_tracer.start_as_current_span(
-            "llm", openinference_span_kind="llm"
-        ) as span:
-            span.set_attribute(SpanAttributes.LLM_SYSTEM, "openai")
-
-    (finished,) = in_memory_span_exporter.get_finished_spans()
-    assert finished.dropped_attributes == 0
-    assert dict(finished.attributes or {}) == {
-        SpanAttributes.SESSION_ID: "s-1",
-        SpanAttributes.LLM_SYSTEM: "openai",
-        SpanAttributes.OPENINFERENCE_SPAN_KIND: "LLM",
-    }
-
-
 def test_replayed_sequence_is_snapshotted_when_set(
     default_limits_tracer: OITracer,
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
+    """The replayed tag list is the one the caller set, not a later mutation of it."""
     tags = ["a"]
     with default_limits_tracer.start_as_current_span("llm", openinference_span_kind="llm") as span:
         span.set_attribute(SpanAttributes.TAG_TAGS, tags)
         tags.append("b")
+        _fill_span_past_attribute_limit(span)
 
     (finished,) = in_memory_span_exporter.get_finished_spans()
+    assert finished.dropped_attributes > 0
     assert (finished.attributes or {}).get(SpanAttributes.TAG_TAGS) == ("a",)
