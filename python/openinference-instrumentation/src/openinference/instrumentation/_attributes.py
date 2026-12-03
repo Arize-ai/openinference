@@ -520,7 +520,8 @@ class IOValueJSONEncoder(JSONEncoder):
     def default(self, obj: Any) -> Any:
         try:
             if _is_dataclass_instance(obj):
-                return asdict(obj)
+                # asdict() can return mappings with keys json.dumps rejects.
+                return _normalize_mapping_keys(asdict(obj))
             if pydantic is not None and isinstance(obj, pydantic.BaseModel):
                 return obj.model_dump(mode="json")
             if isinstance(obj, datetime):
@@ -557,11 +558,12 @@ def _json_serialize(obj: Any, **kwargs: Any) -> str:
     Safely JSON dumps input and handles special types such as dataclasses and
     pydantic models.
     """
-    return json.dumps(
-        _normalize_mapping_keys(obj),
-        cls=IOValueJSONEncoder,
-        ensure_ascii=False,
-    )
+    try:
+        return json.dumps(obj, cls=IOValueJSONEncoder, ensure_ascii=False)
+    except TypeError:
+        # Only an unsupported mapping key gets here, since the encoder's default() never
+        # raises. Normalizing on this fallback path keeps the common case at C-encoder speed.
+        return json.dumps(_normalize_mapping_keys(obj), cls=IOValueJSONEncoder, ensure_ascii=False)
 
 
 def get_tool_attributes(
