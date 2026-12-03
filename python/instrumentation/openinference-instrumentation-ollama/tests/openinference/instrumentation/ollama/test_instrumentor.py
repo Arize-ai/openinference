@@ -22,6 +22,7 @@ from openinference.instrumentation import (
 from openinference.instrumentation.ollama import OllamaInstrumentor
 from openinference.semconv.trace import (
     MessageAttributes,
+    MessageContentAttributes,
     OpenInferenceLLMProviderValues,
     OpenInferenceSpanKindValues,
     SpanAttributes,
@@ -34,6 +35,24 @@ from openinference.semconv.trace import (
 # the model, and run pytest with `--record-mode=rewrite`.
 MODEL = "qwen3.6:latest"
 OPTIONS = {"temperature": 0, "seed": 42}
+
+
+def _content_item(prefix: str, index: int, key: str) -> str:
+    return f"{prefix}.{MessageAttributes.MESSAGE_CONTENTS}.{index}.{key}"
+
+
+def _assert_reasoning_and_text(
+    attrs: Dict[str, Any], prefix: str, thinking: str, content: str
+) -> None:
+    assert f"{prefix}.{MessageAttributes.MESSAGE_CONTENT}" not in attrs
+    type_, text = (
+        MessageContentAttributes.MESSAGE_CONTENT_TYPE,
+        MessageContentAttributes.MESSAGE_CONTENT_TEXT,
+    )
+    assert attrs[_content_item(prefix, 0, type_)] == "reasoning"
+    assert attrs[_content_item(prefix, 0, text)] == thinking
+    assert attrs[_content_item(prefix, 1, type_)] == "text"
+    assert attrs[_content_item(prefix, 1, text)] == content
 
 
 @pytest.fixture()
@@ -95,9 +114,12 @@ def test_chat(in_memory_span_exporter: InMemorySpanExporter) -> None:
         attrs[f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_ROLE}"]
         == "assistant"
     )
-    assert (
-        attrs[f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"]
-        == response.message.content
+    assert response.message.thinking
+    _assert_reasoning_and_text(
+        attrs,
+        f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0",
+        response.message.thinking,
+        response.message.content or "",
     )
     prompt_tokens = attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT]
     completion_tokens = attrs[SpanAttributes.LLM_TOKEN_COUNT_COMPLETION]
@@ -239,9 +261,10 @@ def test_chat_stream(in_memory_span_exporter: InMemorySpanExporter) -> None:
     assert attrs[SpanAttributes.LLM_MODEL_NAME] == MODEL
     assert attrs[SpanAttributes.LLM_FINISH_REASON] == "stop"
     streamed_content = "".join(chunk.message.content or "" for chunk in chunks)
-    assert (
-        attrs[f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"]
-        == streamed_content
+    streamed_thinking = "".join(chunk.message.thinking or "" for chunk in chunks)
+    assert streamed_thinking
+    _assert_reasoning_and_text(
+        attrs, f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0", streamed_thinking, streamed_content
     )
     assert SpanAttributes.LLM_TOKEN_COUNT_TOTAL in attrs
     assert "generator" not in str(attrs[SpanAttributes.OUTPUT_VALUE])
@@ -269,9 +292,10 @@ async def test_async_chat_stream(in_memory_span_exporter: InMemorySpanExporter) 
     assert attrs[SpanAttributes.LLM_MODEL_NAME] == MODEL
     assert attrs[SpanAttributes.LLM_FINISH_REASON] == "stop"
     streamed_content = "".join(chunk.message.content or "" for chunk in chunks)
-    assert (
-        attrs[f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"]
-        == streamed_content
+    streamed_thinking = "".join(chunk.message.thinking or "" for chunk in chunks)
+    assert streamed_thinking
+    _assert_reasoning_and_text(
+        attrs, f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0", streamed_thinking, streamed_content
     )
     assert SpanAttributes.LLM_TOKEN_COUNT_TOTAL in attrs
 
@@ -510,10 +534,8 @@ def test_trace_config_masking(
     assert attrs[SpanAttributes.LLM_FINISH_REASON] == "stop"
     assert attrs[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
     assert attrs[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
-    assert f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}" not in attrs
-    assert (
-        f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}" not in attrs
-    )
+    assert not any(key.startswith(SpanAttributes.LLM_INPUT_MESSAGES) for key in attrs)
+    assert not any(key.startswith(SpanAttributes.LLM_OUTPUT_MESSAGES) for key in attrs)
 
 
 # ---------------------------------------------------------------------------
@@ -639,6 +661,48 @@ def test_chat_stream_merges_thinking(
     output = json.loads(str(attrs[SpanAttributes.OUTPUT_VALUE]))
     assert output["message"]["thinking"] == "Let me think."
     assert output["message"]["content"] == "Blue."
+    _assert_reasoning_and_text(
+        attrs, f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0", "Let me think.", "Blue."
+    )
+
+
+def test_chat_records_thinking_on_input_assistant_message(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _reply(self: Any, *a: Any, **k: Any) -> ChatResponse:
+        return ChatResponse(
+            model=MODEL,
+            message=Message(role="assistant", content="Green."),
+            done=True,
+            done_reason="stop",
+        )
+
+    monkeypatch.setattr(Client, "_request", _reply)
+
+    ollama.chat(
+        model=MODEL,
+        messages=[
+            {"role": "user", "content": "Why is the sky blue?"},
+            {"role": "assistant", "content": "Blue.", "thinking": "Rayleigh."},
+            {"role": "user", "content": "And grass?"},
+        ],
+    )
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attrs = dict(spans[0].attributes or {})
+    _assert_reasoning_and_text(
+        attrs, f"{SpanAttributes.LLM_INPUT_MESSAGES}.1", "Rayleigh.", "Blue."
+    )
+    assert (
+        attrs[f"{SpanAttributes.LLM_INPUT_MESSAGES}.2.{MessageAttributes.MESSAGE_CONTENT}"]
+        == "And grass?"
+    )
+    assert (
+        attrs[f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"]
+        == "Green."
+    )
 
 
 @pytest.mark.parametrize("done_reason", ["stop", "length"])
