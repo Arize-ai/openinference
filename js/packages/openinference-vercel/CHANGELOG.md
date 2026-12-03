@@ -1,5 +1,15 @@
 # @arizeai/openinference-vercel
 
+## 3.3.7
+
+### Patch Changes
+
+- 024a42c: Map `ai.usage.totalTokens`, `ai.usage.reasoningTokens` and `ai.usage.cachedInputTokens` to `llm.token_count.total`, `llm.token_count.completion_details.reasoning` and `llm.token_count.prompt_details.cache_read`. `gen_ai.usage.*` values still take precedence.
+- Updated dependencies [2d10c59]
+  - @arizeai/openinference-semantic-conventions@2.18.1
+  - @arizeai/openinference-core@2.9.2
+  - @arizeai/openinference-genai@0.4.6
+
 ## 3.3.6
 
 ### Patch Changes
