@@ -18,6 +18,7 @@ from openinference.semconv.trace import (
     OpenInferenceMimeTypeValues,
     OpenInferenceSpanKindValues,
     PromptAttributes,
+    RerankerAttributes,
     SpanAttributes,
     ToolAttributes,
     ToolCallAttributes,
@@ -37,6 +38,31 @@ from .config import REDACTED_VALUE
 from .helpers import safe_json_dumps
 
 _DATA_URL_PATTERN = re.compile(r"^data:(?P<mime>[^;]+);base64,(?P<content>.+)$")
+
+_OPENINFERENCE_SPAN_ATTRIBUTE_KEYS = frozenset(
+    value
+    for attributes_class in (SpanAttributes, RerankerAttributes)
+    for name, value in vars(attributes_class).items()
+    if name.isupper() and isinstance(value, str)
+)
+# OTel general semconv also defines attributes under these, e.g. `user.email`.
+_SHARED_NAMESPACES = frozenset({"session", "user"})
+_OPENINFERENCE_NAMESPACES = (
+    frozenset(key.split(".", 1)[0] for key in _OPENINFERENCE_SPAN_ATTRIBUTE_KEYS)
+    - _SHARED_NAMESPACES
+)
+_OPENINFERENCE_KEYS_IN_SHARED_NAMESPACES = tuple(
+    key for key in _OPENINFERENCE_SPAN_ATTRIBUTE_KEYS if key.split(".", 1)[0] in _SHARED_NAMESPACES
+)
+
+
+def is_openinference_attribute(key: str) -> bool:
+    if key.split(".", 1)[0] in _OPENINFERENCE_NAMESPACES:
+        return True
+    return any(
+        key == oi_key or key.startswith(f"{oi_key}.")
+        for oi_key in _OPENINFERENCE_KEYS_IN_SHARED_NAMESPACES
+    )
 
 
 def get_genai_attributes(
