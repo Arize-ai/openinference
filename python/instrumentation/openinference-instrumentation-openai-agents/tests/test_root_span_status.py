@@ -6,13 +6,24 @@ from typing import Any
 
 import httpx
 import pytest
-from agents import Agent, OpenAIResponsesModel, Runner, function_tool
+from agents import (
+    Agent,
+    ModelSettings,
+    OpenAIChatCompletionsModel,
+    OpenAIResponsesModel,
+    Runner,
+    function_tool,
+    handoff,
+    trace,
+)
 from agents.exceptions import MaxTurnsExceeded, ModelBehaviorError
 from agents.items import ModelResponse
 from agents.models.interface import Model
 from agents.usage import Usage
 from openai import AsyncOpenAI, InternalServerError
 from openai.types.responses import (
+    Response,
+    ResponseCompletedEvent,
     ResponseFunctionToolCall,
     ResponseOutputMessage,
     ResponseOutputText,
@@ -22,6 +33,7 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
+from pydantic import BaseModel
 
 from openinference.instrumentation.openai_agents import OpenAIAgentsInstrumentor
 
@@ -315,3 +327,250 @@ async def test_root_span_is_ok_when_multiple_handoffs_requested(
     assert result.final_output == "Hello!"
 
     assert _root_span(list(exporter.get_finished_spans())).status.status_code == StatusCode.OK
+
+
+# The root span's status follows how the run ended, not the errors on its child spans: the
+# SDK records some errors before it knows whether the run recovers, and some failed runs
+# record none.
+
+
+class _StreamingModel(_ScriptedModel):
+    """A scripted model that also streams: each turn closes with a response.completed event.
+
+    A turn given as None closes without one, like a stream that ends early.
+    """
+
+    async def stream_response(self, *args: Any, **kwargs: Any) -> Any:  # type: ignore[override]
+        output = self._turns.pop(0)
+        if output is None:
+            return
+        yield ResponseCompletedEvent(
+            type="response.completed",
+            sequence_number=0,
+            response=Response(
+                id="r1",
+                object="response",
+                created_at=0,
+                model="scripted",
+                status="completed",
+                output=output,
+                parallel_tool_calls=True,
+                tool_choice="auto",
+                tools=[],
+            ),
+        )
+
+
+class _StreamingLoopForeverModel(_LoopForeverModel):
+    async def stream_response(self, *args: Any, **kwargs: Any) -> Any:  # type: ignore[override]
+        response = await self.get_response()
+        async for event in _StreamingModel(response.output).stream_response():
+            yield event
+
+
+async def _consume(result: Any) -> None:
+    async for _ in result.stream_events():
+        pass
+
+
+def _root_status(exporter: InMemorySpanExporter) -> Any:
+    return _root_span(list(exporter.get_finished_spans())).status
+
+
+async def test_root_span_is_ok_when_max_turns_error_handler_recovers(
+    exporter: InMemorySpanExporter,
+) -> None:
+    """The SDK marks the agent span ERROR, then the handler gives the run its final output."""
+    agent = Agent(name="helper", model=_LoopForeverModel(), tools=[get_weather])
+    result = await Runner.run(
+        agent, "hi", max_turns=1, error_handlers={"max_turns": lambda _: "fallback answer"}
+    )
+    assert result.final_output == "fallback answer"
+
+    spans = list(exporter.get_finished_spans())
+    assert next(s for s in spans if s.name == "helper").status.status_code == StatusCode.ERROR
+    assert _root_span(spans).status.status_code == StatusCode.OK
+
+
+async def test_root_span_is_ok_when_streamed_max_turns_error_handler_recovers(
+    exporter: InMemorySpanExporter,
+) -> None:
+    agent = Agent(name="helper", model=_StreamingLoopForeverModel(), tools=[get_weather])
+    result = Runner.run_streamed(
+        agent, "hi", max_turns=1, error_handlers={"max_turns": lambda _: "fallback answer"}
+    )
+    await _consume(result)
+    assert result.final_output == "fallback answer"
+    assert _root_status(exporter).status_code == StatusCode.OK
+
+
+async def test_root_span_is_ok_when_streamed_run_succeeds(
+    exporter: InMemorySpanExporter,
+) -> None:
+    agent = Agent(name="helper", model=_StreamingModel([_message("Hello!")]))
+    result = Runner.run_streamed(agent, "hi")
+    await _consume(result)
+    assert result.final_output == "Hello!"
+    assert _root_status(exporter).status_code == StatusCode.OK
+
+
+async def test_root_span_is_error_when_stream_ends_without_final_response(
+    exporter: InMemorySpanExporter,
+) -> None:
+    """The run raises, but the SDK records no error on any span."""
+    agent = Agent(name="helper", model=_StreamingModel(None))  # type: ignore[arg-type]
+    result = Runner.run_streamed(agent, "hi")
+    with pytest.raises(ModelBehaviorError):
+        await _consume(result)
+    assert _root_status(exporter).status_code == StatusCode.ERROR
+
+
+async def test_root_span_is_error_when_handoff_input_is_invalid(
+    exporter: InMemorySpanExporter,
+) -> None:
+    """The SDK records this error on the handoff span, then the run raises."""
+
+    class Reason(BaseModel):
+        reason: str
+
+    async def on_handoff(ctx: Any, input: Reason) -> None:
+        pass
+
+    target = Agent(name="target", model=_SuccessModel())
+    agent = Agent(
+        name="triage",
+        model=_ScriptedModel([_tool_call("transfer_to_target", arguments="not json")]),
+        handoffs=[handoff(target, on_handoff=on_handoff, input_type=Reason)],
+    )
+    with pytest.raises(ModelBehaviorError):
+        await Runner.run(agent, "hi")
+    assert _root_status(exporter).status_code == StatusCode.ERROR
+
+
+async def test_root_span_is_error_when_tool_error_is_not_handed_to_model(
+    exporter: InMemorySpanExporter,
+) -> None:
+    """With failure_error_function=None a tool's error ends the run instead of going back
+    to the model."""
+
+    @function_tool(failure_error_function=None)
+    def fragile(city: str) -> str:
+        """Always fails."""
+        raise RuntimeError("tool broke")
+
+    agent = Agent(
+        name="helper",
+        model=_ScriptedModel([_tool_call("fragile", arguments='{"city": "London"}')]),
+        tools=[fragile],
+    )
+    with pytest.raises(Exception):
+        await Runner.run(agent, "hi")
+    assert _root_status(exporter).status_code == StatusCode.ERROR
+
+
+async def test_root_span_is_error_when_chat_completions_model_returns_http_500(
+    exporter: InMemorySpanExporter,
+) -> None:
+    """On openai-agents 0.11.0 the chat completions model records no error on any span."""
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(500, json={"error": {"message": "boom"}})
+    )
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        client = AsyncOpenAI(
+            api_key="test",
+            base_url="http://fake/v1",
+            max_retries=0,
+            http_client=http_client,  # type: ignore[arg-type]
+        )
+        agent = Agent(name="helper", model=OpenAIChatCompletionsModel("m", client))
+        with pytest.raises(InternalServerError, match="boom"):
+            await Runner.run(agent, "hi")
+
+    status = _root_status(exporter)
+    assert status.status_code == StatusCode.ERROR
+    assert status.description is not None
+    assert status.description.startswith("InternalServerError: ")
+
+
+async def test_root_span_is_ok_when_model_retry_recovers(
+    exporter: InMemorySpanExporter,
+) -> None:
+    """A failed attempt leaves an ERROR response span, and the retry succeeds."""
+    agents_module = pytest.importorskip("agents")
+    if not hasattr(agents_module, "ModelRetrySettings"):
+        pytest.skip("model retries need a newer openai-agents")
+    responses = [
+        httpx.Response(500, json={"error": {"message": "boom"}}),
+        httpx.Response(
+            200,
+            json={
+                "id": "resp_1",
+                "object": "response",
+                "created_at": 0,
+                "model": "m",
+                "status": "completed",
+                "output": [
+                    {
+                        "id": "msg_1",
+                        "type": "message",
+                        "role": "assistant",
+                        "status": "completed",
+                        "content": [{"type": "output_text", "text": "Hello!", "annotations": []}],
+                    }
+                ],
+                "parallel_tool_calls": True,
+                "tool_choice": "auto",
+                "tools": [],
+            },
+        ),
+    ]
+    retry_settings: dict[str, Any] = {
+        "retry": agents_module.ModelRetrySettings(
+            max_retries=2, policy=agents_module.retry_policies.http_status([500])
+        )
+    }
+    transport = httpx.MockTransport(lambda request: responses.pop(0))
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        client = AsyncOpenAI(
+            api_key="test",
+            base_url="http://fake/v1",
+            max_retries=0,
+            http_client=http_client,  # type: ignore[arg-type]
+        )
+        agent = Agent(
+            name="helper",
+            model=OpenAIResponsesModel("m", client),
+            # Passed as a dict so the test still type-checks against SDKs without retries.
+            model_settings=ModelSettings(**retry_settings),
+        )
+        result = await Runner.run(agent, "hi")
+    assert result.final_output == "Hello!"
+    assert _root_status(exporter).status_code == StatusCode.OK
+
+
+async def test_root_span_follows_how_a_user_trace_ends(
+    exporter: InMemorySpanExporter,
+) -> None:
+    """Under a trace the caller opened, the root span is ERROR only when an exception leaves
+    the ``with trace(...)`` block. A failure the caller catches, such as a guardrail
+    tripwire followed by a fallback run, leaves it OK."""
+    with trace("caught failure"):
+        try:
+            await Runner.run(
+                Agent(name="helper", model=_LoopForeverModel(), tools=[get_weather]),
+                "hi",
+                max_turns=1,
+            )
+        except MaxTurnsExceeded:
+            await Runner.run(Agent(name="fallback", model=_SuccessModel()), "hi")
+    with pytest.raises(MaxTurnsExceeded):
+        with trace("uncaught failure"):
+            await Runner.run(
+                Agent(name="helper", model=_LoopForeverModel(), tools=[get_weather]),
+                "hi",
+                max_turns=1,
+            )
+
+    roots = {s.name: s for s in exporter.get_finished_spans() if s.parent is None}
+    assert roots["caught failure"].status.status_code == StatusCode.OK
+    assert roots["uncaught failure"].status.status_code == StatusCode.ERROR

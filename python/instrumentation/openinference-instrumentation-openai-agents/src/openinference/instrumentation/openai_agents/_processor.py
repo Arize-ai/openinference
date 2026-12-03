@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 import threading
 from collections import OrderedDict
 from datetime import datetime, timezone
@@ -125,11 +126,10 @@ class OpenInferenceTracingProcessor(TracingProcessor):
         self._root_spans: dict[str, OtelSpan] = {}
         self._otel_spans: dict[str, OtelSpan] = {}
         self._tokens: dict[str, object] = {}
-        self._root_span_errors: dict[str, Status] = {}
-        # Function spans and every span nested under one (e.g. an agent run as a tool).
-        # An error there is a tool error, which the SDK hands back to the model by default,
-        # so it does not mean the run failed.
-        self._tool_scoped_span_ids: set[str] = set()
+        # The exception already being handled when each trace started, if any. It belongs
+        # to the caller (a run started inside an ``except`` block), not to the run, so
+        # on_trace_end must not take it as the run failing.
+        self._trace_start_exceptions: dict[str, Optional[BaseException]] = {}
         # This captures in flight handoff. Once the handoff is complete, the entry is deleted
         # If the handoff does not complete, the entry stays in the dict.
         # Use an OrderedDict and _MAX_HANDOFFS_IN_FLIGHT to cap the size of the dict
@@ -197,6 +197,7 @@ class OpenInferenceTracingProcessor(TracingProcessor):
                 attributes=attributes,
             )
             self._root_spans[trace.trace_id] = otel_span
+            self._trace_start_exceptions[trace.trace_id] = sys.exc_info()[1]
 
     def on_trace_end(self, trace: Trace) -> None:
         """Called when a trace is finished.
@@ -205,12 +206,9 @@ class OpenInferenceTracingProcessor(TracingProcessor):
             trace: The trace that started.
         """
         root_span = self._root_spans.pop(trace.trace_id, None)
-        error_status = self._root_span_errors.pop(trace.trace_id, None)
+        start_exception = self._trace_start_exceptions.pop(trace.trace_id, None)
         if root_span:
-            if error_status is not None:
-                root_span.set_status(error_status)
-            else:
-                root_span.set_status(Status(StatusCode.OK))
+            root_span.set_status(_get_trace_status(start_exception))
             root_span.end()
         self._notify_if_drained()
 
@@ -250,10 +248,6 @@ class OpenInferenceTracingProcessor(TracingProcessor):
         )
         self._otel_spans[span.span_id] = otel_span
         self._tokens[span.span_id] = attach(set_span_in_context(otel_span))
-        if isinstance(span.span_data, FunctionSpanData) or (
-            span.parent_id is not None and span.parent_id in self._tool_scoped_span_ids
-        ):
-            self._tool_scoped_span_ids.add(span.span_id)
 
     def on_span_end(self, span: Span[Any]) -> None:
         """Called when a span is finished. Should not block or raise exceptions.
@@ -346,19 +340,7 @@ class OpenInferenceTracingProcessor(TracingProcessor):
                 end_time = _as_utc_nano(datetime.fromisoformat(span.ended_at))
             except ValueError:
                 pass
-        status = _get_span_status(span)
-        otel_span.set_status(status=status)
-        is_tool_scoped = span.span_id in self._tool_scoped_span_ids
-        self._tool_scoped_span_ids.discard(span.span_id)
-        # A handoff span's error ("Multiple handoffs requested") does not end the run:
-        # the SDK takes the first handoff and carries on.
-        if (
-            status.status_code == StatusCode.ERROR
-            and not is_tool_scoped
-            and not isinstance(data, HandoffSpanData)
-            and span.trace_id in self._root_spans
-        ):
-            self._root_span_errors[span.trace_id] = status
+        otel_span.set_status(status=_get_span_status(span))
         otel_span.end(end_time)
 
     def force_flush(self) -> None:
@@ -1334,6 +1316,37 @@ def _map_finish_reason(status: Optional[str], incomplete_reason: Optional[str]) 
     if status:
         return _STATUS_TO_FINISH_REASON.get(status, status)
     return None
+
+
+def _get_trace_status(start_exception: Optional[BaseException]) -> Status:
+    """Status for the root span of a trace that is ending: ERROR if the run raised.
+
+    The SDK ends a run's trace while the exception the run raised is still being handled:
+    ``Runner.run`` ends it in the ``__exit__`` of the context manager around the run, and a
+    streamed run ends it in an ``except`` or ``finally`` block. So that exception is the
+    active one here. A trace opened with ``with trace(...)`` ends the same way, so its root
+    is ERROR when an exception leaves the ``with`` block.
+
+    Errors recorded on child spans don't decide it. The SDK records some before it knows
+    whether the run recovers (a tool error handed back to the model, a failed agent run as
+    a tool, extra handoffs, a ``max_turns`` error handler, a model retry), and some failed
+    runs record none.
+
+    Only ``Exception`` counts: a cancelled or interrupted run (``CancelledError``,
+    ``GeneratorExit``, ``KeyboardInterrupt``) did not fail, so it stays OK as before.
+
+    A streamed run can also fail after its trace has ended: the SDK raises some errors only
+    when the caller reads the stream (``max_turns`` exceeded without a handler, and on older
+    SDK versions a guardrail tripwire). Those roots stay OK, as before.
+    """
+    exception = sys.exc_info()[1]
+    if not isinstance(exception, Exception) or exception is start_exception:
+        return Status(StatusCode.OK)
+    try:
+        description = f"{type(exception).__name__}: {exception}"
+    except Exception:
+        description = type(exception).__name__
+    return Status(StatusCode.ERROR, description)
 
 
 def _get_span_status(obj: Span[Any]) -> Status:
