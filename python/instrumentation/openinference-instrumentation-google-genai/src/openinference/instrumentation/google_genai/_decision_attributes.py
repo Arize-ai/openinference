@@ -30,11 +30,14 @@ from openinference.instrumentation.google_genai._image_utils import (
     redact_images_from_request_parameters,
 )
 from openinference.semconv.trace import (
-    OpenInferenceDecisionProviderValues,
-    OpenInferenceDecisionSystemValues,
+    OpenInferenceLLMProviderValues,
     OpenInferenceMimeTypeValues,
     OpenInferenceSpanKindValues,
 )
+
+# OpenInferenceDecisionSystemValues.GOOGLE first ships in openinference-semantic-conventions
+# 0.1.48, newer than this package's floor, so the well-known value is spelled out here.
+_GOOGLE_DECISION_SYSTEM = "google"
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -105,8 +108,8 @@ def get_request_attributes(
         **get_span_kind_attributes(OpenInferenceSpanKindValues.DECISION),
         **input_attributes,
         **get_decision_attributes(
-            system=OpenInferenceDecisionSystemValues.GOOGLE,
-            provider=OpenInferenceDecisionProviderValues.GOOGLE,
+            system=_GOOGLE_DECISION_SYSTEM,
+            provider=OpenInferenceLLMProviderValues.GOOGLE,
             request_model_name=model if isinstance(model, str) else None,
         ),
     }
