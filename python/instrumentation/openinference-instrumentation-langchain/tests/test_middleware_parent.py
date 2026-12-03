@@ -1,5 +1,6 @@
 """LangSmith-only middleware runs must not detach callback spans from their ancestors."""
 
+import sys
 from typing import Any, Awaitable, Callable, Optional, Sequence
 from unittest.mock import Mock
 from uuid import UUID, uuid4
@@ -59,6 +60,10 @@ async def test_agent_middleware_parents(
     tracer_provider: TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
+    if use_async and sys.version_info < (3, 11):
+        # Before 3.11, asyncio tasks can't inherit the runnable config, so the model call in
+        # create_agent's async node gets no parent_run_id, with or without middleware.
+        pytest.xfail("async create_agent loses parent_run_id on Python < 3.11")
     LangChainInstrumentor().uninstrument()
     LangChainInstrumentor().instrument(
         tracer_provider=tracer_provider,
