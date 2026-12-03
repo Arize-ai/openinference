@@ -90,6 +90,22 @@ ANSWER = "Shorter wavelengths scatter more."
             id="langchain-v1-reasoning-block",
         ),
         pytest.param(
+            AIMessage(
+                content=[
+                    {"type": "thinking", "thinking": THINKING},
+                    {"type": "text", "text": ANSWER, "extras": {"signature": "sig-2"}},
+                ]
+            ),
+            {
+                "message.contents.0.message_content.type": "reasoning",
+                "message.contents.0.message_content.text": THINKING,
+                "message.contents.1.message_content.type": "text",
+                "message.contents.1.message_content.text": ANSWER,
+                "message.contents.1.message_content.signature": "sig-2",
+            },
+            id="gemini-thinking-with-text-signature",
+        ),
+        pytest.param(
             AIMessage(content=ANSWER, additional_kwargs={"reasoning_content": THINKING}),
             {
                 "message.contents.0.message_content.type": "reasoning",

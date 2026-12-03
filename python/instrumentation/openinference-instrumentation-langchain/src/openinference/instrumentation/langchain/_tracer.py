@@ -1547,6 +1547,9 @@ def _get_attributes_from_message_content(
         yield f"{MESSAGE_CONTENT_TYPE}", "text"
         if text := content.pop("text"):
             yield f"{MESSAGE_CONTENT_TEXT}", text
+        # Gemini attaches its thought signature to the text part.
+        if signature := _get_signature(content):
+            yield f"{MESSAGE_CONTENT_SIGNATURE}", signature
     elif type_ == "image_url":
         yield f"{MESSAGE_CONTENT_TYPE}", "image"
         if image := content.pop("image_url"):
@@ -1571,17 +1574,21 @@ def _get_attributes_from_reasoning_content(
         )
     if text and isinstance(text, str):
         yield f"{MESSAGE_CONTENT_TEXT}", text
-    signature = content.get("signature")
-    if not signature and isinstance(extras := content.get("extras"), Mapping):
-        signature = extras.get("signature")
     for key, value in (
         (MESSAGE_CONTENT_ID, content.get("id")),
-        (MESSAGE_CONTENT_SIGNATURE, signature),
+        (MESSAGE_CONTENT_SIGNATURE, _get_signature(content)),
         (MESSAGE_CONTENT_DATA, content.get("data")),
         (MESSAGE_CONTENT_ENCRYPTED_CONTENT, content.get("encrypted_content")),
     ):
         if value and isinstance(value, str):
             yield key, value
+
+
+def _get_signature(content: Mapping[str, Any]) -> Optional[str]:
+    signature = content.get("signature")
+    if not signature and isinstance(extras := content.get("extras"), Mapping):
+        signature = extras.get("signature")
+    return signature if signature and isinstance(signature, str) else None
 
 
 def _get_attributes_from_image(
