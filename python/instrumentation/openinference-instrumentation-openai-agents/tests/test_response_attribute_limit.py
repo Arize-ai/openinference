@@ -16,6 +16,7 @@ import pytest
 from agents.tracing.span_data import ResponseSpanData
 from openai.types.responses import (
     EasyInputMessageParam,
+    FunctionTool,
     Response,
     ResponseInputItemParam,
     ResponseOutputMessage,
@@ -51,11 +52,15 @@ class _FakeSpan:
         self.trace_id = _TRACE_ID
 
 
-def _response_with_usage() -> Response:
+def _response_with_usage(tool_count: int = 0) -> Response:
     """A minimal real Response: the isinstance check in the processor requires one."""
     usage = ResponseUsage(
         input_tokens=123,
-        input_tokens_details=InputTokensDetails(cached_tokens=7),
+        # model_validate: newer openai releases add a required cache_write_tokens field
+        # that the pinned release doesn't have, so the keyword form fails mypy on one.
+        input_tokens_details=InputTokensDetails.model_validate(
+            {"cached_tokens": 7, "cache_write_tokens": 0}
+        ),
         output_tokens=45,
         output_tokens_details=OutputTokensDetails(reasoning_tokens=3),
         total_tokens=168,
@@ -76,12 +81,15 @@ def _response_with_usage() -> Response:
         ],
         parallel_tool_calls=False,
         tool_choice="auto",
-        tools=[],
+        tools=[
+            FunctionTool(type="function", name=f"tool_{i}", parameters={}, strict=False)
+            for i in range(tool_count)
+        ],
         usage=usage,
     )
 
 
-def _run_response_span(message_count: int) -> ReadableSpan:
+def _run_response_span(message_count: int, tool_count: int = 0) -> ReadableSpan:
     """Drive one response span through a real TracerProvider with default limits."""
     exporter = InMemorySpanExporter()
     provider = trace_sdk.TracerProvider()
@@ -96,7 +104,7 @@ def _run_response_span(message_count: int) -> ReadableSpan:
     messages.append(EasyInputMessageParam(role="user", content=newest))
 
     trace = _FakeTrace()
-    span = _FakeSpan(ResponseSpanData(response=_response_with_usage(), input=messages))
+    span = _FakeSpan(ResponseSpanData(response=_response_with_usage(tool_count), input=messages))
     processor.on_trace_start(trace)  # type: ignore[arg-type]
     processor.on_span_start(span)  # type: ignore[arg-type]
     processor.on_span_end(span)  # type: ignore[arg-type]
@@ -132,3 +140,17 @@ def test_response_attributes_survive_attribute_limit(message_count: int) -> None
     assert attrs[f"llm.input_messages.{message_count}.message.content"] == (
         f"final message {message_count}"
     )
+
+
+def test_output_value_survives_long_tool_list() -> None:
+    """The response's tools also grow with the request (an MCP server can offer more
+    than a hundred), so they must not push out output.value or the token counts.
+    """
+    span = _run_response_span(5, tool_count=130)
+    attrs = dict(span.attributes or {})
+
+    assert span.dropped_attributes > 0
+    assert attrs["output.mime_type"] == "application/json"
+    assert "Done." in str(attrs["output.value"])
+    assert attrs["llm.token_count.total"] == 168
+    assert attrs["llm.model_name"] == "gpt-4o-mini"
