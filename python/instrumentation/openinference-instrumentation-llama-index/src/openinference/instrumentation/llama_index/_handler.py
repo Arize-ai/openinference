@@ -1,3 +1,4 @@
+import base64
 import copy
 import dataclasses
 import inspect
@@ -89,6 +90,7 @@ from llama_index.core.base.llms.types import (
     ContentBlock,
     ImageBlock,
     TextBlock,
+    ThinkingBlock,
 )
 from llama_index.core.base.response.schema import (
     RESPONSE_TYPE,
@@ -935,6 +937,8 @@ def _get_attributes_from_content_block(
         yield from _get_attributes_from_text_block(obj, prefix=prefix)
     elif isinstance(obj, ImageBlock):
         yield from _get_attributes_from_image_block(obj, prefix=prefix)
+    elif isinstance(obj, ThinkingBlock):
+        yield from _get_attributes_from_thinking_block(obj, prefix=prefix)
 
 
 def _get_attributes_from_text_block(
@@ -946,6 +950,27 @@ def _get_attributes_from_text_block(
         yield f"{prefix}{MESSAGE_CONTENT_TEXT}", obj.text
     else:
         yield f"{prefix}{MESSAGE_CONTENT_TEXT}", safe_json_dumps(obj.text)
+
+
+def _get_attributes_from_thinking_block(
+    obj: ThinkingBlock,
+    prefix: str = "",
+) -> Iterator[Tuple[str, AttributeValue]]:
+    yield f"{prefix}{MESSAGE_CONTENT_TYPE}", "reasoning"
+    if obj.content:
+        yield f"{prefix}{MESSAGE_CONTENT_TEXT}", obj.content
+    info = obj.additional_information
+    # Anthropic/Bedrock use `signature`; Gemini uses `thought_signature` (bytes).
+    signature = info.get("signature") or info.get("thought_signature")
+    if isinstance(signature, bytes):
+        signature = base64.b64encode(signature).decode()
+    if signature and isinstance(signature, str):
+        yield f"{prefix}{MESSAGE_CONTENT_SIGNATURE}", signature
+    # OpenAI Responses reasoning items.
+    if (id_ := info.get("id")) and isinstance(id_, str):
+        yield f"{prefix}{MESSAGE_CONTENT_ID}", id_
+    if (encrypted := info.get("encrypted_content")) and isinstance(encrypted, str):
+        yield f"{prefix}{MESSAGE_CONTENT_ENCRYPTED_CONTENT}", encrypted
 
 
 def _get_attributes_from_image_block(
@@ -1596,6 +1621,9 @@ MESSAGE_CONTENTS = MessageAttributes.MESSAGE_CONTENTS
 MESSAGE_CONTENT_TYPE = MessageContentAttributes.MESSAGE_CONTENT_TYPE
 MESSAGE_CONTENT_TEXT = MessageContentAttributes.MESSAGE_CONTENT_TEXT
 MESSAGE_CONTENT_IMAGE = MessageContentAttributes.MESSAGE_CONTENT_IMAGE
+MESSAGE_CONTENT_SIGNATURE = MessageContentAttributes.MESSAGE_CONTENT_SIGNATURE
+MESSAGE_CONTENT_ID = MessageContentAttributes.MESSAGE_CONTENT_ID
+MESSAGE_CONTENT_ENCRYPTED_CONTENT = MessageContentAttributes.MESSAGE_CONTENT_ENCRYPTED_CONTENT
 IMAGE_URL = ImageAttributes.IMAGE_URL
 MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON = MessageAttributes.MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON
 MESSAGE_FUNCTION_CALL_NAME = MessageAttributes.MESSAGE_FUNCTION_CALL_NAME
