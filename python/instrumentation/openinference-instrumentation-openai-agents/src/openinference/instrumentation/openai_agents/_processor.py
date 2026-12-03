@@ -259,23 +259,27 @@ class OpenInferenceTracingProcessor(TracingProcessor):
         otel_span.update_name(_get_span_name(span))
         data = span.span_data
         if isinstance(data, ResponseSpanData):
-            if isinstance(response := data.response, Response):
-                otel_span.set_attribute(OUTPUT_MIME_TYPE, JSON)
-                otel_span.set_attribute(OUTPUT_VALUE, response.model_dump_json())
-                for k, v in _get_attributes_from_response(response):
-                    otel_span.set_attribute(k, v)
+            # The SDK caps spans at 128 attributes and evicts the oldest first, so set the
+            # attributes whose count grows with the request (input messages, then the
+            # response's tools) before the fixed-size ones (token counts, model name,
+            # output.value), which are set last and survive a long conversation.
             if input := data.input:
                 if isinstance(input, str):
                     otel_span.set_attribute(INPUT_VALUE, input)
                 elif isinstance(input, list):
+                    for k, v in _get_attributes_from_input(input):
+                        otel_span.set_attribute(k, v)
                     otel_span.set_attribute(INPUT_MIME_TYPE, JSON)
                     otel_span.set_attribute(
                         INPUT_VALUE, safe_json_dumps(_without_computer_screenshot_urls(input))
                     )
-                    for k, v in _get_attributes_from_input(input):
-                        otel_span.set_attribute(k, v)
                 elif TYPE_CHECKING:
                     assert_never(input)
+            if isinstance(response := data.response, Response):
+                for k, v in _get_attributes_from_response(response):
+                    otel_span.set_attribute(k, v)
+                otel_span.set_attribute(OUTPUT_MIME_TYPE, JSON)
+                otel_span.set_attribute(OUTPUT_VALUE, response.model_dump_json())
         elif isinstance(data, GenerationSpanData):
             for k, v in _get_attributes_from_generation_span_data(data):
                 otel_span.set_attribute(k, v)
@@ -708,6 +712,14 @@ def _get_attributes_from_computer_call_output(
 def _get_attributes_from_generation_span_data(
     obj: GenerationSpanData,
 ) -> Iterator[tuple[str, AttributeValue]]:
+    # The OTel SDK keeps at most OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT (default 128) attributes
+    # per span and evicts the oldest first. Yield the attributes whose count grows with the
+    # request first and the fixed-count ones last, so a long conversation sheds its oldest
+    # input messages rather than the model name, invocation parameters and token counts.
+    yield from _get_attributes_from_chat_completions_input(obj.input)
+    # openai-agents >= 0.25.0 records the tools sent with the request; older versions don't.
+    yield from _get_attributes_from_chat_completions_tools(getattr(obj, "tools", None))
+    yield from _get_attributes_from_chat_completions_output(obj.output)
     if isinstance(model := obj.model, str):
         yield LLM_MODEL_NAME, model
     if isinstance(obj.model_config, dict) and (
@@ -719,11 +731,7 @@ def _get_attributes_from_generation_span_data(
         ):
             if provider := infer_llm_provider_from_host(host):
                 yield LLM_PROVIDER, provider.value
-    yield from _get_attributes_from_chat_completions_input(obj.input)
-    yield from _get_attributes_from_chat_completions_output(obj.output)
     yield from _get_attributes_from_chat_completions_usage(obj.usage)
-    # openai-agents >= 0.25.0 records the tools sent with the request; older versions don't.
-    yield from _get_attributes_from_chat_completions_tools(getattr(obj, "tools", None))
 
 
 def _get_attributes_from_mcp_list_tool_span_data(
@@ -738,15 +746,17 @@ def _get_attributes_from_chat_completions_input(
 ) -> Iterator[tuple[str, AttributeValue]]:
     if not obj:
         return
+    # The per-message attributes come first: under the span attribute limit they are
+    # evicted oldest-first, while input.value still holds the whole conversation.
+    yield from _get_attributes_from_chat_completions_message_dicts(
+        obj,
+        f"{LLM_INPUT_MESSAGES}.",
+    )
     try:
         yield INPUT_VALUE, safe_json_dumps(obj)
         yield INPUT_MIME_TYPE, JSON
     except Exception:
         pass
-    yield from _get_attributes_from_chat_completions_message_dicts(
-        obj,
-        f"{LLM_INPUT_MESSAGES}.",
-    )
 
 
 def _get_attributes_from_chat_completions_output(
@@ -769,7 +779,6 @@ def _get_attributes_from_chat_completions_message_dicts(
     obj: Iterable[Mapping[str, Any]],
     prefix: str = "",
     msg_idx: int = 0,
-    tool_call_idx: int = 0,
 ) -> Iterator[tuple[str, AttributeValue]]:
     if not isinstance(obj, Iterable):
         return
@@ -784,12 +793,11 @@ def _get_attributes_from_chat_completions_message_dicts(
         if isinstance(tool_call_id := msg.get("tool_call_id"), str):
             yield f"{prefix}{msg_idx}.{MESSAGE_TOOL_CALL_ID}", tool_call_id
         if isinstance(tool_calls := msg.get("tool_calls"), Iterable):
-            for tc in tool_calls:
+            for tool_call_idx, tc in enumerate(tool_calls):
                 yield from _get_attributes_from_chat_completions_tool_call_dict(
                     tc,
                     f"{prefix}{msg_idx}.{MESSAGE_TOOL_CALLS}.{tool_call_idx}.",
                 )
-                tool_call_idx += 1
         msg_idx += 1
 
 

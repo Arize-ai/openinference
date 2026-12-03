@@ -72,6 +72,8 @@ import {
   getResponsesOutputImageAttributes,
   getResponsesOutputMessagesAttributes,
   getResponsesUsageAttributes,
+  stringifyResponse,
+  stringifyResponseCreateParams,
 } from "./responsesAttributes";
 import { assertUnreachable, getNumberProperty, isString } from "./typeUtils";
 import { VERSION } from "./version";
@@ -591,7 +593,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
                 [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
                 [SemanticConventions.LLM_MODEL_NAME]: body.model,
                 [SemanticConventions.LLM_REQUEST_MODEL_NAME]: body.model,
-                [SemanticConventions.INPUT_VALUE]: JSON.stringify(body),
+                [SemanticConventions.INPUT_VALUE]: stringifyResponseCreateParams(body),
                 [SemanticConventions.INPUT_MIME_TYPE]: MimeType.JSON,
                 [SemanticConventions.LLM_INVOCATION_PARAMETERS]:
                   JSON.stringify(invocationParameters),
@@ -625,7 +627,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
                   return;
                 }
                 span.setAttributes({
-                  [SemanticConventions.OUTPUT_VALUE]: JSON.stringify(result),
+                  [SemanticConventions.OUTPUT_VALUE]: stringifyResponse(result),
                   [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
                   // Override the model from the value sent by the server
                   [SemanticConventions.LLM_MODEL_NAME]: result.model,
@@ -766,20 +768,25 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
        *
        * @param params.span - The Images span
        * @param params.uploads - The request's uploads
+       * @param params.preserveIndices - Reserve a slot for unreadable uploads, so a mask
+       *   keeps its position after an unreadable source image
        * @returns A getter for whichever upload attributes have been read so far
        */
       const captureUploadAttributes = ({
         span,
         uploads,
+        preserveIndices = false,
       }: {
         span: Span;
         uploads: ReadonlyArray<unknown>;
+        preserveIndices?: boolean;
       }): (() => Attributes) => {
         let uploadAttributes: Attributes = {};
         if (span.isRecording()) {
           void getInputImageAttributes({
             uploads,
             traceConfigOptions: instrumentation.traceConfig,
+            preserveIndices,
           })
             .then((attributes) => {
               uploadAttributes = attributes;
@@ -849,6 +856,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
             const getUploadAttributes = captureUploadAttributes({
               span,
               uploads: mask === undefined ? [image] : [image, mask],
+              preserveIndices: true,
             });
             const execContext = getExecContext(span);
             const recordError = (error: unknown) => {
@@ -1011,7 +1019,7 @@ async function consumeImagesStreamEvents({
   span,
   getUploadAttributes,
 }: {
-  stream: AsyncIterable<ImagesStreamEvent>;
+  stream: Stream<ImagesStreamEvent>;
   span: Span;
   getUploadAttributes: () => Attributes;
 }) {
@@ -1031,7 +1039,8 @@ async function consumeImagesStreamEvents({
         ...getCompletedImageEventAttributes(completedEvents),
       });
       span.setStatus({ code: SpanStatusCode.OK });
-    } else {
+    } else if (!stream.controller.signal.aborted) {
+      // An aborted request ends the stream without a completed image, but without an error either
       span.setStatus({ code: SpanStatusCode.ERROR });
     }
   } catch (error) {

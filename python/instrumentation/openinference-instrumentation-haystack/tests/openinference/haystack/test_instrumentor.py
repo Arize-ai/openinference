@@ -1,6 +1,6 @@
 import json
 from datetime import datetime
-from typing import Any, Dict, Optional, Sequence, Union
+from typing import Any, Callable, Dict, Optional, Sequence, Union
 from unittest.mock import MagicMock
 
 import pytest
@@ -23,6 +23,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 from opentelemetry.util._importlib_metadata import entry_points
+from pydantic import BaseModel
 from typing_extensions import TypeGuard
 
 from openinference.instrumentation import OITracer, suppress_tracing, using_attributes
@@ -479,6 +480,7 @@ def test_tool_calling_llm_span_has_expected_attributes(
     )
     assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
     assert json.loads(tool_call_arguments) == {"location": "Berlin"}
+    assert LLM_INVOCATION_PARAMETERS not in attributes
     assert isinstance(prompt_tokens := attributes.pop(LLM_TOKEN_COUNT_PROMPT), int)
     assert isinstance(completion_tokens := attributes.pop(LLM_TOKEN_COUNT_COMPLETION), int)
     assert isinstance(total_tokens := attributes.pop(LLM_TOKEN_COUNT_TOTAL), int)
@@ -583,6 +585,7 @@ def test_async_pipeline_tool_calling_llm_span_has_expected_attributes(
     )
     assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
     assert json.loads(tool_call_arguments) == {"location": "Berlin, Germany"}
+    assert LLM_INVOCATION_PARAMETERS not in attributes
     assert isinstance(prompt_tokens := attributes.pop(LLM_TOKEN_COUNT_PROMPT), int)
     assert isinstance(completion_tokens := attributes.pop(LLM_TOKEN_COUNT_COMPLETION), int)
     assert isinstance(total_tokens := attributes.pop(LLM_TOKEN_COUNT_TOTAL), int)
@@ -1618,8 +1621,15 @@ from haystack.dataclasses import ToolCall  # noqa: E402
 
 @component
 class FakeChatGenerator:
+    def __init__(self, generation_kwargs: Optional[Dict[str, Any]] = None) -> None:
+        self.generation_kwargs = generation_kwargs
+
     @component.output_types(replies=List[ChatMessage])
-    def run(self, messages: List[ChatMessage]) -> Dict[str, Any]:
+    def run(
+        self,
+        messages: List[ChatMessage],
+        generation_kwargs: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         # A reply that pairs text with a tool call, and one whose meta carries no
         # finish_reason (haystack's own streaming conversion leaves it None when no
         # chunk reports one).
@@ -1650,11 +1660,17 @@ def test_output_messages_keep_content_without_finish_reason(
     setup_haystack_instrumentation: Any,
 ) -> None:
     pipe = Pipeline()
-    pipe.add_component("chat_llm", FakeChatGenerator())
+    pipe.add_component(
+        "chat_llm",
+        FakeChatGenerator(generation_kwargs={"temperature": 0.9, "top_p": 0.5, "max_tokens": 1}),
+    )
     pipe.add_component("text_llm", FakeTextGenerator())
     pipe.run(
         {
-            "chat_llm": {"messages": [ChatMessage.from_user("hi")]},
+            "chat_llm": {
+                "messages": [ChatMessage.from_user("hi")],
+                "generation_kwargs": {"temperature": 0.0, "max_tokens": 50},
+            },
             "text_llm": {"prompt": "hi"},
         }
     )
@@ -1669,6 +1685,9 @@ def test_output_messages_keep_content_without_finish_reason(
     assert isinstance(chat_attributes.pop(OUTPUT_VALUE), str)
     assert chat_attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_CONTENT}") == "hi"
     assert chat_attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "user"
+    assert chat_attributes.pop(LLM_INVOCATION_PARAMETERS) == (
+        '{"temperature": 0.0, "top_p": 0.5, "max_tokens": 50}'
+    )
     assert (
         chat_attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}")
         == "Let me check that for you."
@@ -1704,3 +1723,64 @@ def test_output_messages_keep_content_without_finish_reason(
     assert text_attributes.pop(f"{LLM_OUTPUT_MESSAGES}.1.{MESSAGE_CONTENT}") == "answer two"
     assert text_attributes.pop(f"{LLM_OUTPUT_MESSAGES}.1.{MESSAGE_ROLE}") == "assistant"
     assert not text_attributes
+
+
+@component
+class FakeChatGeneratorWithoutDefaults:
+    # No generation_kwargs attribute: only per-run kwargs reach the span.
+    @component.output_types(replies=List[ChatMessage])
+    def run(
+        self,
+        messages: List[ChatMessage],
+        generation_kwargs: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        return {"replies": [ChatMessage.from_assistant("ok", meta={"model": "fake-model"})]}
+
+
+class City(BaseModel):
+    name: str
+
+
+class CityWithCallable(BaseModel):
+    # pydantic cannot build a JSON schema for a Callable field.
+    name: str
+    formatter: Callable[[str], str]
+
+
+@pytest.mark.parametrize(
+    "generation_kwargs, expected",
+    [
+        pytest.param(
+            {"temperature": 0.0, "response_format": City, "tools": [{"type": "function"}]},
+            {"temperature": 0.0, "response_format": City.model_json_schema()},
+            id="pydantic-response-format-and-tools",
+        ),
+        pytest.param(
+            {"response_format": CityWithCallable},
+            {"response_format": "CityWithCallable"},
+            id="response-format-without-json-schema",
+        ),
+    ],
+)
+def test_llm_invocation_parameters_from_run_kwargs_only(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_haystack_instrumentation: Any,
+    generation_kwargs: Dict[str, Any],
+    expected: Dict[str, Any],
+) -> None:
+    pipe = Pipeline()
+    pipe.add_component("chat_llm", FakeChatGeneratorWithoutDefaults())
+    pipe.run(
+        {
+            "chat_llm": {
+                "messages": [ChatMessage.from_user("hi")],
+                "generation_kwargs": generation_kwargs,
+            }
+        }
+    )
+
+    spans = {span.name: span for span in in_memory_span_exporter.get_finished_spans()}
+    attributes = dict(spans["FakeChatGeneratorWithoutDefaults.run"].attributes or {})
+    assert isinstance(invocation_parameters := attributes.get(LLM_INVOCATION_PARAMETERS), str)
+    assert json.loads(invocation_parameters) == expected

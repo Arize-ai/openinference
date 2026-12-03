@@ -5,6 +5,9 @@ pytest-recording
 openai
 ddgs
 yfinance
+# yfinance requires lxml. Pin a release whose wheels (incl. cp315) are older than
+# the UV_EXCLUDE_NEWER window, so uv never falls back to building the sdist.
+lxml==6.2.0
 fastapi
 anthropic==2.6.0
 httpx2
