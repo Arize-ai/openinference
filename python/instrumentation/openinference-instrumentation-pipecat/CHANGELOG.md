@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.18](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-pipecat-v2.0.17...python-openinference-instrumentation-pipecat-v2.0.18) (2026-12-03)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.84 ([#4511](https://github.com/Arize-ai/openinference/issues/4511)) ([5537269](https://github.com/Arize-ai/openinference/commit/55372693447113b8db83834df23cfe21ed8cd01d))
+
 ## [2.0.17](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-pipecat-v2.0.16...python-openinference-instrumentation-pipecat-v2.0.17) (2026-12-03)
 
 
