@@ -1,5 +1,17 @@
 # @arizeai/openinference-instrumentation-openai
 
+## 4.7.2
+
+### Patch Changes
+
+- 3eec1b8: fix(openai): keep the mask at its request index in `images.edit` spans when the source image cannot be read, so the mask is no longer recorded as the source image.
+- 7e2ba62: fix(openai): leave the status of an Images span unset when its stream is aborted, as Responses spans already do. A stream that ends without a completed image and was not aborted still ends with status ERROR.
+- 5a4b992: fix: leave the base64 `result` of `image_generation_call` items out of `input.value` on Responses spans, when a later turn replays an earlier turn's output as input. The request sent to OpenAI is unchanged. The image was already recorded on the `output.images.*` of the span that generated it.
+- 5a4b992: fix: leave the base64 `result` of `image_generation_call` items out of `output.value` on Responses spans and OpenAI Agents response spans. The image stays on `output.images.*`, where `base64ImageMaxLength` applies, as the Images API path already does for `b64_json`. This changes `output.value` for Responses users of the `image_generation` tool: the `result` field is dropped rather than replaced with a placeholder.
+- Updated dependencies [2d10c59]
+  - @arizeai/openinference-semantic-conventions@2.18.1
+  - @arizeai/openinference-core@2.9.2
+
 ## 4.7.1
 
 ### Patch Changes
