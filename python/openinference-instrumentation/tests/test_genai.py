@@ -14,6 +14,7 @@ from openinference.instrumentation import (
     get_embedding_attributes,
     get_llm_attributes,
     get_retriever_attributes,
+    using_attributes,
     using_session,
 )
 from openinference.instrumentation._genai_attributes import (
@@ -31,6 +32,7 @@ from openinference.instrumentation._genai_conversion import (
 from openinference.semconv.trace import (
     OpenInferenceMimeTypeValues,
     OpenInferenceSpanKindValues,
+    RerankerAttributes,
     SpanAttributes,
     ToolAttributes,
     ToolCallAttributes,
@@ -893,3 +895,86 @@ def test_get_genai_attributes_keeps_system_role_messages_in_input_messages() -> 
         {"role": "user", "parts": [{"type": "text", "content": "Hello"}]},
     ]
     assert GenAIAttributes.GEN_AI_SYSTEM_INSTRUCTIONS not in genai_attributes
+
+
+def test_genai_semconv_only_exports_genai_in_place_of_openinference_attributes(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    tracer = OITracer(
+        tracer_provider.get_tracer(__name__),
+        TraceConfig(genai_semconv_only=True),
+    )
+
+    with using_attributes(
+        session_id="session-123",
+        user_id="user-123",
+        metadata={"k": "v"},
+        tags=["t"],
+    ):
+        with tracer.start_as_current_span(
+            "llm-span",
+            openinference_span_kind="llm",
+            attributes={"http.request.method": "POST", "user.email": "a@example.com"},
+        ) as span:
+            span.set_attributes(
+                get_llm_attributes(
+                    provider="openai",
+                    system="openai",
+                    model_name="gpt-4o-mini",
+                    input_messages=[{"role": "user", "content": "hello"}],
+                    output_messages=[{"role": "assistant", "content": "hi"}],
+                    token_count={"prompt": 3, "completion": 1, "total": 4},
+                )
+            )
+            span.set_input("hello")
+            span.set_output("hi")
+            span.set_attribute(RerankerAttributes.RERANKER_QUERY, "q")
+            span.set_attribute(SpanAttributes.TRACE_ANNOTATIONS, "a")
+
+    attributes = dict(in_memory_span_exporter.get_finished_spans()[0].attributes or {})
+    assert _load_json_attribute(attributes, GenAIAttributes.GEN_AI_INPUT_MESSAGES) == [
+        {"role": "user", "parts": [{"type": "text", "content": "hello"}]}
+    ]
+    assert _load_json_attribute(attributes, GenAIAttributes.GEN_AI_OUTPUT_MESSAGES) == [
+        {"role": "assistant", "parts": [{"type": "text", "content": "hi"}], "finish_reason": "stop"}
+    ]
+    attributes.pop(GenAIAttributes.GEN_AI_INPUT_MESSAGES)
+    attributes.pop(GenAIAttributes.GEN_AI_OUTPUT_MESSAGES)
+    assert attributes.pop(GenAIAttributes.GEN_AI_OPERATION_NAME) == (
+        GenAIOperationNameValues.CHAT.value
+    )
+    assert attributes.pop(GenAIAttributes.GEN_AI_PROVIDER_NAME) == (
+        GenAIProviderNameValues.OPENAI.value
+    )
+    assert attributes.pop(GenAIAttributes.GEN_AI_REQUEST_MODEL) == "gpt-4o-mini"
+    assert attributes.pop(GenAIAttributes.GEN_AI_CONVERSATION_ID) == "session-123"
+    assert attributes.pop(GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS) == ("stop",)
+    assert attributes.pop(GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS) == 3
+    assert attributes.pop(GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS) == 1
+    assert attributes.pop("http.request.method") == "POST"
+    assert attributes.pop("user.email") == "a@example.com"
+    assert not attributes
+
+
+def test_genai_semconv_only_keeps_user_defined_genai_attributes(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    tracer = OITracer(
+        tracer_provider.get_tracer(__name__),
+        TraceConfig(genai_semconv_only=True),
+    )
+
+    tracer.start_span(
+        "llm-span",
+        openinference_span_kind="llm",
+        attributes={
+            SpanAttributes.LLM_MODEL_NAME: "gpt-4o-mini",
+            GenAIAttributes.GEN_AI_REQUEST_MODEL: "custom-model",
+        },
+    ).end()
+
+    attributes = dict(in_memory_span_exporter.get_finished_spans()[0].attributes or {})
+    assert attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "custom-model"
+    assert SpanAttributes.LLM_MODEL_NAME not in attributes
