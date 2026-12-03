@@ -30,7 +30,7 @@ dependencies = [
     "opentelemetry-sdk>=1.39.0",
     "opentelemetry-semantic-conventions>=0.52b0",
     "openinference-instrumentation>=0.1.83",
-    "openinference-semantic-conventions>=0.1.46",
+    "openinference-semantic-conventions>=0.1.48",
     "typing-extensions",
 ]
 
