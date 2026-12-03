@@ -17,6 +17,9 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from openinference.instrumentation import TraceConfig
 from openinference.instrumentation.llama_index import LlamaIndexInstrumentor
+from openinference.instrumentation.llama_index._handler import (
+    _get_attributes_from_thinking_block,
+)
 from openinference.semconv.trace import (
     MessageAttributes,
     MessageContentAttributes,
@@ -116,6 +119,41 @@ def test_reasoning_text_masked_with_hide_output_text(
     prefix = f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENTS}"
     assert attributes[f"{prefix}.0.{MESSAGE_CONTENT_TYPE}"] == "reasoning"
     assert attributes.get(f"{prefix}.0.{MESSAGE_CONTENT_TEXT}") != "secret"
+
+
+@pytest.mark.parametrize(
+    "additional_information,expected",
+    [
+        pytest.param({}, {}, id="ollama-mistral-openai-chat"),
+        pytest.param(
+            {"signature": "sig", "type": "thinking"},
+            {MessageContentAttributes.MESSAGE_CONTENT_SIGNATURE: "sig"},
+            id="anthropic-bedrock",
+        ),
+        pytest.param(
+            {"thought": True, "thought_signature": b"sig"},
+            {MessageContentAttributes.MESSAGE_CONTENT_SIGNATURE: "c2ln"},
+            id="google-genai",
+        ),
+        pytest.param(
+            {"id": "rs_1", "type": "reasoning", "encrypted_content": "enc", "status": None},
+            {
+                MessageContentAttributes.MESSAGE_CONTENT_ID: "rs_1",
+                MessageContentAttributes.MESSAGE_CONTENT_ENCRYPTED_CONTENT: "enc",
+            },
+            id="openai-responses",
+        ),
+    ],
+)
+def test_thinking_block_provider_fields(
+    additional_information: dict[str, Any], expected: dict[str, Any]
+) -> None:
+    block = ThinkingBlock(content="thought", additional_information=additional_information)
+    assert dict(_get_attributes_from_thinking_block(block)) == {
+        MESSAGE_CONTENT_TYPE: "reasoning",
+        MESSAGE_CONTENT_TEXT: "thought",
+        **expected,
+    }
 
 
 @pytest.fixture(autouse=True)
