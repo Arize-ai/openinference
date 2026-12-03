@@ -89,6 +89,7 @@ from llama_index.core.base.llms.types import (
     ContentBlock,
     ImageBlock,
     TextBlock,
+    ThinkingBlock,
 )
 from llama_index.core.base.response.schema import (
     RESPONSE_TYPE,
@@ -935,6 +936,8 @@ def _get_attributes_from_content_block(
         yield from _get_attributes_from_text_block(obj, prefix=prefix)
     elif isinstance(obj, ImageBlock):
         yield from _get_attributes_from_image_block(obj, prefix=prefix)
+    elif isinstance(obj, ThinkingBlock):
+        yield from _get_attributes_from_thinking_block(obj, prefix=prefix)
 
 
 def _get_attributes_from_text_block(
@@ -946,6 +949,17 @@ def _get_attributes_from_text_block(
         yield f"{prefix}{MESSAGE_CONTENT_TEXT}", obj.text
     else:
         yield f"{prefix}{MESSAGE_CONTENT_TEXT}", safe_json_dumps(obj.text)
+
+
+def _get_attributes_from_thinking_block(
+    obj: ThinkingBlock,
+    prefix: str = "",
+) -> Iterator[Tuple[str, AttributeValue]]:
+    yield f"{prefix}{MESSAGE_CONTENT_TYPE}", "reasoning"
+    if obj.content:
+        yield f"{prefix}{MESSAGE_CONTENT_TEXT}", obj.content
+    if (signature := obj.additional_information.get("signature")) and isinstance(signature, str):
+        yield f"{prefix}{MESSAGE_CONTENT_SIGNATURE}", signature
 
 
 def _get_attributes_from_image_block(
@@ -1596,6 +1610,7 @@ MESSAGE_CONTENTS = MessageAttributes.MESSAGE_CONTENTS
 MESSAGE_CONTENT_TYPE = MessageContentAttributes.MESSAGE_CONTENT_TYPE
 MESSAGE_CONTENT_TEXT = MessageContentAttributes.MESSAGE_CONTENT_TEXT
 MESSAGE_CONTENT_IMAGE = MessageContentAttributes.MESSAGE_CONTENT_IMAGE
+MESSAGE_CONTENT_SIGNATURE = MessageContentAttributes.MESSAGE_CONTENT_SIGNATURE
 IMAGE_URL = ImageAttributes.IMAGE_URL
 MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON = MessageAttributes.MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON
 MESSAGE_FUNCTION_CALL_NAME = MessageAttributes.MESSAGE_FUNCTION_CALL_NAME
