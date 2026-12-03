@@ -1,6 +1,6 @@
 import json
 from datetime import datetime
-from typing import Any, Dict, Optional, Sequence, Union
+from typing import Any, Callable, Dict, Optional, Sequence, Union
 from unittest.mock import MagicMock
 
 import pytest
@@ -28,10 +28,7 @@ from typing_extensions import TypeGuard
 
 from openinference.instrumentation import OITracer, suppress_tracing, using_attributes
 from openinference.instrumentation.haystack import HaystackInstrumentor
-from openinference.instrumentation.haystack._wrappers import (
-    _get_llm_invocation_parameters,
-    infer_llm_provider_from_class_name,
-)
+from openinference.instrumentation.haystack._wrappers import infer_llm_provider_from_class_name
 from openinference.semconv.trace import (
     DocumentAttributes,
     EmbeddingAttributes,
@@ -1728,26 +1725,62 @@ def test_output_messages_keep_content_without_finish_reason(
     assert not text_attributes
 
 
-def test_llm_invocation_parameters_without_component_kwargs() -> None:
-    class ComponentWithoutGenerationKwargs:
-        pass
+@component
+class FakeChatGeneratorWithoutDefaults:
+    # No generation_kwargs attribute: only per-run kwargs reach the span.
+    @component.output_types(replies=List[ChatMessage])
+    def run(
+        self,
+        messages: List[ChatMessage],
+        generation_kwargs: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        return {"replies": [ChatMessage.from_assistant("ok", meta={"model": "fake-model"})]}
 
-    class City(BaseModel):
-        name: str
 
-    attributes = dict(
-        _get_llm_invocation_parameters(
-            ComponentWithoutGenerationKwargs(),
-            {
-                "generation_kwargs": {
-                    "temperature": 0.0,
-                    "response_format": City,
-                    "tools": [{"type": "function"}],
-                }
-            },
-        )
+class City(BaseModel):
+    name: str
+
+
+class CityWithCallable(BaseModel):
+    # pydantic cannot build a JSON schema for a Callable field.
+    name: str
+    formatter: Callable[[str], str]
+
+
+@pytest.mark.parametrize(
+    "generation_kwargs, expected",
+    [
+        pytest.param(
+            {"temperature": 0.0, "response_format": City, "tools": [{"type": "function"}]},
+            {"temperature": 0.0, "response_format": City.model_json_schema()},
+            id="pydantic-response-format-and-tools",
+        ),
+        pytest.param(
+            {"response_format": CityWithCallable},
+            {"response_format": "CityWithCallable"},
+            id="response-format-without-json-schema",
+        ),
+    ],
+)
+def test_llm_invocation_parameters_from_run_kwargs_only(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_haystack_instrumentation: Any,
+    generation_kwargs: Dict[str, Any],
+    expected: Dict[str, Any],
+) -> None:
+    pipe = Pipeline()
+    pipe.add_component("chat_llm", FakeChatGeneratorWithoutDefaults())
+    pipe.run(
+        {
+            "chat_llm": {
+                "messages": [ChatMessage.from_user("hi")],
+                "generation_kwargs": generation_kwargs,
+            }
+        }
     )
-    assert json.loads(attributes[LLM_INVOCATION_PARAMETERS]) == {
-        "temperature": 0.0,
-        "response_format": City.model_json_schema(),
-    }
+
+    spans = {span.name: span for span in in_memory_span_exporter.get_finished_spans()}
+    attributes = dict(spans["FakeChatGeneratorWithoutDefaults.run"].attributes or {})
+    assert isinstance(invocation_parameters := attributes.get(LLM_INVOCATION_PARAMETERS), str)
+    assert json.loads(invocation_parameters) == expected
