@@ -1542,8 +1542,9 @@ def _get_attributes_from_message_content(
 def _get_attributes_from_image(
     image: Union[str, Mapping[str, Any]],
 ) -> Iterator[Tuple[str, AttributeValue]]:
-    # LangChain also accepts the URL itself, e.g. {"type": "image_url", "image_url": "https://..."}
-    if url := image if isinstance(image, str) else image.get("url"):
+    # `image_url` is either {"url": ...} or the URL string itself.
+    url = image.get("url") if isinstance(image, Mapping) else image
+    if isinstance(url, str) and url:
         yield f"{IMAGE_URL}", url
 
 
