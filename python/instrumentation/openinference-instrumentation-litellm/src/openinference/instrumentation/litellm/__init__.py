@@ -333,10 +333,11 @@ def _get_attributes_from_message_content(
 
 
 def _get_attributes_from_image(
-    image: Mapping[str, Any],
+    image: Union[str, Mapping[str, Any]],
 ) -> Iterator[Tuple[str, AttributeValue]]:
-    image = dict(image)
-    if url := image.pop("url"):
+    # `image_url` is either {"url": ...} or the URL string itself.
+    url = image.get("url") if isinstance(image, Mapping) else image
+    if isinstance(url, str) and url:
         yield f"{ImageAttributes.IMAGE_URL}", url
 
 
