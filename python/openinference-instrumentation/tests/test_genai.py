@@ -33,6 +33,7 @@ from openinference.semconv.trace import (
     OpenInferenceSpanKindValues,
     SpanAttributes,
     ToolAttributes,
+    ToolCallAttributes,
 )
 
 # OTel GenAI semconv JSON schemas vendored at tests/fixtures/genai_schemas/.
@@ -477,6 +478,58 @@ def test_oi_tracer_tool_decorator_exports_call_arguments_not_the_schema(
         "city": "Denver"
     }
     assert "properties" in json.loads(str(attributes[SpanAttributes.TOOL_PARAMETERS]))
+
+
+def test_get_genai_attributes_prefers_tool_call_function_arguments_over_wrapped_input() -> None:
+    # ag2 records the whole func_call in input.value and the bare arguments separately.
+    openinference_attributes = {
+        SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.TOOL.value,
+        SpanAttributes.TOOL_NAME: "get_weather",
+        SpanAttributes.INPUT_VALUE: json.dumps(
+            {"name": "get_weather", "arguments": json.dumps({"city": "Denver"})}
+        ),
+        SpanAttributes.INPUT_MIME_TYPE: OpenInferenceMimeTypeValues.JSON.value,
+        ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON: json.dumps({"city": "Denver"}),
+        SpanAttributes.TOOL_PARAMETERS: json.dumps({"city": "str"}),
+    }
+
+    genai_attributes = get_genai_attributes(openinference_attributes)
+
+    assert _load_json_attribute(genai_attributes, GenAIAttributes.GEN_AI_TOOL_CALL_ARGUMENTS) == {
+        "city": "Denver"
+    }
+
+
+@pytest.mark.parametrize("writer", ["decorator", "ag2"])
+def test_hide_inputs_keeps_call_arguments_out_of_genai_tool_call_arguments(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    writer: str,
+) -> None:
+    tracer = OITracer(
+        tracer_provider.get_tracer(__name__),
+        TraceConfig(enable_genai_semconv=True, hide_inputs=True),
+    )
+
+    if writer == "decorator":
+
+        @tracer.tool
+        def get_weather(city: str) -> str:
+            return "sunny"
+
+        get_weather("Denver")
+    else:
+        with tracer.start_as_current_span("get_weather", openinference_span_kind="tool") as span:
+            span.set_tool(name="get_weather", parameters={"city": "str"})
+            span.set_input({"name": "get_weather", "arguments": json.dumps({"city": "Denver"})})
+            span.set_attribute(
+                ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON, json.dumps({"city": "Denver"})
+            )
+            span.set_output("sunny")
+
+    attributes = dict(in_memory_span_exporter.get_finished_spans()[0].attributes or {})
+    assert attributes[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
+    assert "Denver" not in str(attributes.get(GenAIAttributes.GEN_AI_TOOL_CALL_ARGUMENTS))
 
 
 @pytest.mark.parametrize(
