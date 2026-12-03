@@ -47,6 +47,7 @@ from openinference.instrumentation import (
 )
 from openinference.instrumentation.litellm._anthropic_messages_attributes import (
     ANTHROPIC_KEYS_TO_REDACT,
+    CREDENTIAL_KEYS,
     AnthropicMessagesStreamAccumulator,
     _get_attributes_from_anthropic_input_messages,
     _get_attributes_from_anthropic_output_message,
@@ -75,7 +76,7 @@ from openinference.semconv.trace import (
 logger = logging.getLogger(__name__)
 
 # Skip capture
-KEYS_TO_REDACT = ["api_key", "messages", "proxy_server_request"]
+KEYS_TO_REDACT = CREDENTIAL_KEYS + ["messages", "proxy_server_request"]
 
 RESPONSES_KEYS_TO_REDACT = KEYS_TO_REDACT + ["input", "tools", "model"]
 
