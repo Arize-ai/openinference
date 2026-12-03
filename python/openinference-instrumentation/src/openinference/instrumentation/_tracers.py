@@ -1,6 +1,7 @@
 import asyncio
 import collections
 import inspect
+import sys
 import warnings
 from contextlib import contextmanager
 from datetime import datetime
@@ -74,6 +75,15 @@ try:
     import pydantic  # try to import without adding a dependency
 except ImportError:
     pydantic = None
+
+
+def _iscoroutinefunction(func: Any) -> bool:
+    # asyncio.iscoroutinefunction is deprecated from Python 3.14. Before 3.12 it is also the
+    # only check that honors asyncio's legacy `_is_coroutine` marker, which asgiref's
+    # `sync_to_async` and `markcoroutinefunction` set there, so keep it on older Pythons.
+    if sys.version_info >= (3, 14):
+        return inspect.iscoroutinefunction(func)
+    return asyncio.iscoroutinefunction(func)
 
 
 class _IdGenerator(IdGenerator):
@@ -462,10 +472,10 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
                 return output
 
         if wrapped_function is not None:
-            if asyncio.iscoroutinefunction(wrapped_function):
+            if _iscoroutinefunction(wrapped_function):
                 return async_wrapper(wrapped_function)  # type: ignore[no-any-return,unused-ignore]
             return sync_wrapper(wrapped_function)  # type: ignore[no-any-return,unused-ignore]
-        return lambda f: async_wrapper(f) if asyncio.iscoroutinefunction(f) else sync_wrapper(f)  # type: ignore[return-value,unused-ignore]
+        return lambda f: async_wrapper(f) if _iscoroutinefunction(f) else sync_wrapper(f)  # type: ignore[return-value,unused-ignore]
 
     @overload  # for @tracer.tool usage (no parameters)
     def tool(
@@ -546,10 +556,10 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
                 return output
 
         if wrapped_function is not None:
-            if asyncio.iscoroutinefunction(wrapped_function):
+            if _iscoroutinefunction(wrapped_function):
                 return async_wrapper(wrapped_function)  # type: ignore[no-any-return,unused-ignore]
             return sync_wrapper(wrapped_function)  # type: ignore[no-any-return,unused-ignore]
-        return lambda f: async_wrapper(f) if asyncio.iscoroutinefunction(f) else sync_wrapper(f)  # type: ignore[return-value,unused-ignore]
+        return lambda f: async_wrapper(f) if _iscoroutinefunction(f) else sync_wrapper(f)  # type: ignore[return-value,unused-ignore]
 
     @overload  # @tracer.llm usage with no explicit application of the decorator
     def llm(
@@ -786,7 +796,7 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
                 return sync_generator_function_wrapper(wrapped)
             elif inspect.isasyncgenfunction(wrapped):
                 return async_generator_function_wrapper(wrapped)
-            elif asyncio.iscoroutinefunction(wrapped):
+            elif _iscoroutinefunction(wrapped):
                 return async_function_wrapper(wrapped)
             return sync_function_wrapper(wrapped)
 
