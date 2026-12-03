@@ -933,20 +933,28 @@ def test_genai_semconv_only_exports_genai_in_place_of_openinference_attributes(
             span.set_attribute(SpanAttributes.TRACE_ANNOTATIONS, "a")
 
     attributes = dict(in_memory_span_exporter.get_finished_spans()[0].attributes or {})
-    assert {key for key in attributes if not key.startswith("gen_ai.")} == {
-        "http.request.method",
-        "user.email",
-    }
-    assert attributes[GenAIAttributes.GEN_AI_OPERATION_NAME] == GenAIOperationNameValues.CHAT.value
-    assert attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "gpt-4o-mini"
-    assert attributes[GenAIAttributes.GEN_AI_CONVERSATION_ID] == "session-123"
-    assert attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 3
     assert _load_json_attribute(attributes, GenAIAttributes.GEN_AI_INPUT_MESSAGES) == [
         {"role": "user", "parts": [{"type": "text", "content": "hello"}]}
     ]
-    assert _load_json_attribute(attributes, GenAIAttributes.GEN_AI_OUTPUT_MESSAGES)[0]["parts"] == [
-        {"type": "text", "content": "hi"}
+    assert _load_json_attribute(attributes, GenAIAttributes.GEN_AI_OUTPUT_MESSAGES) == [
+        {"role": "assistant", "parts": [{"type": "text", "content": "hi"}], "finish_reason": "stop"}
     ]
+    attributes.pop(GenAIAttributes.GEN_AI_INPUT_MESSAGES)
+    attributes.pop(GenAIAttributes.GEN_AI_OUTPUT_MESSAGES)
+    assert attributes.pop(GenAIAttributes.GEN_AI_OPERATION_NAME) == (
+        GenAIOperationNameValues.CHAT.value
+    )
+    assert attributes.pop(GenAIAttributes.GEN_AI_PROVIDER_NAME) == (
+        GenAIProviderNameValues.OPENAI.value
+    )
+    assert attributes.pop(GenAIAttributes.GEN_AI_REQUEST_MODEL) == "gpt-4o-mini"
+    assert attributes.pop(GenAIAttributes.GEN_AI_CONVERSATION_ID) == "session-123"
+    assert attributes.pop(GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS) == ("stop",)
+    assert attributes.pop(GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS) == 3
+    assert attributes.pop(GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS) == 1
+    assert attributes.pop("http.request.method") == "POST"
+    assert attributes.pop("user.email") == "a@example.com"
+    assert not attributes
 
 
 def test_genai_semconv_only_keeps_user_defined_genai_attributes(
