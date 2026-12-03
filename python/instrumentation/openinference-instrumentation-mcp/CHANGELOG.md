@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.10](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mcp-v2.1.9...python-openinference-instrumentation-mcp-v2.1.10) (2026-12-03)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.84 ([#4511](https://github.com/Arize-ai/openinference/issues/4511)) ([5537269](https://github.com/Arize-ai/openinference/commit/55372693447113b8db83834df23cfe21ed8cd01d))
+
 ## [2.1.9](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mcp-v2.1.8...python-openinference-instrumentation-mcp-v2.1.9) (2026-12-03)
 
 
