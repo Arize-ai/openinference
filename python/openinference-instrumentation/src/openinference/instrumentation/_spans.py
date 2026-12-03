@@ -81,7 +81,8 @@ class OpenInferenceSpan(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,ty
                 for key, value in get_genai_attributes(source_attributes).items():
                     if key not in source_attributes:
                         span.set_attribute(key, value)
-                if self._self_config.genai_semconv_only:
+                # The SDK freezes attributes when the wrapped span is ended directly.
+                if self._self_config.genai_semconv_only and span.is_recording():
                     for key in [
                         key for key in source_attributes if is_openinference_attribute(key)
                     ]:

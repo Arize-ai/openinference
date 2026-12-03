@@ -304,7 +304,8 @@ class TraceConfig:
         },
     )
     """Emits OTel GenAI semantic conventions in place of OpenInference attributes.
-    Implies ``enable_genai_semconv``. At span end, after the ``gen_ai.*``
+    Turns ``enable_genai_semconv`` on, even over an explicit
+    ``enable_genai_semconv=False``. At span end, after the ``gen_ai.*``
     attributes are derived, the attributes in OpenInference namespaces
     (``llm.*``, ``input.*``, ``output.*``, ``session.id``, ``metadata``, ...) are
     removed. Attributes without a GenAI mapping are lost."""
