@@ -1,5 +1,70 @@
 # @arizeai/openinference-vercel
 
+## 3.3.7
+
+### Patch Changes
+
+- 024a42c: Map `ai.usage.totalTokens`, `ai.usage.reasoningTokens` and `ai.usage.cachedInputTokens` to `llm.token_count.total`, `llm.token_count.completion_details.reasoning` and `llm.token_count.prompt_details.cache_read`. `gen_ai.usage.*` values still take precedence.
+- Updated dependencies [2d10c59]
+  - @arizeai/openinference-semantic-conventions@2.18.1
+  - @arizeai/openinference-core@2.9.2
+  - @arizeai/openinference-genai@0.4.6
+
+## 3.3.6
+
+### Patch Changes
+
+- Updated dependencies [15a4c5e]
+  - @arizeai/openinference-semantic-conventions@2.18.0
+  - @arizeai/openinference-core@2.9.1
+  - @arizeai/openinference-genai@0.4.5
+
+## 3.3.5
+
+### Patch Changes
+
+- Updated dependencies [5f72487]
+  - @arizeai/openinference-core@2.9.0
+
+## 3.3.4
+
+### Patch Changes
+
+- Updated dependencies [3154e2b]
+  - @arizeai/openinference-core@2.8.4
+  - @arizeai/openinference-semantic-conventions@2.17.1
+  - @arizeai/openinference-genai@0.4.4
+
+## 3.3.3
+
+### Patch Changes
+
+- Updated dependencies [7f295ae]
+  - @arizeai/openinference-semantic-conventions@2.17.0
+  - @arizeai/openinference-core@2.8.3
+  - @arizeai/openinference-genai@0.4.3
+
+## 3.3.2
+
+### Patch Changes
+
+- Updated dependencies [10bb8cc]
+  - @arizeai/openinference-semantic-conventions@2.16.0
+  - @arizeai/openinference-core@2.8.2
+  - @arizeai/openinference-genai@0.4.2
+
+## 3.3.1
+
+### Patch Changes
+
+- ca8a7e9: Keep classifying Vercel eve's `agent.step` and `agent.approval` spans as CHAIN on eve 0.76 and later. eve 0.76 sets `operation.name` and `gen_ai.operation.name` on these spans to `workflow` and moves the span name to `resource.name`, so they no longer matched the eve span-kind map and fell through to the GenAI converter's LLM default, which doubled a turn's LLM span count. When `gen_ai.operation.name` is `workflow`, the processor now also matches `resource.name` against that map. Every other span classifies as before.
+- 5a02f5b: Declare `@opentelemetry/sdk-trace-base` as a dependency. The span processors import it at runtime, but it was only a devDependency, so apps had to install it themselves. OpenTelemetry JS SDK 3.0 removed `sdk-trace-base`, and the remaining 2.x releases peer `@opentelemetry/api` below 1.10, so with the latest packages the import failed (`ERR_MODULE_NOT_FOUND`) or the install failed (ERESOLVE). The package now installs its own 2.x copy.
+- Updated dependencies [dc63d01]
+- Updated dependencies [298ff79]
+  - @arizeai/openinference-semantic-conventions@2.15.0
+  - @arizeai/openinference-core@2.8.1
+  - @arizeai/openinference-genai@0.4.1
+
 ## 3.3.0
 
 ### Minor Changes

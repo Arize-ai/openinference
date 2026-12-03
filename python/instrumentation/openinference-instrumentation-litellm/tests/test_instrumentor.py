@@ -1,5 +1,6 @@
 import json
 import os
+from types import SimpleNamespace
 from typing import Any, Dict, Generator, List, Mapping, Optional, Union, cast
 from unittest.mock import patch
 
@@ -530,6 +531,144 @@ def test_completion_streaming_with_tool_calls(
     assert attributes.get(tool_call_function_name) == "get_weather"
     assert attributes.get(tool_call_function_args) == '{"location": "New York"}'
     assert attributes.get(SpanAttributes.OUTPUT_VALUE) is None
+
+
+@pytest.mark.parametrize("fail_after_chunk", [False, True])
+def test_completion_sync_streaming_sets_error_status_on_mid_stream_failure(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+    fail_after_chunk: bool,
+) -> None:
+    in_memory_span_exporter.clear()
+
+    class MidStreamError(Exception):
+        pass
+
+    class FailingStreamWrapper:
+        def __init__(self) -> None:
+            self._yield_chunk = fail_after_chunk
+
+        def __iter__(self) -> "FailingStreamWrapper":
+            return self
+
+        def __next__(self) -> Any:
+            if self._yield_chunk:
+                self._yield_chunk = False
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            index=0,
+                            delta=SimpleNamespace(role="assistant", content="partial"),
+                            finish_reason=None,
+                        )
+                    ]
+                )
+            raise MidStreamError("connection dropped")
+
+    original_func = LiteLLMInstrumentor.original_litellm_funcs["completion"]
+    try:
+        LiteLLMInstrumentor.original_litellm_funcs["completion"] = (
+            lambda *args, **kwargs: FailingStreamWrapper()
+        )
+        with patch(
+            "litellm.litellm_core_utils.streaming_handler.CustomStreamWrapper",
+            FailingStreamWrapper,
+        ):
+            response = litellm.completion(
+                model="gpt-3.5-turbo",
+                messages=[{"content": "hi", "role": "user"}],
+                stream=True,
+            )
+            received = []
+            with pytest.raises(MidStreamError, match="connection dropped"):
+                for chunk in response:
+                    received.append(chunk)
+                    assert not in_memory_span_exporter.get_finished_spans()
+            assert len(received) == int(fail_after_chunk)
+    finally:
+        LiteLLMInstrumentor.original_litellm_funcs["completion"] = original_func
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.name == "completion"
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.description == "connection dropped"
+    exceptions = [e for e in span.events if e.name == "exception"]
+    assert len(exceptions) == 1
+    exception_attributes = exceptions[0].attributes
+    assert exception_attributes is not None
+    assert exception_attributes["exception.message"] == "connection dropped"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_after_chunk", [False, True])
+async def test_acompletion_streaming_sets_error_status_on_mid_stream_failure(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+    fail_after_chunk: bool,
+) -> None:
+    in_memory_span_exporter.clear()
+
+    class MidStreamError(Exception):
+        pass
+
+    class FailingAsyncStreamWrapper:
+        def __init__(self) -> None:
+            self._yield_chunk = fail_after_chunk
+
+        def __aiter__(self) -> "FailingAsyncStreamWrapper":
+            return self
+
+        async def __anext__(self) -> Any:
+            if self._yield_chunk:
+                self._yield_chunk = False
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            index=0,
+                            delta=SimpleNamespace(role="assistant", content="partial"),
+                            finish_reason=None,
+                        )
+                    ]
+                )
+            raise MidStreamError("connection dropped")
+
+    async def fake_acompletion(*args: Any, **kwargs: Any) -> Any:
+        return FailingAsyncStreamWrapper()
+
+    original_func = LiteLLMInstrumentor.original_litellm_funcs["acompletion"]
+    try:
+        LiteLLMInstrumentor.original_litellm_funcs["acompletion"] = fake_acompletion
+        with patch(
+            "litellm.litellm_core_utils.streaming_handler.CustomStreamWrapper",
+            FailingAsyncStreamWrapper,
+        ):
+            response = await litellm.acompletion(
+                model="gpt-3.5-turbo",
+                messages=[{"content": "hi", "role": "user"}],
+                stream=True,
+            )
+            received = []
+            with pytest.raises(MidStreamError, match="connection dropped"):
+                async for chunk in response:
+                    received.append(chunk)
+                    assert not in_memory_span_exporter.get_finished_spans()
+            assert len(received) == int(fail_after_chunk)
+    finally:
+        LiteLLMInstrumentor.original_litellm_funcs["acompletion"] = original_func
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.name == "acompletion"
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.description == "connection dropped"
+    exceptions = [e for e in span.events if e.name == "exception"]
+    assert len(exceptions) == 1
+    exception_attributes = exceptions[0].attributes
+    assert exception_attributes is not None
+    assert exception_attributes["exception.message"] == "connection dropped"
 
 
 @pytest.mark.asyncio
@@ -2281,6 +2420,44 @@ def test_completion_image_support(
     assert span.status.status_code == StatusCode.OK
 
 
+def test_completion_image_url_as_string(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+) -> None:
+    # LiteLLM accepts `image_url` as a plain URL string as well as `{"url": ...}`.
+    in_memory_span_exporter.clear()
+
+    input_messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "What's in this image?"},
+                {"type": "image_url", "image_url": "https://dummy_image.jpg"},
+            ],
+        }
+    ]
+    litellm.completion(
+        model="gpt-4o",
+        messages=input_messages,
+        mock_response="That's an image of a pasture",
+    )
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(cast(Mapping[str, AttributeValue], spans[0].attributes))
+    prefix = SpanAttributes.LLM_INPUT_MESSAGES
+    assert attributes.get(message_contents_type(prefix, 0, 1)) == "image"
+    assert attributes.get(message_contents_image_url(prefix, 0, 1)) == "https://dummy_image.jpg"
+    assert attributes.get(SpanAttributes.INPUT_VALUE) == safe_json_dumps(
+        {"messages": input_messages}
+    )
+    params_str = attributes.get(SpanAttributes.LLM_INVOCATION_PARAMETERS)
+    assert isinstance(params_str, str)
+    assert json.loads(params_str) == {
+        "model": "gpt-4o",
+        "mock_response": "That's an image of a pasture",
+    }
+
+
 def test_completion_with_invalid_model_triggers_exception_event(
     in_memory_span_exporter: InMemorySpanExporter,
     setup_litellm_instrumentation: None,
@@ -3327,6 +3504,38 @@ def message_contents_image_url(prefix: str, i: int, j: int) -> str:
         pytest.param("mistral/mistral-medium", "mistralai", id="mistralai"),
         pytest.param("xai/grok-beta", "xai", id="xai"),
         pytest.param("deepseek/deepseek-chat", "deepseek", id="deepseek"),
+        pytest.param(
+            "text-completion-openai/gpt-3.5-turbo-instruct", "openai", id="text-completion-openai"
+        ),
+        pytest.param("anthropic_text/claude-2", "anthropic", id="anthropic_text"),
+        pytest.param("cohere_chat/command-r", "cohere", id="cohere_chat"),
+        pytest.param("codestral/codestral-latest", "mistralai", id="codestral"),
+        pytest.param(
+            "text-completion-codestral/codestral-latest",
+            "mistralai",
+            id="text-completion-codestral",
+        ),
+        pytest.param("vertex_ai_beta/gemini-1.5-pro", "google", id="vertex_ai_beta"),
+        pytest.param("azure_text/gpt-35-turbo-instruct", "azure", id="azure_text"),
+        pytest.param("azure_ai/mistral-large", "azure", id="azure_ai"),
+        pytest.param("groq/llama-3.1-8b-instant", "groq", id="groq"),
+        pytest.param(
+            "fireworks_ai/accounts/fireworks/models/llama-v3p1-8b-instruct",
+            "fireworks",
+            id="fireworks_ai",
+        ),
+        pytest.param("together_ai/meta-llama/Llama-3-8b-chat-hf", "together", id="together_ai"),
+        pytest.param("ollama/llama3", "ollama", id="ollama"),
+        pytest.param("ollama_chat/llama3", "ollama", id="ollama_chat"),
+        pytest.param("perplexity/sonar", "perplexity", id="perplexity"),
+        pytest.param("cerebras/llama3.1-8b", "cerebras", id="cerebras"),
+        pytest.param("moonshot/moonshot-v1-8k", "moonshot", id="moonshot"),
+        pytest.param("watsonx/ibm/granite-13b-chat-v2", "ibm", id="watsonx"),
+        pytest.param("watsonx_text/ibm/granite-13b-chat-v2", "ibm", id="watsonx_text"),
+        pytest.param("meta_llama/Llama-3.3-70B-Instruct", "meta", id="meta_llama"),
+        pytest.param("zai/glm-4.5", "zai", id="zai"),
+        pytest.param("minimax/MiniMax-M2", "minimax", id="minimax"),
+        pytest.param("oci/cohere.command-r-plus", "oracle", id="oci"),
         pytest.param("huggingface/together/deepseek-ai/DeepSeek-R1", None, id="unknown-provider"),
     ],
 )
