@@ -188,7 +188,7 @@ async def handle_sensitive_request(...):
 
 The config is resolved when a span starts and applies to everything recorded on that span, so streamed responses that finish after the block exits are still covered.
 
-The override is stored in the OpenTelemetry context. Threads started inside the block, such as `ThreadPoolExecutor` workers, don't inherit it, and spans created there use the instrumentor's config. Propagate the context explicitly when you need the override there:
+The override is stored in the OpenTelemetry context. Threads started inside the block, such as `ThreadPoolExecutor` workers and `loop.run_in_executor` calls, don't inherit it, and spans created there use the instrumentor's config. `asyncio.create_task` and `asyncio.to_thread` copy the context, so they do inherit it. Propagate the context explicitly when you need the override in a thread:
 
 ```python
 import contextvars
