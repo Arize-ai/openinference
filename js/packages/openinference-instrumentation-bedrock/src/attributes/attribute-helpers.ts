@@ -3,7 +3,9 @@ import type { Attributes, AttributeValue, Span } from "@opentelemetry/api";
 import { diag } from "@opentelemetry/api";
 
 import {
+  isArray,
   isObjectWithStringKeys,
+  isString,
   safelyJSONStringify,
   withSafety,
 } from "@arizeai/openinference-core";
@@ -237,15 +239,18 @@ export function getAttributesFromMessage(message: ProcessableMessage): Attribute
 /**
  * Converts the text and JSON blocks of a toolResult to one message content string
  * Image, document and video blocks are not recorded
+ *
+ * @param content The toolResult's content blocks, as sent in the request
+ * @returns The text and JSON blocks joined by a blank line, or undefined if there are none
  */
 function getToolResultContent(content: unknown): string | undefined {
-  if (!Array.isArray(content)) {
+  if (!isArray(content)) {
     return undefined;
   }
   const parts: string[] = [];
   for (const block of content) {
     if (isObjectWithStringKeys(block)) {
-      if (typeof block.text === "string") {
+      if (isString(block.text)) {
         parts.push(block.text);
       }
       if ("json" in block) {
@@ -263,6 +268,9 @@ function getToolResultContent(content: unknown): string | undefined {
  * Computes the attributes of each message to record, with a separate tool message for each
  * toolResult block. A Converse message can carry several toolResult blocks (parallel tool
  * calls), while a message has one tool_call_id and one content.
+ *
+ * @param messages The messages to record, in request order
+ * @returns The attributes of each message to record, in the order they should be indexed
  */
 function getAttributesFromMessages(messages: ProcessableMessage[]): Attributes[] {
   const result: Attributes[] = [];
@@ -288,9 +296,11 @@ function getAttributesFromMessages(messages: ProcessableMessage[]): Attributes[]
       result.push(getAttributesFromMessage(message));
       continue;
     }
-    // A message whose only content was tool results is fully represented by the tool messages
-    if (otherContent.length > 0) {
-      result.push(getAttributesFromMessage({ ...message, content: otherContent }));
+    // A message whose only content was tool results is fully represented by the tool messages.
+    // As in Python, the rest is kept only if it records more than the role (a cachePoint does not)
+    const otherAttributes = getAttributesFromMessage({ ...message, content: otherContent });
+    if (Object.keys(otherAttributes).some((key) => key !== SemanticConventions.MESSAGE_ROLE)) {
+      result.push(otherAttributes);
     }
     result.push(...toolResultMessages);
   }

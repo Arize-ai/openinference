@@ -90,4 +90,28 @@ describe("Converse tool results", () => {
     expect(messages["llm.input_messages.1.message.tool_call_id"]).toBe("tool_1");
     expect(messages["llm.input_messages.1.message.content"]).toBe("Paris: 18C");
   });
+
+  it("does not record an empty message for a cachePoint next to tool results", () => {
+    const command = new ConverseCommand({
+      modelId: "anthropic.claude-3-5-sonnet-20240620-v1:0",
+      messages: [
+        {
+          role: "user",
+          content: [
+            { toolResult: { toolUseId: "tool_1", content: [{ text: "Paris: 18C" }] } },
+            { toolResult: { toolUseId: "tool_2", content: [{ text: "Rome: 24C" }] } },
+            { cachePoint: { type: "default" } },
+          ],
+        },
+      ],
+    });
+
+    const messages = inputMessages(command);
+
+    expect(messages["llm.input_messages.0.message.role"]).toBe("tool");
+    expect(messages["llm.input_messages.0.message.tool_call_id"]).toBe("tool_1");
+    expect(messages["llm.input_messages.1.message.role"]).toBe("tool");
+    expect(messages["llm.input_messages.1.message.tool_call_id"]).toBe("tool_2");
+    expect(messages).not.toHaveProperty("llm.input_messages.2.message.role");
+  });
 });
