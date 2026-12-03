@@ -259,23 +259,27 @@ class OpenInferenceTracingProcessor(TracingProcessor):
         otel_span.update_name(_get_span_name(span))
         data = span.span_data
         if isinstance(data, ResponseSpanData):
-            if isinstance(response := data.response, Response):
-                otel_span.set_attribute(OUTPUT_MIME_TYPE, JSON)
-                otel_span.set_attribute(OUTPUT_VALUE, response.model_dump_json())
-                for k, v in _get_attributes_from_response(response):
-                    otel_span.set_attribute(k, v)
+            # The SDK caps spans at 128 attributes and evicts the oldest first, so set the
+            # attributes whose count grows with the request (input messages, then the
+            # response's tools) before the fixed-size ones (token counts, model name,
+            # output.value), which are set last and survive a long conversation.
             if input := data.input:
                 if isinstance(input, str):
                     otel_span.set_attribute(INPUT_VALUE, input)
                 elif isinstance(input, list):
+                    for k, v in _get_attributes_from_input(input):
+                        otel_span.set_attribute(k, v)
                     otel_span.set_attribute(INPUT_MIME_TYPE, JSON)
                     otel_span.set_attribute(
                         INPUT_VALUE, safe_json_dumps(_without_computer_screenshot_urls(input))
                     )
-                    for k, v in _get_attributes_from_input(input):
-                        otel_span.set_attribute(k, v)
                 elif TYPE_CHECKING:
                     assert_never(input)
+            if isinstance(response := data.response, Response):
+                for k, v in _get_attributes_from_response(response):
+                    otel_span.set_attribute(k, v)
+                otel_span.set_attribute(OUTPUT_MIME_TYPE, JSON)
+                otel_span.set_attribute(OUTPUT_VALUE, response.model_dump_json())
         elif isinstance(data, GenerationSpanData):
             for k, v in _get_attributes_from_generation_span_data(data):
                 otel_span.set_attribute(k, v)
