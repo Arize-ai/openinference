@@ -181,9 +181,8 @@ class _AsyncStream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unus
             try:
                 async for event in await self.stream:
                     self._process_chunk(event)
-                    if event.data.choices[0].finish_reason is not None:
-                        self._finish_tracing()
                     yield event
+                self._finish_tracing(status=trace_api.Status(status_code=trace_api.StatusCode.OK))
             except Exception as exception:
                 # Handle exceptions that occur during the async for loop
                 status = trace_api.Status(

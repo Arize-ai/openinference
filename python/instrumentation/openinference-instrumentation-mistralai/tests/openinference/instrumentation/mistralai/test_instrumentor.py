@@ -1433,6 +1433,68 @@ async def test_asynchronous_stream_closed_early_ends_span(
     assert attributes[f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}"] == "France won"
 
 
+@pytest.mark.asyncio
+async def test_asynchronous_stream_records_chunks_after_first_choice_finishes(
+    mistral_sync_client: Mistral,
+    in_memory_span_exporter: InMemorySpanExporter,
+    respx_mock: Any,
+) -> None:
+    events = [
+        {
+            "id": "stream-n-2",
+            "object": "chat.completion.chunk",
+            "created": 1724786681,
+            "model": "mistral-small-latest",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"role": "assistant", "content": "France"},
+                    "finish_reason": "stop",
+                },
+                {
+                    "index": 1,
+                    "delta": {"role": "assistant", "content": "France"},
+                    "finish_reason": None,
+                },
+            ],
+        },
+        {
+            "id": "stream-n-2",
+            "object": "chat.completion.chunk",
+            "created": 1724786681,
+            "model": "mistral-small-latest",
+            "choices": [{"index": 1, "delta": {"content": " won"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15},
+        },
+    ]
+    respx_mock.post("https://api.mistral.ai/v1/chat/completions").mock(
+        return_value=Response(
+            200,
+            headers={"Content-Type": "text/event-stream"},
+            content="".join(f"data: {json.dumps(event)}\n\n" for event in events).encode()
+            + b"data: [DONE]\n\n",
+        )
+    )
+    stream = await mistral_sync_client.chat.stream_async(
+        model="mistral-small-latest",
+        messages=_STREAM_MESSAGES,  # type: ignore[arg-type]
+        n=2,
+    )
+    async for _ in stream:
+        pass
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.status.status_code == trace_api.StatusCode.OK
+    attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
+    assert attributes[f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}"] == "France"
+    assert attributes[f"{LLM_OUTPUT_MESSAGES}.1.{MESSAGE_CONTENT}"] == "France won"
+    assert attributes[LLM_TOKEN_COUNT_PROMPT] == 12
+    assert attributes[LLM_TOKEN_COUNT_COMPLETION] == 3
+    assert attributes[LLM_TOKEN_COUNT_TOTAL] == 15
+
+
 @pytest.mark.parametrize(
     "finish_reason",
     ["stop", "length", "model_length", "error", "tool_calls"],
