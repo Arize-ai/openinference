@@ -1223,6 +1223,25 @@ function normalizeAI21Usage(responseBody: Record<string, unknown>): UsageAttribu
 }
 
 /**
+ * Returns the prompt token count to record for a normalized InvokeModel usage.
+ *
+ * Anthropic's `input_tokens` and Nova's `inputTokens` leave out the tokens read from and
+ * written to the prompt cache, so both cache counts are added back. Providers that report no
+ * cache counts keep their input count unchanged.
+ *
+ * @param usage The normalized usage of an InvokeModel response or stream
+ * @returns The prompt token count, or undefined when the response has no input count
+ */
+export function getPromptTokenCount(usage: UsageAttributes): number | undefined {
+  if (usage.input_tokens === undefined) return undefined;
+  return (
+    usage.input_tokens +
+    (usage.cache_read_input_tokens ?? 0) +
+    (usage.cache_creation_input_tokens ?? 0)
+  );
+}
+
+/**
  * Normalizes token usage information from various model providers into standardized format
  * Handles different provider token count field names and structures including caching tokens
  * Returns comprehensive UsageAttributes with all available token information
