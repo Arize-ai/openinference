@@ -655,6 +655,16 @@ def _without_computer_screenshot_urls(items: list[Any]) -> list[Any]:
     return result
 
 
+def _generated_image_results(response: Response) -> Optional[dict[str, Any]]:
+    """Build a `model_dump_json` exclude that drops the base64 image of generated images."""
+    excluded = {
+        index: {"result"}
+        for index, item in enumerate(response.output)
+        if getattr(item, "type", None) == "image_generation_call"
+    }
+    return {"output": excluded} if excluded else None
+
+
 def _get_computer_action_arguments(
     obj: Any,
     prefix: str,
@@ -735,7 +745,10 @@ def _get_attributes_from_response_span_data(
     if isinstance(response := obj.response, Response):
         yield from _get_attributes_from_response(response)
         yield OUTPUT_MIME_TYPE, JSON
-        yield OUTPUT_VALUE, response.model_dump_json()
+        yield (
+            OUTPUT_VALUE,
+            response.model_dump_json(exclude=_generated_image_results(response)),
+        )
 
 
 def _get_attributes_from_generation_span_data(
