@@ -327,6 +327,73 @@ def test_completion_does_not_record_credential_arguments(
     )
 
 
+def test_completion_records_positional_arguments(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+) -> None:
+    in_memory_span_exporter.clear()
+
+    messages = [{"content": "What's the capital of China?", "role": "user"}]
+    litellm.completion(model="gpt-3.5-turbo", messages=messages, mock_response="Beijing")
+    litellm.completion("gpt-3.5-turbo", messages, mock_response="Beijing")
+    litellm.completion_with_retries(  # type: ignore [no-untyped-call]
+        "gpt-3.5-turbo", messages, mock_response="Beijing"
+    )
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert [span.name for span in spans] == ["completion", "completion", "completion_with_retries"]
+    keyword, positional, with_retries = (
+        dict(cast(Mapping[str, AttributeValue], span.attributes)) for span in spans
+    )
+    assert positional == keyword
+    assert positional[SpanAttributes.LLM_MODEL_NAME] == "gpt-3.5-turbo"
+    assert positional[SpanAttributes.INPUT_VALUE] == safe_json_dumps({"messages": messages})
+    assert (
+        positional[f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"]
+        == "What's the capital of China?"
+    )
+    assert with_retries[SpanAttributes.LLM_MODEL_NAME] == "gpt-3.5-turbo"
+    assert with_retries[SpanAttributes.INPUT_VALUE] == safe_json_dumps({"messages": messages})
+
+
+def test_completion_streams_when_stream_follows_positional_arguments(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+) -> None:
+    in_memory_span_exporter.clear()
+
+    messages = [{"content": "What's the capital of China?", "role": "user"}]
+    stream = litellm.completion("gpt-3.5-turbo", messages, mock_response="Beijing", stream=True)
+    content = "".join(chunk.choices[0].delta.content or "" for chunk in stream)
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(cast(Mapping[str, AttributeValue], spans[0].attributes))
+    assert attributes[SpanAttributes.LLM_MODEL_NAME] == "gpt-3.5-turbo"
+    assert attributes[SpanAttributes.INPUT_VALUE] == safe_json_dumps({"messages": messages})
+    assert attributes[SpanAttributes.OUTPUT_VALUE] == content == "Beijing"
+
+
+async def test_acompletion_records_positional_arguments(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+) -> None:
+    in_memory_span_exporter.clear()
+
+    messages = [{"content": "What's the capital of China?", "role": "user"}]
+    await litellm.acompletion(model="gpt-3.5-turbo", messages=messages, mock_response="Beijing")
+    await litellm.acompletion("gpt-3.5-turbo", messages, mock_response="Beijing")
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 2
+    keyword, positional = (
+        dict(cast(Mapping[str, AttributeValue], span.attributes)) for span in spans
+    )
+    assert positional == keyword
+    assert positional[SpanAttributes.LLM_MODEL_NAME] == "gpt-3.5-turbo"
+    assert positional[SpanAttributes.INPUT_VALUE] == safe_json_dumps({"messages": messages})
+
+
 def test_completion_with_tool_calls(
     in_memory_span_exporter: InMemorySpanExporter,
     setup_litellm_instrumentation: Any,
@@ -2927,6 +2994,37 @@ def test_embedding(
             prompt_template,
             prompt_template_version,
             prompt_template_variables,
+        )
+
+
+async def test_embedding_records_positional_arguments(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+) -> None:
+    in_memory_span_exporter.clear()
+
+    response = EmbeddingResponse(
+        model="text-embedding-ada-002",
+        data=[{"embedding": [0.1, 0.2, 0.3], "index": 0, "object": "embedding"}],
+        object="list",
+        usage=Usage(prompt_tokens=6, completion_tokens=1, total_tokens=6),
+    )
+    with patch.object(OpenAIChatCompletion, "embedding", return_value=response):
+        litellm.embedding("text-embedding-ada-002", ["good morning from litellm"])
+    with patch.object(OpenAIChatCompletion, "aembedding", return_value=response):
+        await litellm.aembedding("text-embedding-ada-002", ["good morning from litellm"])
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 2
+    for span in spans:
+        attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
+        assert attributes[SpanAttributes.EMBEDDING_MODEL_NAME] == "text-embedding-ada-002"
+        assert attributes[SpanAttributes.INPUT_VALUE] == str(["good morning from litellm"])
+        assert (
+            attributes[
+                f"{SpanAttributes.EMBEDDING_EMBEDDINGS}.0.{EmbeddingAttributes.EMBEDDING_TEXT}"
+            ]
+            == "good morning from litellm"
         )
 
 

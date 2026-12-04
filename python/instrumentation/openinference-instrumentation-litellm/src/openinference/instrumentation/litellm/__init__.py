@@ -538,6 +538,36 @@ _ANTHROPIC_MESSAGES_POSITIONAL_PARAMETERS = (
 )
 
 
+_SIGNATURE_SOURCES = {
+    "completion_with_retries": "completion",
+    "acompletion_with_retries": "completion",
+    "aembedding": "embedding",
+    "aimage_generation": "image_generation",
+}
+
+
+def _bind_arguments(
+    func: Optional[Callable[..., Any]],
+    args: Tuple[Any, ...],
+    kwargs: Dict[str, Any],
+) -> Dict[str, Any]:
+    if not args or func is None:
+        return kwargs
+    try:
+        signature = inspect.signature(func)
+        bound = signature.bind_partial(*args, **kwargs)
+    except (TypeError, ValueError):
+        return kwargs
+    arguments: Dict[str, Any] = {}
+    for name, value in bound.arguments.items():
+        parameter = signature.parameters[name]
+        if parameter.kind is inspect.Parameter.VAR_KEYWORD and isinstance(value, Mapping):
+            arguments.update(value)
+        elif parameter.kind is not inspect.Parameter.VAR_POSITIONAL:
+            arguments[name] = value
+    return arguments
+
+
 def _bind_anthropic_messages_arguments(
     signature: Optional[inspect.Signature],
     args: Tuple[Any, ...],
@@ -1531,11 +1561,12 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
             return self.original_litellm_funcs["responses"](*args, **kwargs)
 
-        if kwargs.get("stream", False):
+        arguments = self._bind_arguments("responses", args, kwargs)
+        if arguments.get("stream", False):
             span = self._tracer.start_span(
                 name="responses", attributes=dict(get_attributes_from_context())
             )
-            _instrument_func_type_responses(span, kwargs)
+            _instrument_func_type_responses(span, arguments)
 
             try:
                 with trace_api.use_span(
@@ -1556,7 +1587,7 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
             with self._tracer.start_as_current_span(
                 name="responses", attributes=dict(get_attributes_from_context())
             ) as span:
-                _instrument_func_type_responses(span, kwargs)
+                _instrument_func_type_responses(span, arguments)
                 with _responses_call():
                     result = self.original_litellm_funcs["responses"](*args, **kwargs)
                 _finalize_span(span, result)
@@ -1566,11 +1597,12 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
             return await self.original_litellm_funcs["aresponses"](*args, **kwargs)
 
-        if kwargs.get("stream", False):
+        arguments = self._bind_arguments("aresponses", args, kwargs)
+        if arguments.get("stream", False):
             span = self._tracer.start_span(
                 name="aresponses", attributes=dict(get_attributes_from_context())
             )
-            _instrument_func_type_responses(span, kwargs)
+            _instrument_func_type_responses(span, arguments)
             try:
                 with trace_api.use_span(
                     span, end_on_exit=False, record_exception=False, set_status_on_exception=False
@@ -1592,7 +1624,7 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
             with self._tracer.start_as_current_span(
                 name="aresponses", attributes=dict(get_attributes_from_context())
             ) as span:
-                _instrument_func_type_responses(span, kwargs)
+                _instrument_func_type_responses(span, arguments)
                 with _responses_call():
                     result = await self.original_litellm_funcs["aresponses"](*args, **kwargs)
                 _finalize_span(span, result)
@@ -1606,11 +1638,12 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
         ):
             return self.original_litellm_funcs["completion"](*args, **kwargs)
 
-        if kwargs.get("stream", False):
+        arguments = self._bind_arguments("completion", args, kwargs)
+        if arguments.get("stream", False):
             span = self._tracer.start_span(
                 name="completion", attributes=dict(get_attributes_from_context())
             )
-            _instrument_func_type_completion(span, kwargs)
+            _instrument_func_type_completion(span, arguments)
 
             try:
                 with trace_api.use_span(
@@ -1631,7 +1664,7 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
             with self._tracer.start_as_current_span(
                 name="completion", attributes=dict(get_attributes_from_context())
             ) as span:
-                _instrument_func_type_completion(span, kwargs)
+                _instrument_func_type_completion(span, arguments)
                 result = self.original_litellm_funcs["completion"](*args, **kwargs)
                 _finalize_span(span, result)
                 return result
@@ -1642,11 +1675,12 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
         ):
             return await self.original_litellm_funcs["acompletion"](*args, **kwargs)
 
-        if kwargs.get("stream", False):
+        arguments = self._bind_arguments("acompletion", args, kwargs)
+        if arguments.get("stream", False):
             span = self._tracer.start_span(
                 name="acompletion", attributes=dict(get_attributes_from_context())
             )
-            _instrument_func_type_completion(span, kwargs)
+            _instrument_func_type_completion(span, arguments)
 
             try:
                 with trace_api.use_span(
@@ -1667,7 +1701,7 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
             with self._tracer.start_as_current_span(
                 name="acompletion", attributes=dict(get_attributes_from_context())
             ) as span:
-                _instrument_func_type_completion(span, kwargs)
+                _instrument_func_type_completion(span, arguments)
                 result = await self.original_litellm_funcs["acompletion"](*args, **kwargs)
                 _finalize_span(span, result)
                 return result
@@ -1675,10 +1709,11 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
     def _completion_with_retries_wrapper(self, *args: Any, **kwargs: Any) -> Any:
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
             return self.original_litellm_funcs["completion_with_retries"](*args, **kwargs)
+        arguments = self._bind_arguments("completion_with_retries", args, kwargs)
         with self._tracer.start_as_current_span(
             name="completion_with_retries", attributes=dict(get_attributes_from_context())
         ) as span:
-            _instrument_func_type_completion(span, kwargs)
+            _instrument_func_type_completion(span, arguments)
             result = self.original_litellm_funcs["completion_with_retries"](*args, **kwargs)
             _finalize_span(span, result)
         return result
@@ -1686,10 +1721,11 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
     async def _acompletion_with_retries_wrapper(self, *args: Any, **kwargs: Any) -> Any:
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
             return self.original_litellm_funcs["acompletion_with_retries"](*args, **kwargs)
+        arguments = self._bind_arguments("acompletion_with_retries", args, kwargs)
         with self._tracer.start_as_current_span(
             name="acompletion_with_retries", attributes=dict(get_attributes_from_context())
         ) as span:
-            _instrument_func_type_completion(span, kwargs)
+            _instrument_func_type_completion(span, arguments)
             result = await self.original_litellm_funcs["acompletion_with_retries"](*args, **kwargs)
             _finalize_span(span, result)
         return result
@@ -1697,10 +1733,11 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
     def _embedding_wrapper(self, *args: Any, **kwargs: Any) -> Any:
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
             return self.original_litellm_funcs["embedding"](*args, **kwargs)
+        arguments = self._bind_arguments("embedding", args, kwargs)
         with self._tracer.start_as_current_span(
             name="CreateEmbeddings", attributes=dict(get_attributes_from_context())
         ) as span:
-            _instrument_func_type_embedding(span, kwargs)
+            _instrument_func_type_embedding(span, arguments)
             result = self.original_litellm_funcs["embedding"](*args, **kwargs)
             _finalize_span(span, result)
         return result
@@ -1708,10 +1745,11 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
     async def _aembedding_wrapper(self, *args: Any, **kwargs: Any) -> Any:
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
             return self.original_litellm_funcs["aembedding"](*args, **kwargs)
+        arguments = self._bind_arguments("aembedding", args, kwargs)
         with self._tracer.start_as_current_span(
             name="CreateEmbeddings", attributes=dict(get_attributes_from_context())
         ) as span:
-            _instrument_func_type_embedding(span, kwargs)
+            _instrument_func_type_embedding(span, arguments)
             result = await self.original_litellm_funcs["aembedding"](*args, **kwargs)
             _finalize_span(span, result)
         return result
@@ -1719,10 +1757,11 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
     def _image_generation_wrapper(self, *args: Any, **kwargs: Any) -> Any:
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
             return self.original_litellm_funcs["image_generation"](*args, **kwargs)
+        arguments = self._bind_arguments("image_generation", args, kwargs)
         with self._tracer.start_as_current_span(
             name="image_generation", attributes=dict(get_attributes_from_context())
         ) as span:
-            _instrument_func_type_image_generation(span, kwargs)
+            _instrument_func_type_image_generation(span, arguments)
             result = self.original_litellm_funcs["image_generation"](*args, **kwargs)
             _finalize_span(span, result)
         return result
@@ -1730,13 +1769,20 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
     async def _aimage_generation_wrapper(self, *args: Any, **kwargs: Any) -> Any:
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
             return self.original_litellm_funcs["aimage_generation"](*args, **kwargs)
+        arguments = self._bind_arguments("aimage_generation", args, kwargs)
         with self._tracer.start_as_current_span(
             name="aimage_generation", attributes=dict(get_attributes_from_context())
         ) as span:
-            _instrument_func_type_image_generation(span, kwargs)
+            _instrument_func_type_image_generation(span, arguments)
             result = await self.original_litellm_funcs["aimage_generation"](*args, **kwargs)
             _finalize_span(span, result)
         return result
+
+    def _bind_arguments(
+        self, func_name: str, args: Tuple[Any, ...], kwargs: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        func = self.original_litellm_funcs.get(_SIGNATURE_SOURCES.get(func_name, func_name))
+        return _bind_arguments(func, args, kwargs)
 
     def _set_wrapper_attr(self, func_wrapper: Any) -> None:
         func_wrapper.__func__.is_wrapper = True
