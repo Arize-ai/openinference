@@ -339,8 +339,8 @@ def test_create_with_positional_arguments(
     setup_litellm_instrumentation: Any,
 ) -> None:
     original = LiteLLMInstrumentor.original_anthropic_funcs["create"]
-    LiteLLMInstrumentor.original_anthropic_funcs["create"] = (
-        lambda *args, **kwargs: _mock_anthropic_response()
+    LiteLLMInstrumentor.original_anthropic_funcs["create"] = lambda *args, **kwargs: (
+        _mock_anthropic_response()
     )
     messages = [{"role": "user", "content": "Hello"}]
     try:
@@ -390,6 +390,45 @@ async def test_acreate(
     assert attributes.get(SpanAttributes.OUTPUT_VALUE) == "Async hello"
     assert attributes.get(SpanAttributes.LLM_TOKEN_COUNT_PROMPT) == 10
     assert span.status.status_code == StatusCode.OK
+
+
+def test_create_does_not_record_tool_definitions_in_invocation_parameters(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+) -> None:
+    in_memory_span_exporter.clear()
+    tools = [
+        {
+            "name": "get_weather",
+            "description": "internal description",
+            "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}},
+        }
+    ]
+    original = LiteLLMInstrumentor.original_anthropic_funcs["create"]
+
+    def mock_create(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+        return _mock_tool_use_response()
+
+    LiteLLMInstrumentor.original_anthropic_funcs["create"] = mock_create
+    try:
+        litellm_anthropic.messages.create(
+            model=MODEL,
+            messages=[{"role": "user", "content": "Weather in SF?"}],
+            max_tokens=64,
+            tools=tools,
+        )
+    finally:
+        LiteLLMInstrumentor.original_anthropic_funcs["create"] = original
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
+    assert json.loads(str(attributes[SpanAttributes.LLM_INVOCATION_PARAMETERS])) == {
+        "model": MODEL,
+        "max_tokens": 64,
+    }
+    assert attributes.get(
+        f"{SpanAttributes.LLM_TOOLS}.0.{ToolAttributes.TOOL_JSON_SCHEMA}"
+    ) == safe_json_dumps(tools[0])
 
 
 def test_create_with_tools(
@@ -458,8 +497,8 @@ def test_create_context_attributes(
 ) -> None:
     in_memory_span_exporter.clear()
     original = LiteLLMInstrumentor.original_anthropic_funcs["create"]
-    LiteLLMInstrumentor.original_anthropic_funcs["create"] = (
-        lambda *args, **kwargs: _mock_anthropic_response()
+    LiteLLMInstrumentor.original_anthropic_funcs["create"] = lambda *args, **kwargs: (
+        _mock_anthropic_response()
     )
     try:
         with using_attributes(
@@ -550,8 +589,8 @@ def test_create_suppress_instrumentation(
 ) -> None:
     in_memory_span_exporter.clear()
     original = LiteLLMInstrumentor.original_anthropic_funcs["create"]
-    LiteLLMInstrumentor.original_anthropic_funcs["create"] = (
-        lambda *args, **kwargs: _mock_anthropic_response()
+    LiteLLMInstrumentor.original_anthropic_funcs["create"] = lambda *args, **kwargs: (
+        _mock_anthropic_response()
     )
     token = context_api.attach(context_api.set_value(_SUPPRESS_INSTRUMENTATION_KEY, True))
     try:
@@ -894,8 +933,8 @@ def test_create_masking(
         config=TraceConfig(hide_inputs=True, hide_outputs=True),
     )
     original = LiteLLMInstrumentor.original_anthropic_funcs["create"]
-    LiteLLMInstrumentor.original_anthropic_funcs["create"] = (
-        lambda *args, **kwargs: _mock_anthropic_response("secret answer")
+    LiteLLMInstrumentor.original_anthropic_funcs["create"] = lambda *args, **kwargs: (
+        _mock_anthropic_response("secret answer")
     )
     try:
         litellm_anthropic.create(
@@ -995,8 +1034,8 @@ def test_create_input_content_blocks(
         },
     ]
     original = LiteLLMInstrumentor.original_anthropic_funcs["create"]
-    LiteLLMInstrumentor.original_anthropic_funcs["create"] = (
-        lambda *args, **kwargs: _mock_anthropic_response()
+    LiteLLMInstrumentor.original_anthropic_funcs["create"] = lambda *args, **kwargs: (
+        _mock_anthropic_response()
     )
     try:
         litellm_anthropic.create(model=MODEL, messages=messages, max_tokens=16)
@@ -1081,8 +1120,8 @@ def test_create_input_multiple_tool_result_blocks(
         },
     ]
     original = LiteLLMInstrumentor.original_anthropic_funcs["create"]
-    LiteLLMInstrumentor.original_anthropic_funcs["create"] = (
-        lambda *args, **kwargs: _mock_anthropic_response()
+    LiteLLMInstrumentor.original_anthropic_funcs["create"] = lambda *args, **kwargs: (
+        _mock_anthropic_response()
     )
     try:
         litellm_anthropic.create(model=MODEL, messages=messages, max_tokens=16)
@@ -1178,8 +1217,8 @@ def test_create_input_tool_result_content(
     ]
     original_messages = deepcopy(messages)
     original = LiteLLMInstrumentor.original_anthropic_funcs["create"]
-    LiteLLMInstrumentor.original_anthropic_funcs["create"] = (
-        lambda *args, **kwargs: _mock_anthropic_response()
+    LiteLLMInstrumentor.original_anthropic_funcs["create"] = lambda *args, **kwargs: (
+        _mock_anthropic_response()
     )
     try:
         litellm_anthropic.create(model=MODEL, messages=messages, max_tokens=16)
@@ -1209,8 +1248,8 @@ def test_create_system_as_content_blocks(
 ) -> None:
     in_memory_span_exporter.clear()
     original = LiteLLMInstrumentor.original_anthropic_funcs["create"]
-    LiteLLMInstrumentor.original_anthropic_funcs["create"] = (
-        lambda *args, **kwargs: _mock_anthropic_response()
+    LiteLLMInstrumentor.original_anthropic_funcs["create"] = lambda *args, **kwargs: (
+        _mock_anthropic_response()
     )
     try:
         litellm_anthropic.create(

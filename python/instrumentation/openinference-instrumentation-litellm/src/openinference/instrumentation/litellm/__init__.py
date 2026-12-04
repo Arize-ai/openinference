@@ -76,7 +76,7 @@ from openinference.semconv.trace import (
 logger = logging.getLogger(__name__)
 
 # Skip capture
-KEYS_TO_REDACT = CREDENTIAL_KEYS + ["messages", "proxy_server_request"]
+KEYS_TO_REDACT = CREDENTIAL_KEYS + ["messages", "proxy_server_request", "tools", "functions"]
 
 RESPONSES_KEYS_TO_REDACT = KEYS_TO_REDACT + ["input", "tools", "model"]
 

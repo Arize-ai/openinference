@@ -17,7 +17,12 @@ from opentelemetry.trace import StatusCode
 from opentelemetry.util._importlib_metadata import entry_points
 from opentelemetry.util.types import AttributeValue
 
-from openinference.instrumentation import OITracer, safe_json_dumps, using_attributes
+from openinference.instrumentation import (
+    OITracer,
+    TraceConfig,
+    safe_json_dumps,
+    using_attributes,
+)
 from openinference.instrumentation.litellm import (
     LiteLLMInstrumentor,
     _get_reasoning_content_blocks,
@@ -327,6 +332,54 @@ def test_completion_does_not_record_credential_arguments(
     )
 
 
+@pytest.mark.parametrize("hide_llm_tools", [False, True])
+def test_completion_does_not_record_tool_definitions_in_invocation_parameters(
+    hide_llm_tools: bool,
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    LiteLLMInstrumentor().instrument(
+        tracer_provider=tracer_provider,
+        config=TraceConfig(hide_llm_tools=hide_llm_tools),
+    )
+    parameters = {"type": "object", "properties": {"city": {"type": "string"}}}
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "lookup",
+                "description": "internal description",
+                "parameters": parameters,
+            },
+        }
+    ]
+    functions = [
+        {"name": "legacy_lookup", "description": "internal description", "parameters": parameters}
+    ]
+    messages = [{"content": "What's the capital of China?", "role": "user"}]
+
+    litellm.completion(
+        model="gpt-3.5-turbo", messages=messages, tools=tools, mock_response="Beijing"
+    )
+    litellm.completion(
+        model="gpt-3.5-turbo", messages=messages, functions=functions, mock_response="Beijing"
+    )
+
+    tools_span, functions_span = in_memory_span_exporter.get_finished_spans()
+    for span in (tools_span, functions_span):
+        attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
+        assert attributes.get(SpanAttributes.LLM_INVOCATION_PARAMETERS) == json.dumps(
+            {"model": "gpt-3.5-turbo", "mock_response": "Beijing"}
+        )
+    tool_schema = dict(cast(Mapping[str, AttributeValue], tools_span.attributes)).get(
+        f"{SpanAttributes.LLM_TOOLS}.0.{ToolAttributes.TOOL_JSON_SCHEMA}"
+    )
+    if hide_llm_tools:
+        assert tool_schema is None
+    else:
+        assert tool_schema == safe_json_dumps(tools[0])
+
+
 def test_completion_with_tool_calls(
     in_memory_span_exporter: InMemorySpanExporter,
     setup_litellm_instrumentation: Any,
@@ -519,8 +572,8 @@ def test_completion_streaming_with_tool_calls(
     # CustomStreamWrapper` on each call, so patching the source module makes the
     # `isinstance(result, CustomStreamWrapper)` branch accept our mock.
     try:
-        LiteLLMInstrumentor.original_litellm_funcs["completion"] = (
-            lambda *args, **kwargs: MockStreamWrapper(chunks)
+        LiteLLMInstrumentor.original_litellm_funcs["completion"] = lambda *args, **kwargs: (
+            MockStreamWrapper(chunks)
         )
 
         with patch(
@@ -592,8 +645,8 @@ def test_completion_sync_streaming_sets_error_status_on_mid_stream_failure(
 
     original_func = LiteLLMInstrumentor.original_litellm_funcs["completion"]
     try:
-        LiteLLMInstrumentor.original_litellm_funcs["completion"] = (
-            lambda *args, **kwargs: FailingStreamWrapper()
+        LiteLLMInstrumentor.original_litellm_funcs["completion"] = lambda *args, **kwargs: (
+            FailingStreamWrapper()
         )
         with patch(
             "litellm.litellm_core_utils.streaming_handler.CustomStreamWrapper",
@@ -1069,8 +1122,8 @@ def test_completion_with_thinking_blocks(
 
     original_func = LiteLLMInstrumentor.original_litellm_funcs["completion"]
     try:
-        LiteLLMInstrumentor.original_litellm_funcs["completion"] = (
-            lambda *args, **kwargs: mock_response
+        LiteLLMInstrumentor.original_litellm_funcs["completion"] = lambda *args, **kwargs: (
+            mock_response
         )
         litellm.completion(
             model="anthropic/claude-sonnet-4-5",
@@ -1145,8 +1198,8 @@ def test_completion_with_reasoning_content_only(
 
     original_func = LiteLLMInstrumentor.original_litellm_funcs["completion"]
     try:
-        LiteLLMInstrumentor.original_litellm_funcs["completion"] = (
-            lambda *args, **kwargs: mock_response
+        LiteLLMInstrumentor.original_litellm_funcs["completion"] = lambda *args, **kwargs: (
+            mock_response
         )
         litellm.completion(
             model="deepseek/deepseek-reasoner",
@@ -1693,8 +1746,8 @@ def test_completion_streaming_with_reasoning(
 
     original_func = LiteLLMInstrumentor.original_litellm_funcs["completion"]
     try:
-        LiteLLMInstrumentor.original_litellm_funcs["completion"] = (
-            lambda *args, **kwargs: MockStreamWrapper(chunks)
+        LiteLLMInstrumentor.original_litellm_funcs["completion"] = lambda *args, **kwargs: (
+            MockStreamWrapper(chunks)
         )
         with patch(
             "litellm.litellm_core_utils.streaming_handler.CustomStreamWrapper",
@@ -1844,8 +1897,8 @@ def test_completion_streaming_with_reasoning_prefix_collision(
 
     original_func = LiteLLMInstrumentor.original_litellm_funcs["completion"]
     try:
-        LiteLLMInstrumentor.original_litellm_funcs["completion"] = (
-            lambda *args, **kwargs: MockStreamWrapper(chunks)
+        LiteLLMInstrumentor.original_litellm_funcs["completion"] = lambda *args, **kwargs: (
+            MockStreamWrapper(chunks)
         )
         with patch(
             "litellm.litellm_core_utils.streaming_handler.CustomStreamWrapper",
@@ -1982,8 +2035,8 @@ def test_completion_streaming_with_reasoning_items(
 
     original_func = LiteLLMInstrumentor.original_litellm_funcs["completion"]
     try:
-        LiteLLMInstrumentor.original_litellm_funcs["completion"] = (
-            lambda *args, **kwargs: MockStreamWrapper(chunks)
+        LiteLLMInstrumentor.original_litellm_funcs["completion"] = lambda *args, **kwargs: (
+            MockStreamWrapper(chunks)
         )
         with patch(
             "litellm.litellm_core_utils.streaming_handler.CustomStreamWrapper",
@@ -2173,8 +2226,8 @@ def test_completion_streaming_with_multi_part_reasoning_summary(
 
     original_func = LiteLLMInstrumentor.original_litellm_funcs["completion"]
     try:
-        LiteLLMInstrumentor.original_litellm_funcs["completion"] = (
-            lambda *args, **kwargs: MockStreamWrapper(chunks)
+        LiteLLMInstrumentor.original_litellm_funcs["completion"] = lambda *args, **kwargs: (
+            MockStreamWrapper(chunks)
         )
         with patch(
             "litellm.litellm_core_utils.streaming_handler.CustomStreamWrapper",
@@ -3626,8 +3679,8 @@ def test_finish_reason_values(
     original_func = LiteLLMInstrumentor.original_litellm_funcs["completion"]
 
     try:
-        LiteLLMInstrumentor.original_litellm_funcs["completion"] = (
-            lambda *args, **kwargs: mock_response
+        LiteLLMInstrumentor.original_litellm_funcs["completion"] = lambda *args, **kwargs: (
+            mock_response
         )
         litellm.completion(
             model="gpt-3.5-turbo",

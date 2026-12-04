@@ -33,7 +33,12 @@ CREDENTIAL_KEYS = [
     "headers",
 ]
 
-ANTHROPIC_KEYS_TO_REDACT = CREDENTIAL_KEYS + ["messages", "system", "proxy_server_request"]
+ANTHROPIC_KEYS_TO_REDACT = CREDENTIAL_KEYS + [
+    "messages",
+    "system",
+    "proxy_server_request",
+    "tools",
+]
 
 
 def _get_block_type(block: Any) -> Optional[str]:
