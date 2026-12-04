@@ -1,3 +1,4 @@
+import gc
 import json
 from copy import deepcopy
 from typing import (
@@ -657,6 +658,162 @@ def test_create_streaming(
     assert attributes.get(SpanAttributes.LLM_TOKEN_COUNT_PROMPT) == 8
     assert attributes.get(SpanAttributes.LLM_TOKEN_COUNT_COMPLETION) == 4
     assert span.status.status_code == StatusCode.OK
+
+
+def test_create_streaming_unread_ends_span(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+) -> None:
+    in_memory_span_exporter.clear()
+    original = LiteLLMInstrumentor.original_anthropic_funcs["create"]
+
+    def mock_create(*args: Any, **kwargs: Any) -> Iterator[Dict[str, Any]]:
+        yield from _streaming_events("Streamed")
+
+    LiteLLMInstrumentor.original_anthropic_funcs["create"] = mock_create
+    try:
+        stream = litellm_anthropic.create(
+            model=MODEL,
+            messages=[{"role": "user", "content": "Hi"}],
+            max_tokens=16,
+            stream=True,
+        )
+    finally:
+        LiteLLMInstrumentor.original_anthropic_funcs["create"] = original
+
+    assert not in_memory_span_exporter.get_finished_spans()
+    del stream
+    gc.collect()
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    assert spans[0].name == "messages.create"
+
+
+def test_create_streaming_closed_early_keeps_partial_output(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+) -> None:
+    in_memory_span_exporter.clear()
+    original = LiteLLMInstrumentor.original_anthropic_funcs["create"]
+
+    def mock_create(*args: Any, **kwargs: Any) -> Iterator[Dict[str, Any]]:
+        yield from _streaming_events("Streamed")
+
+    LiteLLMInstrumentor.original_anthropic_funcs["create"] = mock_create
+    try:
+        stream = cast(
+            Any,
+            litellm_anthropic.create(
+                model=MODEL,
+                messages=[{"role": "user", "content": "Hi"}],
+                max_tokens=16,
+                stream=True,
+            ),
+        )
+        for chunk in stream:
+            if chunk["type"] == "content_block_delta":
+                break
+        stream.close()
+    finally:
+        LiteLLMInstrumentor.original_anthropic_funcs["create"] = original
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(cast(Mapping[str, AttributeValue], spans[0].attributes))
+    assert attributes.get(SpanAttributes.OUTPUT_VALUE) == "Streamed"
+    assert attributes.get(SpanAttributes.LLM_TOKEN_COUNT_PROMPT) == 8
+    assert (
+        attributes.get(
+            f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENTS}.0."
+            f"{MessageContentAttributes.MESSAGE_CONTENT_TEXT}"
+        )
+        == "Streamed"
+    )
+    assert spans[0].status.status_code == StatusCode.UNSET
+
+
+@pytest.mark.asyncio
+async def test_acreate_streaming_unread_ends_span(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+) -> None:
+    in_memory_span_exporter.clear()
+    original = LiteLLMInstrumentor.original_anthropic_funcs["acreate"]
+
+    async def mock_acreate(*args: Any, **kwargs: Any) -> Any:
+        async def _gen() -> AsyncIterator[Dict[str, Any]]:
+            for event in _streaming_events("Async stream"):
+                yield event
+
+        return _gen()
+
+    LiteLLMInstrumentor.original_anthropic_funcs["acreate"] = mock_acreate
+    try:
+        stream = await litellm_anthropic.acreate(
+            model=MODEL,
+            messages=[{"role": "user", "content": "Hi"}],
+            max_tokens=16,
+            stream=True,
+        )
+    finally:
+        LiteLLMInstrumentor.original_anthropic_funcs["acreate"] = original
+
+    assert not in_memory_span_exporter.get_finished_spans()
+    del stream
+    gc.collect()
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    assert spans[0].name == "messages.create"
+
+
+@pytest.mark.asyncio
+async def test_acreate_streaming_closed_early_keeps_partial_output(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+) -> None:
+    in_memory_span_exporter.clear()
+    original = LiteLLMInstrumentor.original_anthropic_funcs["acreate"]
+
+    async def mock_acreate(*args: Any, **kwargs: Any) -> Any:
+        async def _gen() -> AsyncIterator[Dict[str, Any]]:
+            for event in _streaming_events("Async stream"):
+                yield event
+
+        return _gen()
+
+    LiteLLMInstrumentor.original_anthropic_funcs["acreate"] = mock_acreate
+    try:
+        stream = cast(
+            Any,
+            await litellm_anthropic.acreate(
+                model=MODEL,
+                messages=[{"role": "user", "content": "Hi"}],
+                max_tokens=16,
+                stream=True,
+            ),
+        )
+        async for chunk in stream:
+            if chunk["type"] == "content_block_delta":
+                break
+        await stream.aclose()
+    finally:
+        LiteLLMInstrumentor.original_anthropic_funcs["acreate"] = original
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(cast(Mapping[str, AttributeValue], spans[0].attributes))
+    assert attributes.get(SpanAttributes.OUTPUT_VALUE) == "Async stream"
+    assert attributes.get(SpanAttributes.LLM_TOKEN_COUNT_PROMPT) == 8
+    assert (
+        attributes.get(
+            f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENTS}.0."
+            f"{MessageContentAttributes.MESSAGE_CONTENT_TEXT}"
+        )
+        == "Async stream"
+    )
+    assert spans[0].status.status_code == StatusCode.UNSET
 
 
 def test_create_streaming_reasoning_content_blocks(

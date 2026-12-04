@@ -626,10 +626,13 @@ def _as_anthropic_messages_mapping(result: Any) -> Optional[Mapping[str, Any]]:
     return None
 
 
-def _finalize_anthropic_messages_span(span: trace_api.Span, result: Any) -> None:
+def _finalize_anthropic_messages_span(
+    span: trace_api.Span, result: Any, set_status: bool = True
+) -> None:
     response = _as_anthropic_messages_mapping(result)
     if response is None:
-        _set_span_status(span, result)
+        if set_status:
+            _set_span_status(span, result)
         return
 
     if model := response.get("model"):
@@ -685,11 +688,13 @@ def _finalize_anthropic_messages_span(span: trace_api.Span, result: Any) -> None
             )
 
     _set_cost_from_response(span, result)
-    _set_span_status(span, result)
+    if set_status:
+        _set_span_status(span, result)
 
 
 def _finalize_sync_anthropic_messages_streaming_span(span: trace_api.Span, stream: Any) -> Any:
     accumulator = AnthropicMessagesStreamAccumulator()
+    completed = False
     try:
         with trace_api.use_span(
             span, end_on_exit=False, record_exception=False, set_status_on_exception=False
@@ -699,11 +704,17 @@ def _finalize_sync_anthropic_messages_streaming_span(span: trace_api.Span, strea
                 yield chunk
         accumulator.finish()
         _finalize_anthropic_messages_span(span, accumulator.to_response())
+        completed = True
     except Exception as e:
         span.record_exception(e)
         span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, description=str(e)))
         raise
     finally:
+        if not completed:
+            try:
+                _finalize_anthropic_messages_span(span, accumulator.to_response(), set_status=False)
+            except Exception:
+                logger.exception("Failed to record partial streaming span output")
         span.end()
 
 
@@ -711,6 +722,7 @@ async def _finalize_async_anthropic_messages_streaming_span(
     span: trace_api.Span, stream: Any
 ) -> Any:
     accumulator = AnthropicMessagesStreamAccumulator()
+    completed = False
     try:
         with trace_api.use_span(
             span, end_on_exit=False, record_exception=False, set_status_on_exception=False
@@ -720,19 +732,29 @@ async def _finalize_async_anthropic_messages_streaming_span(
                 yield chunk
         accumulator.finish()
         _finalize_anthropic_messages_span(span, accumulator.to_response())
+        completed = True
     except Exception as e:
         span.record_exception(e)
         span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, description=str(e)))
         raise
     finally:
+        if not completed:
+            try:
+                _finalize_anthropic_messages_span(span, accumulator.to_response(), set_status=False)
+            except Exception:
+                logger.exception("Failed to record partial streaming span output")
         span.end()
 
 
 def _finalize_anthropic_messages_result(span: trace_api.Span, result: Any) -> Any:
     if hasattr(result, "__anext__"):
-        return _finalize_async_anthropic_messages_streaming_span(span, result)
+        return _TracedAsyncStream(
+            result, _finalize_async_anthropic_messages_streaming_span(span, result), span
+        )
     if hasattr(result, "__next__"):
-        return _finalize_sync_anthropic_messages_streaming_span(span, result)
+        return _TracedSyncStream(
+            result, _finalize_sync_anthropic_messages_streaming_span(span, result), span
+        )
     _finalize_anthropic_messages_span(span, result)
     span.end()
     return result
