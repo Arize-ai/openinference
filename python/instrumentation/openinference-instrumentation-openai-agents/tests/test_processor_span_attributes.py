@@ -1226,7 +1226,7 @@ def test_response_output_value_leaves_out_generated_image_result() -> None:
         if (span.attributes or {}).get("openinference.span.kind") == "LLM"
     )
     assert payload not in json.dumps(attrs)
-    output_value = json.loads(attrs["output.value"])
+    output_value = json.loads(str(attrs["output.value"]))
     assert output_value["id"] == "resp-1"
     image_item = output_value["output"][0]
     assert (
