@@ -753,6 +753,36 @@ class TestRuns:
         assert event.attributes["exception.type"] == type(exc_info.value).__name__
         assert event.attributes["exception.message"] == str(exc_info.value)
 
+    @pytest.mark.parametrize("agent_type", [ToolCallingAgent, CodeAgent])
+    def test_failed_step_records_exception_once(
+        self,
+        agent_type: type[ToolCallingAgent | CodeAgent],
+        in_memory_span_exporter: InMemorySpanExporter,
+    ) -> None:
+        model = MagicMock()
+        model.model_id = "test-model"
+        model.generate.side_effect = RuntimeError("model exploded")
+        agent = agent_type(tools=[], model=model, max_steps=1, verbosity_level=-1)
+
+        with pytest.raises(Exception, match="model exploded") as exc_info:
+            agent.run("Trigger a failing step.")
+
+        step_spans = [
+            span for span in in_memory_span_exporter.get_finished_spans() if span.name == "Step 1"
+        ]
+        assert len(step_spans) == 1
+        step_span = step_spans[0]
+        assert step_span.status.status_code == trace_api.StatusCode.ERROR
+        assert step_span.status.description == (
+            f"{type(exc_info.value).__name__}: {exc_info.value}"
+        )
+        assert dict(step_span.attributes or {})[OPENINFERENCE_SPAN_KIND] == "CHAIN"
+        assert [event.name for event in step_span.events] == ["exception"]
+        event_attributes = step_span.events[0].attributes
+        assert event_attributes is not None
+        assert event_attributes["exception.type"] == "smolagents.utils.AgentGenerationError"
+        assert event_attributes["exception.message"] == str(exc_info.value)
+
     def test_streaming_and_non_streaming_code_agent_runs(
         self, in_memory_span_exporter: InMemorySpanExporter
     ) -> None:
