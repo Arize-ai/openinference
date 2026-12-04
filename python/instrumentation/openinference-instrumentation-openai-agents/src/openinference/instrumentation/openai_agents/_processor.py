@@ -279,7 +279,10 @@ class OpenInferenceTracingProcessor(TracingProcessor):
                 for k, v in _get_attributes_from_response(response):
                     otel_span.set_attribute(k, v)
                 otel_span.set_attribute(OUTPUT_MIME_TYPE, JSON)
-                otel_span.set_attribute(OUTPUT_VALUE, response.model_dump_json())
+                otel_span.set_attribute(
+                    OUTPUT_VALUE,
+                    response.model_dump_json(exclude=_generated_image_results(response)),
+                )
         elif isinstance(data, GenerationSpanData):
             for k, v in _get_attributes_from_generation_span_data(data):
                 otel_span.set_attribute(k, v)
@@ -645,6 +648,16 @@ def _without_computer_screenshot_urls(items: list[Any]) -> list[Any]:
                 item = {**item, "output": {k: v for k, v in output.items() if k != "image_url"}}
         result.append(item)
     return result
+
+
+def _generated_image_results(response: Response) -> Optional[dict[str, Any]]:
+    """Build a `model_dump_json` exclude that drops the base64 image of generated images."""
+    excluded = {
+        index: {"result"}
+        for index, item in enumerate(response.output)
+        if getattr(item, "type", None) == "image_generation_call"
+    }
+    return {"output": excluded} if excluded else None
 
 
 def _get_computer_action_arguments(
