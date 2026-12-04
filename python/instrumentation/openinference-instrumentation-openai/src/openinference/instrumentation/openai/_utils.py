@@ -166,6 +166,8 @@ def _finish_tracing(
     has_attributes: _HasAttributes,
     status: Optional[trace_api.Status] = None,
 ) -> None:
+    if with_span.is_finished:
+        return
     try:
         attributes: Attributes = dict(has_attributes.get_attributes())
     except Exception:
