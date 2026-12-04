@@ -241,6 +241,8 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
         self,
         status: Optional[trace_api.Status] = None,
     ) -> None:
+        if self._self_is_finished:
+            return
         _finish_tracing(
             status=status,
             with_span=self._self_with_span,

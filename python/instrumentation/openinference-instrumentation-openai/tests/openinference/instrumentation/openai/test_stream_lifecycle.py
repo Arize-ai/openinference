@@ -505,3 +505,51 @@ def test_exhausted_stream_keeps_ok_status_and_one_span(
     assert span.status.status_code == trace_api.StatusCode.OK
     assert [event.name for event in span.events] == [_FIRST_TOKEN_EVENT]
     _assert_attributes(span, _FULL_OUTPUT)
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_exhausted_stream_extracts_attributes_once(
+    is_async: bool,
+    respx_mock: MockRouter,
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    accumulator = importlib.import_module(
+        "openinference.instrumentation.openai._response_accumulator"
+    )._ChatCompletionAccumulator
+    extractions: List[str] = []
+    for name in ("get_attributes", "get_extra_attributes"):
+        original = getattr(accumulator, name)
+
+        def counting(self: Any, name: str = name, original: Any = original) -> Any:
+            extractions.append(name)
+            return original(self)
+
+        monkeypatch.setattr(accumulator, name, counting)
+    _mock_stream(respx_mock)
+    client = _client(is_async)
+
+    async def run_async() -> None:
+        stream = await _create(client)
+        async with stream:
+            await _aread(stream)
+        await stream.close()
+        del stream
+
+    def run_sync() -> None:
+        stream = _create(client)
+        with stream:
+            _read(stream)
+        stream.close()
+        del stream
+
+    if is_async:
+        asyncio.run(run_async())
+    else:
+        run_sync()
+    gc.collect()
+
+    assert extractions == ["get_attributes", "get_extra_attributes"]
+    (span,) = _llm_spans(in_memory_span_exporter)
+    assert span.status.status_code == trace_api.StatusCode.OK
+    _assert_attributes(span, _FULL_OUTPUT)
