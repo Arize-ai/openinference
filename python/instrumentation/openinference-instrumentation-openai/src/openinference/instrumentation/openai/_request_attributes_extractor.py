@@ -6,6 +6,7 @@ from types import ModuleType
 from typing import (
     TYPE_CHECKING,
     Any,
+    Dict,
     Iterable,
     Iterator,
     List,
@@ -92,12 +93,18 @@ class _RequestAttributesExtractor:
             if isinstance(model := request_parameters.get("model"), str) and model:
                 yield SpanAttributes.LLM_MODEL_NAME, model
             try:
-                yield SpanAttributes.LLM_INVOCATION_PARAMETERS, safe_json_dumps(request_parameters)
+                yield (
+                    SpanAttributes.LLM_INVOCATION_PARAMETERS,
+                    safe_json_dumps(_without_input(request_parameters)),
+                )
             except Exception:
                 logger.exception("Failed to serialize request options")
         else:
             try:
-                yield SpanAttributes.LLM_INVOCATION_PARAMETERS, safe_json_dumps(request_parameters)
+                yield (
+                    SpanAttributes.LLM_INVOCATION_PARAMETERS,
+                    safe_json_dumps(_without_input(request_parameters)),
+                )
             except Exception:
                 logger.exception("Failed to serialize request options")
 
@@ -223,6 +230,13 @@ class _RequestAttributesExtractor:
             image_dict = dict(image)
             if url := image_dict.pop("url"):
                 yield f"{ImageAttributes.IMAGE_URL}", url
+
+
+_INPUT_PARAMETERS = frozenset(("input", "instructions", "messages", "prompt"))
+
+
+def _without_input(request_parameters: Mapping[str, Any]) -> Dict[str, Any]:
+    return {key: value for key, value in request_parameters.items() if key not in _INPUT_PARAMETERS}
 
 
 def _get_attributes_from_completion_create_param(

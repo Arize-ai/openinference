@@ -99,10 +99,9 @@ def _image_span_attributes(
     assert attributes.pop(SpanAttributes.LLM_SYSTEM) == "openai"
     assert json.loads(cast(str, attributes.pop(SpanAttributes.INPUT_VALUE))) == expected_input
     assert attributes.pop(SpanAttributes.INPUT_MIME_TYPE) == OpenInferenceMimeTypeValues.JSON.value
-    assert (
-        json.loads(cast(str, attributes.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS)))
-        == expected_input
-    )
+    assert json.loads(cast(str, attributes.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS))) == {
+        key: value for key, value in expected_input.items() if key != "prompt"
+    }
     assert isinstance(attributes.pop(SpanAttributes.OUTPUT_VALUE), str)
     assert attributes.pop(SpanAttributes.OUTPUT_MIME_TYPE) == OpenInferenceMimeTypeValues.JSON.value
     return attributes
@@ -512,6 +511,54 @@ def test_image_attributes_respect_trace_config(
     attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
     assert attributes.get(_input_image()) == expected_input_image
     assert attributes.get(_output_image()) == expected_output_image
+
+
+@pytest.mark.parametrize(
+    ("path", "response", "span_name", "call"),
+    [
+        pytest.param(
+            "images/generations",
+            Response(200, json={"created": 1, "data": [{"url": "https://example.com/a.png"}]}),
+            "ImagesResponse",
+            lambda client: client.images.generate(model="gpt-image-1", prompt="a private prompt"),
+            id="images-generate",
+        ),
+        pytest.param(
+            "moderations",
+            Response(200, json={"id": "modr-1", "model": "omni-moderation-latest", "results": []}),
+            "ModerationCreateResponse",
+            lambda client: client.moderations.create(input="a private prompt"),
+            id="moderations",
+        ),
+        pytest.param(
+            "audio/speech",
+            Response(200, content=b"audio", headers={"content-type": "audio/mpeg"}),
+            "HttpxBinaryResponseContent",
+            lambda client: client.audio.speech.create(
+                model="tts-1", voice="alloy", input="a private prompt"
+            ),
+            id="audio-speech",
+        ),
+    ],
+)
+def test_hide_inputs_keeps_the_request_input_out_of_invocation_parameters(
+    respx_mock: MockRouter,
+    in_memory_span_exporter: InMemorySpanExporter,
+    instrument_with_config: Callable[[TraceConfig], None],
+    path: str,
+    response: Response,
+    span_name: str,
+    call: Callable[[Any], Any],
+) -> None:
+    instrument_with_config(TraceConfig(hide_inputs=True))
+    respx_mock.post(urljoin(_OPENAI_BASE_URL, path)).mock(return_value=response)
+
+    call(_client(False))
+
+    span = _openinference_span(in_memory_span_exporter, span_name)
+    attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
+    assert attributes[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
+    assert not [key for key, value in attributes.items() if "a private prompt" in str(value)]
 
 
 def test_responses_image_generation_records_completed_results_only(
