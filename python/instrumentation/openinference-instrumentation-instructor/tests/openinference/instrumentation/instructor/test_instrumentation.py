@@ -3,6 +3,8 @@ import json
 import logging
 import os
 import types
+from datetime import date
+from enum import Enum
 from importlib import import_module
 from typing import Any, Generator, Optional
 from unittest import mock
@@ -11,6 +13,7 @@ import instructor
 import openai
 import pytest
 import vcr  # type: ignore
+from openai.types.chat import ChatCompletion
 from opentelemetry import trace as trace_api
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
@@ -19,8 +22,9 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.util._importlib_metadata import entry_points
 from pydantic import BaseModel
 
-from openinference.instrumentation import OITracer
+from openinference.instrumentation import REDACTED_VALUE, OITracer, TraceConfig
 from openinference.instrumentation.instructor import InstructorInstrumentor
+from openinference.instrumentation.instructor._wrappers import _PatchWrapper
 from openinference.semconv.trace import (
     OpenInferenceLLMProviderValues,
     OpenInferenceLLMSystemValues,
@@ -272,3 +276,151 @@ def test_patch_with_positional_create(
     assert response == "raw response"
     span_names = [span.name for span in in_memory_span_exporter.get_finished_spans()]
     assert ("instructor.create" if _USES_V2_CREATE else "instructor.patch") in span_names
+
+
+class Priority(Enum):
+    HIGH = "high"
+
+
+class Meeting(BaseModel):
+    topic: str
+    day: date
+    priority: Priority
+
+
+def _create_meeting(**kwargs: Any) -> ChatCompletion:
+    return ChatCompletion.model_validate(
+        {
+            "id": "chatcmpl-1",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "gpt-4o",
+            "choices": [
+                {
+                    "index": 0,
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "Meeting",
+                                    "arguments": json.dumps(
+                                        {"topic": "launch", "day": "2024-05-01", "priority": "high"}
+                                    ),
+                                },
+                            }
+                        ],
+                    },
+                }
+            ],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+    )
+
+
+def _request_span(in_memory_span_exporter: InMemorySpanExporter) -> Any:
+    (span,) = [
+        span
+        for span in in_memory_span_exporter.get_finished_spans()
+        if span.name in _REQUEST_SPAN_NAMES
+    ]
+    return span
+
+
+def test_response_with_non_json_fields_is_returned(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_instructor_instrumentation: Any,
+) -> None:
+    patched_create = instructor.patch(None, _create_meeting)  # type: ignore[call-overload,unused-ignore]
+    meeting = patched_create(
+        model="gpt-4o",
+        response_model=Meeting,
+        messages=[{"role": "user", "content": "Schedule the launch"}],
+    )
+
+    assert meeting.day == date(2024, 5, 1)
+    assert meeting.priority is Priority.HIGH
+    span = _request_span(in_memory_span_exporter)
+    assert span.status.status_code == trace_api.StatusCode.OK
+    assert not span.events
+    output = json.loads(span.attributes["output.value"])
+    assert output["topic"] == "launch"
+    assert output["day"] == "2024-05-01"
+
+
+@pytest.mark.parametrize(
+    "request_kwargs",
+    [
+        pytest.param({"extra_body": {"cutoff": date(2024, 5, 1)}}, id="extra_body"),
+        pytest.param({"validation_context": {"database": object()}}, id="validation_context"),
+    ],
+)
+def test_request_that_is_not_json_serializable_is_sent(
+    request_kwargs: Any,
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_instructor_instrumentation: Any,
+) -> None:
+    patched_create = instructor.patch(None, _create_meeting)  # type: ignore[call-overload,unused-ignore]
+    meeting = patched_create(
+        **{
+            "model": "gpt-4o",
+            "response_model": Meeting,
+            "messages": [{"role": "user", "content": "Schedule the launch"}],
+            **request_kwargs,
+        }
+    )
+
+    assert meeting.topic == "launch"
+    span = _request_span(in_memory_span_exporter)
+    assert span.status.status_code == trace_api.StatusCode.OK
+    assert not span.events
+
+
+def test_input_messages_tolerate_a_message_without_content() -> None:
+    messages = [
+        {"role": "user", "content": "Schedule the launch"},
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "call_0",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": "{}"},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_0", "content": "free"},
+    ]
+
+    attributes = _PatchWrapper._get_messages({"model": "gpt-4o", "messages": messages})
+
+    assert attributes["llm.input_messages.0.message.content"] == "Schedule the launch"
+    assert attributes["llm.input_messages.1.message.role"] == "assistant"
+    assert "llm.input_messages.1.message.content" not in attributes
+    assert attributes["llm.input_messages.2.message.content"] == "free"
+
+
+def test_input_value_is_json_and_hidden_with_hide_inputs(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    messages = [{"role": "user", "content": "Schedule the launch"}]
+    for config in (TraceConfig(), TraceConfig(hide_inputs=True)):
+        in_memory_span_exporter.clear()
+        InstructorInstrumentor().instrument(tracer_provider=tracer_provider, config=config)
+        try:
+            patched_create = instructor.patch(None, _create_meeting)  # type: ignore[call-overload,unused-ignore]
+            patched_create(model="gpt-4o", response_model=Meeting, messages=messages)
+        finally:
+            InstructorInstrumentor().uninstrument()
+        attributes = dict(_request_span(in_memory_span_exporter).attributes or {})
+        assert not [key for key in attributes if key.startswith("input.value.")]
+        if config.hide_inputs:
+            assert attributes["input.value"] == REDACTED_VALUE
+            assert not [key for key, value in attributes.items() if "Schedule" in str(value)]
+        else:
+            assert json.loads(attributes["input.value"]) == messages

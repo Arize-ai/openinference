@@ -1,4 +1,5 @@
 import json
+import logging
 from collections.abc import AsyncIterator as AsyncIteratorABC
 from collections.abc import Iterable as IterableABC
 from collections.abc import Iterator as IteratorABC
@@ -41,6 +42,9 @@ from openinference.semconv.trace import (
     OpenInferenceSpanKindValues,
     SpanAttributes,
 )
+
+logger = logging.getLogger(__name__)
+logger.addHandler(logging.NullHandler())
 
 _V2_CREATE_WRAPPER_MARKER = "__openinference_instructor_v2_create_wrapper__"
 
@@ -124,24 +128,90 @@ class _PatchWrapper:
             prefix = f"{LLM_INPUT_MESSAGES}"
             if isinstance(messages, Iterable) and not isinstance(messages, (str, bytes)):
                 for idx, message in enumerate(messages):
-                    llm_messages[f"{prefix}.{idx}.{MESSAGE_CONTENT}"] = message["content"]
-                    llm_messages[f"{prefix}.{idx}.{MESSAGE_ROLE}"] = message["role"]
+                    for key, attribute in (("content", MESSAGE_CONTENT), ("role", MESSAGE_ROLE)):
+                        if isinstance(message, Mapping):
+                            value = message.get(key)
+                        else:
+                            value = getattr(message, key, None)
+                        if value is not None:
+                            llm_messages[f"{prefix}.{idx}.{attribute}"] = value
         return llm_messages
 
     @classmethod
     def _get_input_value(cls, request_params: Any) -> Any:
-        return request_params.get("messages")
+        if (messages := request_params.get("messages")) is None:
+            return None
+        return safe_json_dumps(messages, cls=SafeJSONEncoder)
 
     @classmethod
     def _clean_request_params(cls, attributes: Dict[str, Any]) -> Dict[str, Any]:
         attributes = dict(attributes)
         if "response_model" in attributes:
+            response_model = attributes["response_model"]
             attributes["response_model"] = (
-                attributes["response_model"].__name__ if attributes.get("response_model") else None
+                getattr(response_model, "__name__", None) or repr(response_model)
+                if response_model
+                else None
             )
         if "hooks" in attributes:
             attributes.pop("hooks")
         return attributes
+
+    @classmethod
+    def _get_request_attributes(cls, kwargs: Mapping[str, Any]) -> Dict[str, AttributeValue]:
+        attributes: Dict[str, Any] = {
+            OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.TOOL,
+            INPUT_VALUE_MIME_TYPE: "application/json",
+        }
+        try:
+            request_params = cls._clean_request_params(dict(kwargs))
+        except Exception:
+            logger.exception("Failed to read request parameters")
+            return dict(_flatten(attributes))
+        try:
+            attributes[INPUT_VALUE] = cls._get_input_value(request_params)
+        except Exception:
+            logger.exception("Failed to get input value")
+        try:
+            attributes[LLM_INVOCATION_PARAMETERS] = safe_json_dumps(
+                cls._get_invocation_params(request_params), cls=SafeJSONEncoder
+            )
+        except Exception:
+            logger.exception("Failed to get invocation parameters")
+        try:
+            attributes.update(cls._get_messages(request_params))
+        except Exception:
+            logger.exception("Failed to get input messages")
+        return dict(_flatten(attributes))
+
+    @classmethod
+    def _set_response_attributes(
+        cls,
+        span: trace_api.Span,
+        resp: Any,
+        kwargs: Mapping[str, Any],
+        create: Any,
+        client: Any,
+    ) -> None:
+        try:
+            if resp is not None and hasattr(resp, "dict"):
+                output = (
+                    resp.model_dump(mode="json") if hasattr(resp, "model_dump") else resp.dict()
+                )
+                span.set_attribute(OUTPUT_VALUE, safe_json_dumps(output, cls=SafeJSONEncoder))
+                span.set_attribute(OUTPUT_MIME_TYPE, "application/json")
+        except Exception:
+            logger.exception("Failed to get output value")
+        try:
+            if model_name := kwargs.get("model"):
+                span.set_attribute(LLM_MODEL_NAME, model_name)
+            if (endpoint := extract_llm_endpoint_from_sdk_instance(create, client)) and (
+                provider := infer_llm_provider_from_host(endpoint)
+            ):
+                span.set_attribute(LLM_PROVIDER, provider.value)
+            span.set_attribute(LLM_SYSTEM, OpenInferenceLLMSystemValues.OPENAI.value)
+        except Exception:
+            logger.exception("Failed to get model attributes")
 
     @classmethod
     def _get_invocation_params(cls, request_params: Any) -> Dict[str, Any]:
@@ -231,89 +301,39 @@ class _PatchWrapper:
 
         def patched_new_func(*args: Any, **kwargs: Any) -> Any:
             span_name = "instructor.patch"
-            attributes = self._clean_request_params(kwargs)
             with self._tracer.start_as_current_span(
                 span_name,
-                attributes=dict(
-                    _flatten(
-                        {
-                            OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.TOOL,
-                            INPUT_VALUE_MIME_TYPE: "application/json",
-                            # TODO(harrison): figure out why i cant use args with _get_input_value
-                            INPUT_VALUE: self._get_input_value(attributes),
-                            LLM_INVOCATION_PARAMETERS: json.dumps(
-                                self._get_invocation_params(attributes)
-                            ),
-                            **self._get_messages(attributes),
-                        }
-                    )
-                ),
+                attributes=self._get_request_attributes(kwargs),
                 record_exception=False,
                 set_status_on_exception=False,
             ) as span:
                 try:
                     resp = new_func(*args, **kwargs)
-                    if resp is not None and hasattr(resp, "dict"):
-                        span.set_attribute(OUTPUT_VALUE, json.dumps(resp.dict()))
-                        span.set_attribute(OUTPUT_MIME_TYPE, "application/json")
-
-                    if model_name := kwargs.get("model"):
-                        span.set_attribute(LLM_MODEL_NAME, model_name)
-                    if (endpoint := extract_llm_endpoint_from_sdk_instance(create, client)) and (
-                        provider := infer_llm_provider_from_host(endpoint)
-                    ):
-                        span.set_attribute(LLM_PROVIDER, provider.value)
-                    span.set_attribute(LLM_SYSTEM, OpenInferenceLLMSystemValues.OPENAI.value)
-
-                    span.set_status(trace_api.StatusCode.OK)
-                    return resp
                 except Exception as e:
                     span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(e)))
                     span.record_exception(e)
                     raise
+                self._set_response_attributes(span, resp, kwargs, create, client)
+                span.set_status(trace_api.StatusCode.OK)
+                return resp
 
         async def async_patched_new_func(*args: Any, **kwargs: Any) -> Any:
             span_name = "instructor.async_patch"
-            attributes = self._clean_request_params(kwargs)
             with self._tracer.start_as_current_span(
                 span_name,
-                attributes=dict(
-                    _flatten(
-                        {
-                            OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.TOOL,
-                            INPUT_VALUE_MIME_TYPE: "application/json",
-                            # TODO(harrison): figure out why i cant use args with _get_input_value
-                            INPUT_VALUE: self._get_input_value(attributes),
-                            LLM_INVOCATION_PARAMETERS: json.dumps(
-                                self._get_invocation_params(attributes)
-                            ),
-                            **self._get_messages(attributes),
-                        }
-                    )
-                ),
+                attributes=self._get_request_attributes(kwargs),
                 record_exception=False,
                 set_status_on_exception=False,
             ) as span:
                 try:
                     resp = await new_func(*args, **kwargs)
-                    if resp is not None and hasattr(resp, "dict"):
-                        span.set_attribute(OUTPUT_VALUE, json.dumps(resp.dict()))
-                        span.set_attribute(OUTPUT_MIME_TYPE, "application/json")
-
-                    if model_name := kwargs.get("model"):
-                        span.set_attribute(LLM_MODEL_NAME, model_name)
-                    if (endpoint := extract_llm_endpoint_from_sdk_instance(create, client)) and (
-                        provider := infer_llm_provider_from_host(endpoint)
-                    ):
-                        span.set_attribute(LLM_PROVIDER, provider.value)
-                    span.set_attribute(LLM_SYSTEM, OpenInferenceLLMSystemValues.OPENAI.value)
-
-                    span.set_status(trace_api.StatusCode.OK)
-                    return resp
                 except Exception as e:
                     span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(e)))
                     span.record_exception(e)
                     raise
+                self._set_response_attributes(span, resp, kwargs, create, client)
+                span.set_status(trace_api.StatusCode.OK)
+                return resp
 
         new_create = async_patched_new_func if func_is_async else patched_new_func
 
@@ -362,18 +382,26 @@ class _HandleResponseWrapper:
         ) as span:
             try:
                 response = wrapped(*args, **kwargs)
-                response_model = response[0]
-                if response_model is not None and hasattr(response_model, "model_json_schema"):
-                    span.set_attribute(OUTPUT_VALUE, json.dumps(response_model.model_json_schema()))
-                    span.set_attribute(OUTPUT_MIME_TYPE, "application/json")
-                elif response_model is None and isinstance(response[1], str):
-                    span.set_attribute(OUTPUT_VALUE, response[1])
-                elif response_model is None:
-                    span.set_attribute(OUTPUT_VALUE, json.dumps(response[1]))
             except Exception as exception:
                 span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
                 span.record_exception(exception)
                 raise
+            try:
+                response_model = response[0]
+                if response_model is not None and hasattr(response_model, "model_json_schema"):
+                    span.set_attribute(
+                        OUTPUT_VALUE,
+                        safe_json_dumps(response_model.model_json_schema(), cls=SafeJSONEncoder),
+                    )
+                    span.set_attribute(OUTPUT_MIME_TYPE, "application/json")
+                elif response_model is None and isinstance(response[1], str):
+                    span.set_attribute(OUTPUT_VALUE, response[1])
+                elif response_model is None:
+                    span.set_attribute(
+                        OUTPUT_VALUE, safe_json_dumps(response[1], cls=SafeJSONEncoder)
+                    )
+            except Exception:
+                logger.exception("Failed to get output value")
             span.set_status(trace_api.StatusCode.OK)
             # span.set_attribute(OUTPUT_VALUE, response[1])
         return response
