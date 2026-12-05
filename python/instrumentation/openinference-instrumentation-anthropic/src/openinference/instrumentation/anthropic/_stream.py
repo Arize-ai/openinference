@@ -15,6 +15,10 @@ from typing import (
     Type,
 )
 
+from openinference.semconv.trace import (
+    OpenInferenceMimeTypeValues,
+    SpanAttributes,
+)
 from opentelemetry import trace as trace_api
 from opentelemetry.util.types import AttributeValue
 from wrapt import ObjectProxy
@@ -32,10 +36,6 @@ from openinference.instrumentation.anthropic._utils import (
     _get_token_counts,
 )
 from openinference.instrumentation.anthropic._with_span import _WithSpan
-from openinference.semconv.trace import (
-    OpenInferenceMimeTypeValues,
-    SpanAttributes,
-)
 
 if TYPE_CHECKING:
     from httpx2 import Headers
@@ -245,6 +245,46 @@ class _MessagesStream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,u
             )
         )
 
+    def __next__(self) -> "RawMessageStreamEvent":
+        try:
+            item = next(self.__wrapped__)
+            self._response_accumulator.process_chunk(item)
+            return item
+        except StopIteration:
+            self._finish_tracing(status=trace_api.Status(status_code=trace_api.StatusCode.OK))
+            raise
+        except GeneratorExit:
+            raise
+        except BaseException as exception:
+            self._with_span.record_exception(exception)
+            self._finish_tracing(
+                status=trace_api.Status(
+                    status_code=trace_api.StatusCode.ERROR,
+                    description=f"{type(exception).__name__}: {exception}",
+                )
+            )
+            raise
+
+    async def __anext__(self) -> "RawMessageStreamEvent":
+        try:
+            item = await self.__wrapped__.__anext__()
+            self._response_accumulator.process_chunk(item)
+            return item
+        except StopAsyncIteration:
+            self._finish_tracing(status=trace_api.Status(status_code=trace_api.StatusCode.OK))
+            raise
+        except GeneratorExit:
+            raise
+        except BaseException as exception:
+            self._with_span.record_exception(exception)
+            self._finish_tracing(
+                status=trace_api.Status(
+                    status_code=trace_api.StatusCode.ERROR,
+                    description=f"{type(exception).__name__}: {exception}",
+                )
+            )
+            raise
+
     def __iter__(self) -> Iterator["RawMessageStreamEvent"]:
         try:
             for item in self.__wrapped__:
@@ -294,6 +334,8 @@ class _MessagesStream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,u
         self,
         status: Optional[trace_api.Status] = None,
     ) -> None:
+        if self._with_span.is_finished:
+            return
         _finish_tracing(
             with_span=self._with_span,
             has_attributes=_MessageExtractor(
