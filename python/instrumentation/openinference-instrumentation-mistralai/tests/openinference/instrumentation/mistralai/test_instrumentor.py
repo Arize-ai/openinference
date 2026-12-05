@@ -1,6 +1,5 @@
 import gc
 import json
-from types import AsyncGeneratorType
 from typing import (
     Any,
     Dict,
@@ -1067,7 +1066,7 @@ async def test_asynchronous_streaming_chat_completions_emits_expected_span(
     else:
         response_stream = await get_response_stream()  # type: ignore
 
-    assert isinstance(response_stream, AsyncGeneratorType)
+    assert hasattr(response_stream, "__anext__") and hasattr(response_stream, "__aenter__")
     response_content = ""
     async for chunk in response_stream:
         if chunk_content := chunk.data.choices[0].delta.content:
@@ -1431,6 +1430,77 @@ async def test_asynchronous_stream_closed_early_ends_span(
     assert span.status.status_code == trace_api.StatusCode.UNSET
     attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
     assert attributes[f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}"] == "France won"
+
+
+@pytest.mark.asyncio
+async def test_asynchronous_stream_used_as_context_manager_is_traced(
+    mistral_sync_client: Mistral,
+    in_memory_span_exporter: InMemorySpanExporter,
+    respx_mock: Any,
+) -> None:
+    _mock_stream_response(respx_mock)
+    response = await mistral_sync_client.chat.stream_async(
+        model="mistral-small-latest",
+        messages=_STREAM_MESSAGES,  # type: ignore[arg-type]
+    )
+    async with response as stream:
+        content = "".join([chunk.data.choices[0].delta.content async for chunk in stream])
+    assert content == "France won the World Cup"
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.status.is_ok
+    attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
+    assert attributes[f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}"] == "France won the World Cup"
+
+
+@pytest.mark.asyncio
+async def test_asynchronous_stream_context_manager_exited_early_ends_span(
+    mistral_sync_client: Mistral,
+    in_memory_span_exporter: InMemorySpanExporter,
+    respx_mock: Any,
+) -> None:
+    _mock_stream_response(respx_mock)
+    response = await mistral_sync_client.chat.stream_async(
+        model="mistral-small-latest",
+        messages=_STREAM_MESSAGES,  # type: ignore[arg-type]
+    )
+    async with response as stream:
+        i = 0
+        async for _ in stream:
+            if i == 1:
+                break
+            i += 1
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.status.status_code == trace_api.StatusCode.UNSET
+    attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
+    assert attributes[f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}"] == "France won"
+
+
+@pytest.mark.asyncio
+async def test_asynchronous_stream_request_error_raises_on_await_and_ends_span(
+    mistral_sync_client: Mistral,
+    in_memory_span_exporter: InMemorySpanExporter,
+    respx_mock: Any,
+) -> None:
+    respx_mock.post("https://api.mistral.ai/v1/chat/completions").mock(
+        return_value=Response(500, json={"message": "server error"})
+    )
+    with pytest.raises(Exception):
+        await mistral_sync_client.chat.stream_async(
+            model="mistral-small-latest",
+            messages=_STREAM_MESSAGES,  # type: ignore[arg-type]
+        )
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.status.status_code == trace_api.StatusCode.ERROR
+    assert any(event.name == "exception" for event in span.events)
 
 
 @pytest.mark.parametrize(
