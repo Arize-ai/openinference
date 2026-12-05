@@ -5,6 +5,7 @@ from typing import (
     AsyncGenerator,
     Awaitable,
     Callable,
+    ContextManager,
     Dict,
     Generator,
     Iterator,
@@ -74,10 +75,13 @@ class _RollingOtelContext:
 def _drive_sync_generator_in_rolling_otel(
     rolling: _RollingOtelContext,
     body: Generator[Any, Any, Any],
+    on_item: Optional[Callable[[Any], None]] = None,
 ) -> Generator[Any, Any, Any]:
     try:
         item = rolling.run_sync(body.send, None)
         while True:
+            if on_item is not None:
+                on_item(item)
             try:
                 received = yield item
             except GeneratorExit:
@@ -106,6 +110,31 @@ class _AwaitRollingOtelStep:
             return await self._awaitable
 
         return await self._rolling.run_async(step)
+
+
+async def _drive_async_generator_in_rolling_otel(
+    rolling_scope: Callable[[], ContextManager[_RollingOtelContext]],
+    body: AsyncGenerator[Any, Any],
+    on_item: Optional[Callable[[Any], None]] = None,
+) -> AsyncGenerator[Any, Any]:
+    with rolling_scope() as rolling:
+        step = partial(_AwaitRollingOtelStep, rolling)
+        try:
+            item = await step(body.asend(None))
+            while True:
+                if on_item is not None:
+                    on_item(item)
+                try:
+                    received = yield item
+                except GeneratorExit:
+                    await step(body.aclose())
+                    raise
+                except BaseException as exception:
+                    item = await step(body.athrow(exception))
+                else:
+                    item = await step(body.asend(received))
+        except StopAsyncIteration:
+            return
 
 
 class _UsingAttributesContextManager:

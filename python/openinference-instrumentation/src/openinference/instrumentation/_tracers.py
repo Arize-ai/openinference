@@ -5,6 +5,7 @@ import sys
 import warnings
 from contextlib import contextmanager
 from datetime import datetime
+from functools import partial
 from secrets import randbits
 from types import ModuleType
 from typing import (  # type: ignore[attr-defined]
@@ -16,6 +17,7 @@ from typing import (  # type: ignore[attr-defined]
     Dict,
     Generator,
     Iterator,
+    List,
     Literal,
     Mapping,
     Optional,
@@ -41,6 +43,7 @@ from opentelemetry.trace import (
     Status,
     StatusCode,
     Tracer,
+    set_span_in_context,
     use_span,
 )
 from opentelemetry.util.types import Attributes, AttributeValue
@@ -63,7 +66,12 @@ from .config import (
     get_current_trace_config,
     mask_without_externalization,
 )
-from .context_attributes import get_attributes_from_context
+from .context_attributes import (
+    _drive_async_generator_in_rolling_otel,
+    _drive_sync_generator_in_rolling_otel,
+    _RollingOtelContext,
+    get_attributes_from_context,
+)
 
 if TYPE_CHECKING:
     from ._types import OpenInferenceSpanKind
@@ -475,11 +483,34 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
                 chain_context.process_output(output)
                 return output
 
+        def start_chain_context(
+            wrapped: Callable[..., Any],
+            instance: Any,
+            args: Tuple[Any, ...],
+            kwargs: Dict[str, Any],
+        ) -> _ChainContext:
+            span = _start_chain_span(
+                tracer=self,
+                name=name,
+                kind=kind,
+                wrapped=wrapped,
+                instance=instance,
+                args=args,
+                kwargs=kwargs,
+            )
+            return _ChainContext(span=span)
+
+        select_wrapper = partial(
+            _select_wrapper,
+            sync_wrapper=sync_wrapper,
+            async_wrapper=async_wrapper,
+            sync_generator_wrapper=_sync_generator_wrapper(start_chain_context),
+            async_generator_wrapper=_async_generator_wrapper(start_chain_context),
+        )
+
         if wrapped_function is not None:
-            if _iscoroutinefunction(wrapped_function):
-                return async_wrapper(wrapped_function)  # type: ignore[no-any-return,unused-ignore]
-            return sync_wrapper(wrapped_function)  # type: ignore[no-any-return,unused-ignore]
-        return lambda f: async_wrapper(f) if _iscoroutinefunction(f) else sync_wrapper(f)  # type: ignore[return-value,unused-ignore]
+            return select_wrapper(wrapped_function)  # type: ignore[no-any-return]
+        return select_wrapper
 
     @overload  # for @tracer.tool usage (no parameters)
     def tool(
@@ -559,11 +590,35 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
                 tool_context.process_output(output)
                 return output
 
+        def start_tool_context(
+            wrapped: Callable[..., Any],
+            instance: Any,
+            args: Tuple[Any, ...],
+            kwargs: Dict[str, Any],
+        ) -> _ToolContext:
+            span = _start_tool_span(
+                tracer=self,
+                name=name,
+                description=description,
+                parameters=parameters,
+                wrapped=wrapped,
+                instance=instance,
+                args=args,
+                kwargs=kwargs,
+            )
+            return _ToolContext(span=span)
+
+        select_wrapper = partial(
+            _select_wrapper,
+            sync_wrapper=sync_wrapper,
+            async_wrapper=async_wrapper,
+            sync_generator_wrapper=_sync_generator_wrapper(start_tool_context),
+            async_generator_wrapper=_async_generator_wrapper(start_tool_context),
+        )
+
         if wrapped_function is not None:
-            if _iscoroutinefunction(wrapped_function):
-                return async_wrapper(wrapped_function)  # type: ignore[no-any-return,unused-ignore]
-            return sync_wrapper(wrapped_function)  # type: ignore[no-any-return,unused-ignore]
-        return lambda f: async_wrapper(f) if _iscoroutinefunction(f) else sync_wrapper(f)  # type: ignore[return-value,unused-ignore]
+            return select_wrapper(wrapped_function)  # type: ignore[no-any-return]
+        return select_wrapper
 
     @overload  # @tracer.llm usage with no explicit application of the decorator
     def llm(
@@ -727,82 +782,31 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
                 model_call_context.process_output(output)
                 return output
 
-        @wrapt.decorator  # type: ignore[misc,attr-defined,unused-ignore]
-        def sync_generator_function_wrapper(
-            wrapped: Callable[ParametersType, Generator[ReturnType, None, None]],
+        def start_model_call_context(
+            wrapped: Callable[..., Any],
             instance: Any,
             args: Tuple[Any, ...],
             kwargs: Dict[str, Any],
-        ) -> Generator[ReturnType, None, None]:
-            tracer = self
-            with _model_call_context(
-                tracer=tracer,
+        ) -> _ModelCallContext:
+            span = _start_model_call_span(
+                tracer=self,
                 kind=kind,
                 name=name,
                 process_input=process_input,
-                process_output=process_output,
                 wrapped=wrapped,
                 instance=instance,
                 args=args,
                 kwargs=kwargs,
-            ) as model_call_context:
-                outputs: list[ReturnType] = []
-                generator = wrapped(*args, **kwargs)
-                while True:
-                    try:
-                        output = next(generator)
-                    except StopIteration:
-                        break
-                    except Exception:
-                        model_call_context.process_output(outputs)
-                        raise
-                    outputs.append(output)
-                    yield output
-                model_call_context.process_output(outputs)
+            )
+            return _ModelCallContext(span=span, process_output=process_output)
 
-        @wrapt.decorator  # type: ignore[misc,attr-defined,unused-ignore]
-        async def async_generator_function_wrapper(
-            wrapped: Callable[ParametersType, AsyncGenerator[ReturnType, None]],
-            instance: Any,
-            args: Tuple[Any, ...],
-            kwargs: Dict[str, Any],
-        ) -> AsyncGenerator[ReturnType, None]:
-            tracer = self
-            with _model_call_context(
-                tracer=tracer,
-                kind=kind,
-                name=name,
-                process_input=process_input,
-                process_output=process_output,
-                wrapped=wrapped,
-                instance=instance,
-                args=args,
-                kwargs=kwargs,
-            ) as model_call_context:
-                outputs: list[ReturnType] = []
-                generator = wrapped(*args, **kwargs)
-                while True:
-                    try:
-                        output = await generator.__anext__()
-                    except StopAsyncIteration:
-                        break
-                    except Exception:
-                        model_call_context.process_output(outputs)
-                        raise
-                    outputs.append(output)
-                    yield output
-                model_call_context.process_output(outputs)
-
-        def select_wrapper(
-            wrapped: Any,
-        ) -> Any:
-            if inspect.isgeneratorfunction(wrapped):
-                return sync_generator_function_wrapper(wrapped)
-            elif inspect.isasyncgenfunction(wrapped):
-                return async_generator_function_wrapper(wrapped)
-            elif _iscoroutinefunction(wrapped):
-                return async_function_wrapper(wrapped)
-            return sync_function_wrapper(wrapped)
+        select_wrapper = partial(
+            _select_wrapper,
+            sync_wrapper=sync_function_wrapper,
+            async_wrapper=async_function_wrapper,
+            sync_generator_wrapper=_sync_generator_wrapper(start_model_call_context),
+            async_generator_wrapper=_async_generator_wrapper(start_model_call_context),
+        )
 
         if wrapped_function is not None:
             return select_wrapper(wrapped_function)  # type: ignore[no-any-return]
@@ -831,6 +835,31 @@ def _chain_context(
     args: Tuple[Any, ...],
     kwargs: Dict[str, Any],
 ) -> Iterator[_ChainContext]:
+    span = _start_chain_span(
+        tracer=tracer,
+        name=name,
+        kind=kind,
+        wrapped=wrapped,
+        instance=instance,
+        args=args,
+        kwargs=kwargs,
+    )
+    with use_span(span, end_on_exit=True):
+        context = _ChainContext(span=span)
+        yield context
+        span.set_status(Status(StatusCode.OK))
+
+
+def _start_chain_span(
+    *,
+    tracer: "OITracer",
+    name: Optional[str],
+    kind: OpenInferenceSpanKindValues,
+    wrapped: Callable[..., Any],
+    instance: Any,
+    args: Tuple[Any, ...],
+    kwargs: Dict[str, Any],
+) -> "OpenInferenceSpan":
     span_name = name or _infer_span_name(instance=instance, callable=wrapped)
     bound_args = inspect.signature(wrapped).bind(*args, **kwargs)
     bound_args.apply_defaults()
@@ -842,14 +871,11 @@ def _chain_context(
     else:
         input_attributes = get_input_attributes(arguments)
 
-    with tracer.start_as_current_span(
+    return tracer.start_span(
         span_name,
         openinference_span_kind=kind,
         attributes=input_attributes,
-    ) as span:
-        context = _ChainContext(span=span)
-        yield context
-        span.set_status(Status(StatusCode.OK))
+    )
 
 
 class _ModelCallContext:
@@ -889,6 +915,36 @@ def _model_call_context(
     args: Tuple[Any, ...],
     kwargs: Dict[str, Any],
 ) -> Iterator[_ModelCallContext]:
+    span = _start_model_call_span(
+        tracer=tracer,
+        kind=kind,
+        name=name,
+        process_input=process_input,
+        wrapped=wrapped,
+        instance=instance,
+        args=args,
+        kwargs=kwargs,
+    )
+    with use_span(span, end_on_exit=True):
+        context = _ModelCallContext(
+            span=span,
+            process_output=process_output,
+        )
+        yield context
+        span.set_status(Status(StatusCode.OK))
+
+
+def _start_model_call_span(
+    *,
+    tracer: "OITracer",
+    kind: OpenInferenceSpanKindValues,
+    name: Optional[str],
+    process_input: Optional[Callable[..., "Mapping[str, AttributeValue]"]],
+    wrapped: Callable[..., Any],
+    instance: Any,
+    args: Tuple[Any, ...],
+    kwargs: Dict[str, Any],
+) -> "OpenInferenceSpan":
     span_name = name or _infer_span_name(instance=instance, callable=wrapped)
     bound_args = inspect.signature(wrapped).bind(*args, **kwargs)
     bound_args.apply_defaults()
@@ -901,17 +957,11 @@ def _model_call_context(
             warnings.warn(f"Failed to get attributes from inputs: {error}")
     else:
         input_attributes = get_input_attributes(arguments)
-    with tracer.start_as_current_span(
+    return tracer.start_span(
         span_name,
         openinference_span_kind=kind,
         attributes=input_attributes,
-    ) as span:
-        context = _ModelCallContext(
-            span=span,
-            process_output=process_output,
-        )
-        yield context
-        span.set_status(Status(StatusCode.OK))
+    )
 
 
 class _ToolContext:
@@ -937,6 +987,33 @@ def _tool_context(
     args: Tuple[Any, ...],
     kwargs: Dict[str, Any],
 ) -> Iterator[_ToolContext]:
+    span = _start_tool_span(
+        tracer=tracer,
+        name=name,
+        description=description,
+        parameters=parameters,
+        wrapped=wrapped,
+        instance=instance,
+        args=args,
+        kwargs=kwargs,
+    )
+    with use_span(span, end_on_exit=True):
+        context = _ToolContext(span=span)
+        yield context
+        span.set_status(Status(StatusCode.OK))
+
+
+def _start_tool_span(
+    *,
+    tracer: "OITracer",
+    name: Optional[str],
+    description: Optional[str],
+    parameters: Optional[Union[str, Dict[str, Any]]],
+    wrapped: Callable[..., Any],
+    instance: Any,
+    args: Tuple[Any, ...],
+    kwargs: Dict[str, Any],
+) -> "OpenInferenceSpan":
     tool_name = name or _infer_span_name(instance=instance, callable=wrapped)
     bound_args = inspect.signature(wrapped).bind(*args, **kwargs)
     bound_args.apply_defaults()
@@ -953,17 +1030,113 @@ def _tool_context(
         description=tool_description,
         parameters=tool_parameters,
     )
-    with tracer.start_as_current_span(
+    return tracer.start_span(
         tool_name,
         openinference_span_kind=OpenInferenceSpanKindValues.TOOL,
         attributes={
             **input_attributes,
             **tool_attributes,
         },
-    ) as span:
-        context = _ToolContext(span=span)
-        yield context
+    )
+
+
+_SpanContext = Union[_ChainContext, _ModelCallContext, _ToolContext]
+_StartSpanContext = Callable[
+    [Callable[..., Any], Any, Tuple[Any, ...], Dict[str, Any]], _SpanContext
+]
+
+
+def _sync_generator_wrapper(start_span_context: _StartSpanContext) -> Any:
+    @wrapt.decorator  # type: ignore[misc,attr-defined,unused-ignore]
+    def wrapper(
+        wrapped: Callable[..., Generator[Any, Any, Any]],
+        instance: Any,
+        args: Tuple[Any, ...],
+        kwargs: Dict[str, Any],
+    ) -> Generator[Any, Any, Any]:
+        body = wrapped(*args, **kwargs)
+        return _traced_sync_generator(
+            partial(start_span_context, wrapped, instance, args, kwargs), body
+        )
+
+    return wrapper
+
+
+def _traced_sync_generator(
+    start_span_context: Callable[[], _SpanContext],
+    body: Generator[Any, Any, Any],
+) -> Generator[Any, Any, Any]:
+    outputs: List[Any] = []
+    with _generator_span(start_span_context, outputs) as rolling:
+        return (yield from _drive_sync_generator_in_rolling_otel(rolling, body, outputs.append))
+
+
+def _async_generator_wrapper(start_span_context: _StartSpanContext) -> Any:
+    @wrapt.decorator  # type: ignore[misc,attr-defined,unused-ignore]
+    def wrapper(
+        wrapped: Callable[..., AsyncGenerator[Any, Any]],
+        instance: Any,
+        args: Tuple[Any, ...],
+        kwargs: Dict[str, Any],
+    ) -> AsyncGenerator[Any, Any]:
+        body = wrapped(*args, **kwargs)
+        outputs: List[Any] = []
+        rolling_scope = partial(
+            _generator_span, partial(start_span_context, wrapped, instance, args, kwargs), outputs
+        )
+        return _drive_async_generator_in_rolling_otel(rolling_scope, body, outputs.append)
+
+    return wrapper
+
+
+@contextmanager
+def _generator_span(
+    start_span_context: Callable[[], _SpanContext], outputs: List[Any]
+) -> Iterator[_RollingOtelContext]:
+    """
+    Starts the span when the generator is first iterated and ends it when the
+    generator finishes, recording the yielded items as output.
+
+    The span is current only while the generator body runs a step, never in
+    the code that consumes the generator between items. Mirrors
+    ``use_span(span, end_on_exit=True)``: an ``Exception`` sets an ERROR status,
+    while ``GeneratorExit`` (the consumer stopped early) and other
+    ``BaseException`` subclasses leave the status unset.
+    """
+    span_context = start_span_context()
+    span = span_context._span
+    try:
+        yield _RollingOtelContext(set_span_in_context(span))
+    except Exception as exception:
+        span.record_exception(exception)
+        span.set_status(
+            Status(StatusCode.ERROR, description=f"{type(exception).__name__}: {exception}")
+        )
+        raise
+    else:
         span.set_status(Status(StatusCode.OK))
+    finally:
+        try:
+            span_context.process_output(outputs)
+        finally:
+            span.end()
+
+
+def _select_wrapper(
+    wrapped: Any,
+    *,
+    sync_wrapper: Any,
+    async_wrapper: Any,
+    sync_generator_wrapper: Any,
+    async_generator_wrapper: Any,
+) -> Any:
+    if inspect.isgeneratorfunction(wrapped):
+        return sync_generator_wrapper(wrapped)
+    elif inspect.isasyncgenfunction(wrapped):
+        return async_generator_wrapper(wrapped)
+    elif _iscoroutinefunction(wrapped):
+        return async_wrapper(wrapped)
+    return sync_wrapper(wrapped)
 
 
 def _infer_span_name(*, instance: Any, callable: Callable[..., Any]) -> str:
