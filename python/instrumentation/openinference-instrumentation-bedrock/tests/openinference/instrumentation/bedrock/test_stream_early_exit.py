@@ -62,6 +62,13 @@ def _agent_chunk(text: str) -> Tuple[str, Dict[str, Any]]:
     return "chunk", {"bytes": base64.b64encode(text.encode()).decode()}
 
 
+_INVOCATION_METRICS = {
+    "inputTokenCount": 3,
+    "outputTokenCount": 2,
+    "invocationLatency": 20,
+    "firstByteLatency": 10,
+}
+
 # Each stream sends "one " and then "two", so a stream left after three events has
 # some of its output and a stream read to the end has all of it.
 _EVENTS: Dict[str, List[Tuple[str, Dict[str, Any]]]] = {
@@ -132,6 +139,43 @@ _EVENTS: Dict[str, List[Tuple[str, Dict[str, Any]]]] = {
         _chunk({"choices": [{"index": 0, "delta": {"content": "two"}, "finish_reason": None}]}),
         _chunk({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
     ],
+    "meta": [
+        _chunk({"generation": "one ", "prompt_token_count": 3, "stop_reason": None}),
+        _chunk({"generation": "two", "prompt_token_count": None, "stop_reason": None}),
+        _chunk({"generation": ".", "prompt_token_count": None, "stop_reason": None}),
+        _chunk(
+            {
+                "generation": "",
+                "prompt_token_count": None,
+                "stop_reason": "stop",
+                "amazon-bedrock-invocationMetrics": _INVOCATION_METRICS,
+            }
+        ),
+    ],
+    "mistral": [
+        _chunk({"outputs": [{"text": "one ", "stop_reason": None}]}),
+        _chunk({"outputs": [{"text": "two", "stop_reason": None}]}),
+        _chunk({"outputs": [{"text": ".", "stop_reason": None}]}),
+        _chunk(
+            {
+                "outputs": [{"text": "", "stop_reason": "stop"}],
+                "amazon-bedrock-invocationMetrics": _INVOCATION_METRICS,
+            }
+        ),
+    ],
+    "titan": [
+        _chunk({"outputText": "one ", "index": 0, "completionReason": None}),
+        _chunk({"outputText": "two", "index": 0, "completionReason": None}),
+        _chunk({"outputText": ".", "index": 0, "completionReason": None}),
+        _chunk(
+            {
+                "outputText": "",
+                "index": 0,
+                "completionReason": "FINISH",
+                "amazon-bedrock-invocationMetrics": _INVOCATION_METRICS,
+            }
+        ),
+    ],
     "/text": [_agent_chunk("one "), _agent_chunk("two"), _agent_chunk("."), _agent_chunk("")],
     "/retrieveAndGenerateStream": [
         ("output", {"text": "one "}),
@@ -145,6 +189,9 @@ _MODEL_IDS = {
     "anthropic": "anthropic.claude-3-haiku-20240307-v1:0",
     "nova": "amazon.nova-lite-v1:0",
     "openai": "openai.gpt-oss-120b-1:0",
+    "meta": "meta.llama3-8b-instruct-v1:0",
+    "mistral": "mistral.mistral-7b-instruct-v0:2",
+    "titan": "amazon.titan-text-express-v1",
 }
 
 
@@ -199,6 +246,9 @@ def _invoke_model_stream(model: str) -> Callable[[], Any]:
         },
         "nova": {"messages": [{"role": "user", "content": [{"text": "hi"}]}]},
         "openai": {"messages": [{"role": "user", "content": "hi"}]},
+        "meta": {"prompt": "hi", "max_gen_len": 50},
+        "mistral": {"prompt": "<s>[INST] hi [/INST]", "max_tokens": 50},
+        "titan": {"inputText": "hi", "textGenerationConfig": {"maxTokenCount": 50}},
     }
 
     def open_stream() -> Any:
@@ -236,6 +286,9 @@ _STREAMS = {
     "invoke_model_with_response_stream[anthropic]": _invoke_model_stream("anthropic"),
     "invoke_model_with_response_stream[nova]": _invoke_model_stream("nova"),
     "invoke_model_with_response_stream[openai]": _invoke_model_stream("openai"),
+    "invoke_model_with_response_stream[meta]": _invoke_model_stream("meta"),
+    "invoke_model_with_response_stream[mistral]": _invoke_model_stream("mistral"),
+    "invoke_model_with_response_stream[titan]": _invoke_model_stream("titan"),
     "invoke_agent": _invoke_agent,
     "retrieve_and_generate_stream": _retrieve_and_generate_stream,
 }
@@ -661,6 +714,34 @@ def test_closed_openai_invoke_model_stream_span_attributes(
     assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
     assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}") == "one two"
     # No finish reason or usage arrived before the stream was closed.
+    assert not attributes
+
+
+@pytest.mark.parametrize(
+    "model, finish_reason",
+    [("meta", "stop"), ("mistral", "stop"), ("titan", "FINISH")],
+)
+def test_text_model_invoke_model_stream_span_attributes(
+    model: str,
+    finish_reason: str,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    for _ in _invoke_model_stream(model)():
+        assert not in_memory_span_exporter.get_finished_spans()
+    span = _only_span(in_memory_span_exporter)
+    assert span.name == "bedrock.invoke_model_with_response_stream"
+    assert span.status.status_code == StatusCode.OK
+    attributes = dict(span.attributes or {})
+    assert attributes.pop(OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.LLM.value
+    assert attributes.pop(LLM_PROVIDER) == "aws"
+    assert attributes.pop(LLM_MODEL_NAME) == _MODEL_IDS[model]
+    assert attributes.pop(LLM_INVOCATION_PARAMETERS) == attributes.pop(INPUT_VALUE)
+    assert attributes.pop(INPUT_MIME_TYPE) == "application/json"
+    assert attributes.pop(OUTPUT_VALUE) == "one two."
+    assert attributes.pop(SpanAttributes.LLM_FINISH_REASON) == finish_reason
+    assert attributes.pop(LLM_TOKEN_COUNT_PROMPT) == 3
+    assert attributes.pop(SpanAttributes.LLM_TOKEN_COUNT_COMPLETION) == 2
+    assert attributes.pop(SpanAttributes.LLM_TOKEN_COUNT_TOTAL) == 5
     assert not attributes
 
 

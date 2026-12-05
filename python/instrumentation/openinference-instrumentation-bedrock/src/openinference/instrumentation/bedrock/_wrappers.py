@@ -28,6 +28,7 @@ from openinference.instrumentation.bedrock.utils._extract_invoke_model_attribute
     _build_nova_input_messages,
     _build_nova_output_messages,
     _build_nova_tools,
+    _extract_finish_reason,
     _nova_prompt_tokens,
     get_openai_output_attributes,
     set_input_attributes,
@@ -339,6 +340,73 @@ class _OpenAIStreamCallback:
         return messages
 
 
+class _TextStreamCallback:
+    def __init__(self, span: Span) -> None:
+        self._span = span
+        self._text: list[str] = []
+        self._finish_reason: str | None = None
+        self._metrics: Dict[str, Any] = {}
+
+    def __call__(self, obj: Any) -> Any:
+        span = self._span
+        if isinstance(obj, dict):
+            if "chunk" in obj and "bytes" in obj["chunk"]:
+                try:
+                    self._process_payload(json.loads(obj["chunk"]["bytes"]))
+                except Exception:
+                    pass
+        elif isinstance(obj, (StopIteration, StopAsyncIteration)):
+            self._set_output_attributes()
+            _finish(span, None, {}, isinstance(obj, _StreamClosed))
+        elif isinstance(obj, BaseException):
+            self._set_output_attributes()
+            _finish(span, obj, {})
+        return obj
+
+    def _process_payload(self, payload: Any) -> None:
+        if not isinstance(payload, dict):
+            return
+        if text := self._get_text(payload):
+            self._text.append(text)
+        if finish_reason := _extract_finish_reason(payload):
+            self._finish_reason = finish_reason
+        if isinstance(metrics := payload.get("amazon-bedrock-invocationMetrics"), dict):
+            self._metrics = metrics
+
+    @staticmethod
+    def _get_text(payload: Dict[str, Any]) -> str | None:
+        for key in ("generation", "outputText", "text"):
+            if isinstance(text := payload.get(key), str):
+                return text
+        outputs = payload.get("outputs")
+        if (
+            isinstance(outputs, list)
+            and outputs
+            and isinstance(outputs[0], dict)
+            and isinstance(text := outputs[0].get("text"), str)
+        ):
+            return text
+        return None
+
+    def _set_output_attributes(self) -> None:
+        span = self._span
+        try:
+            if self._text:
+                span.set_attribute(OUTPUT_VALUE, "".join(self._text))
+            if self._finish_reason:
+                span.set_attribute(LLM_FINISH_REASON, self._finish_reason)
+            prompt_tokens = self._metrics.get("inputTokenCount")
+            completion_tokens = self._metrics.get("outputTokenCount")
+            if isinstance(prompt_tokens, int):
+                span.set_attribute(LLM_TOKEN_COUNT_PROMPT, prompt_tokens)
+            if isinstance(completion_tokens, int):
+                span.set_attribute(LLM_TOKEN_COUNT_COMPLETION, completion_tokens)
+            if isinstance(prompt_tokens, int) and isinstance(completion_tokens, int):
+                span.set_attribute(LLM_TOKEN_COUNT_TOTAL, prompt_tokens + completion_tokens)
+        except Exception:
+            logger.exception("Failed to set the output attributes of a stream")
+
+
 def _is_async_at_decoration(wrapped: Callable[..., Any]) -> bool:
     """
     Decide sync vs async at decoration time (same heuristic as call-time check).
@@ -462,6 +530,16 @@ class _InvokeModelWithResponseStream(_WithTracer):
         span.set_attribute(INPUT_MIME_TYPE, JSON)
         span.set_attribute(INPUT_VALUE, safe_json_dumps(body))
         span.set_attribute(OPENINFERENCE_SPAN_KIND, LLM)
+        if isinstance(response["body"], EventStream):
+            span.set_attribute(LLM_PROVIDER, AWS)
+            if requested_model := kwargs.get("modelId"):
+                span.set_attribute(LLM_MODEL_NAME, str(requested_model))
+            response["body"] = _EventStream(
+                response["body"],
+                _TextStreamCallback(span),
+                _use_span(span),
+            )
+            return response
         span.end()
 
     def _sync_call(
