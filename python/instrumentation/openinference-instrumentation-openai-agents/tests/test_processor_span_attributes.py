@@ -47,6 +47,7 @@ from openai.types.responses import (
 from openai.types.responses.response_file_search_tool_call import Result as FileSearchResult
 from openai.types.responses.response_function_web_search import ActionSearch
 from openai.types.responses.response_input_item_param import ComputerCallOutput
+from openai.types.responses.response_output_item import ImageGenerationCall
 from openai.types.responses.response_reasoning_item import Summary
 from opentelemetry.sdk import trace as trace_sdk
 from opentelemetry.sdk.trace import ReadableSpan
@@ -1201,6 +1202,43 @@ def test_computer_screenshot_masking(
     assert attrs.get(key) == expected
     if expected != image_url:
         assert image_url not in json.dumps(dict(attrs))
+
+
+def test_response_output_value_leaves_out_generated_image_result() -> None:
+    payload = "A" * 10_000
+    response = _text_response()
+    message = response.output[0]
+    response.output = [
+        ImageGenerationCall(
+            id="ig_1", type="image_generation_call", status="completed", result=payload
+        ),
+        message,
+    ]
+    processor, exporter = _make_processor(TraceConfig(base64_image_max_length=100))
+    _run(
+        processor,
+        _FakeTrace(),
+        [_FakeSpan("image", None, ResponseSpanData(response=response))],
+    )
+    attrs = next(
+        dict(span.attributes or {})
+        for span in exporter.get_finished_spans()
+        if (span.attributes or {}).get("openinference.span.kind") == "LLM"
+    )
+    assert payload not in json.dumps(attrs)
+    output_value = json.loads(str(attrs["output.value"]))
+    assert output_value["id"] == "resp-1"
+    image_item = output_value["output"][0]
+    assert (
+        image_item.items()
+        >= {
+            "id": "ig_1",
+            "type": "image_generation_call",
+            "status": "completed",
+        }.items()
+    )
+    assert "result" not in image_item
+    assert output_value["output"][1]["id"] == "m1"
 
 
 @pytest.mark.parametrize("batched", [False, True])
