@@ -1176,6 +1176,14 @@ function normalizeNovaUsage(responseBody: Record<string, unknown>): UsageAttribu
 }
 
 /**
+ * Adds `total_tokens` for providers whose responses report input and output counts but no total.
+ */
+function withDerivedTotal(usage: UsageAttributes): UsageAttributes {
+  if (usage.input_tokens === undefined || usage.output_tokens === undefined) return usage;
+  return { ...usage, total_tokens: usage.input_tokens + usage.output_tokens };
+}
+
+/**
  * Normalizes Amazon Titan usage.
  * Format: `{ inputTextTokenCount: N, results: [{ tokenCount: N }] }`
  */
@@ -1191,7 +1199,7 @@ function normalizeTitanUsage(responseBody: Record<string, unknown>): UsageAttrib
   const result: UsageAttributes = {};
   if (inputTokens !== undefined) result.input_tokens = inputTokens;
   if (outputTokens !== undefined) result.output_tokens = outputTokens;
-  return result;
+  return withDerivedTotal(result);
 }
 
 /**
@@ -1244,10 +1252,10 @@ export const normalizeUsageAttributes = withSafety({
         return normalizeAI21Usage(responseBody);
       case LLMSystem.META:
         // Meta format: { prompt_token_count: N, generation_token_count: N }
-        return {
+        return withDerivedTotal({
           input_tokens: getNumberProperty({ source: responseBody, key: "prompt_token_count" }),
           output_tokens: getNumberProperty({ source: responseBody, key: "generation_token_count" }),
-        };
+        });
       // Cohere reports token counts in HTTP headers rather than the response body, and
       // Mistral reports none at all, so both fall through to the empty default below.
       default:

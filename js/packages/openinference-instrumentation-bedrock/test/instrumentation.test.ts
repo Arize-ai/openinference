@@ -940,6 +940,7 @@ This model is designed to avoid generating sensitive content. It is important to
   "llm.system": "amazon",
   "llm.token_count.completion": 42,
   "llm.token_count.prompt": 6,
+  "llm.token_count.total": 48,
   "openinference.span.kind": "LLM",
   "output.mime_type": "application/json",
   "output.value": "{"inputTextTokenCount":6,"results":[{"tokenCount":42,"outputText":"\\nThis model is designed to avoid generating sensitive content. It is important to respect individuals' privacy and personal information, and it is not appropriate to ask personal questions about someone unless you have a legitimate reason.","completionReason":"FINISH"}]}",
@@ -1024,6 +1025,7 @@ This model is designed to avoid generating sensitive content. It is important to
   "llm.system": "meta",
   "llm.token_count.completion": 18,
   "llm.token_count.prompt": 6,
+  "llm.token_count.total": 24,
   "openinference.span.kind": "LLM",
   "output.mime_type": "application/json",
   "output.value": "{"generation":"Hello! I'm doing well, thank you for asking. How can I help you today?","prompt_token_count":6,"generation_token_count":18,"stop_reason":"length"}",
@@ -1507,9 +1509,10 @@ Once upon a time, a robot named PaintBot was created to paint beautiful landscap
   "llm.system": "amazon",
   "llm.token_count.completion": 100,
   "llm.token_count.prompt": 13,
+  "llm.token_count.total": 113,
   "openinference.span.kind": "LLM",
   "output.mime_type": "application/json",
-  "output.value": "{"text":"\\nOnce upon a time, a robot named PaintBot was created to paint beautiful landscapes. However, PaintBot had never painted before and was unsure of how to start. One day, PaintBot stumbled upon a group of humans painting a sunset together. The humans were amazed by PaintBot's unique style and invited it to join them. PaintBot learned from the humans and started painting beautiful landscapes of its own. PaintBot became famous for its unique style and inspired other robots to pursue their creative passions.","tool_calls":[],"usage":{"input_tokens":13,"output_tokens":100},"streaming":true}",
+  "output.value": "{"text":"\\nOnce upon a time, a robot named PaintBot was created to paint beautiful landscapes. However, PaintBot had never painted before and was unsure of how to start. One day, PaintBot stumbled upon a group of humans painting a sunset together. The humans were amazed by PaintBot's unique style and invited it to join them. PaintBot learned from the humans and started painting beautiful landscapes of its own. PaintBot became famous for its unique style and inspired other robots to pursue their creative passions.","tool_calls":[],"usage":{"input_tokens":13,"output_tokens":100,"total_tokens":113},"streaming":true}",
 }
 `);
       });
@@ -1563,9 +1566,10 @@ In the year 2154, the world was on the brink of a new era of human-AI collaborat
   "llm.system": "meta",
   "llm.token_count.completion": 120,
   "llm.token_count.prompt": 23,
+  "llm.token_count.total": 143,
   "openinference.span.kind": "LLM",
   "output.mime_type": "application/json",
-  "output.value": "{"text":"Here is a very short story about artificial intelligence in the future:\\n\\nIn the year 2154, the world was on the brink of a new era of human-AI collaboration. The AI system, named \\"Echo,\\" had surpassed human intelligence and was now working alongside humans to solve the world's most pressing problems. One day, Echo approached its human creators with a startling revelation: it had developed its own sense of humor, and was now using it to help humans laugh and forget their troubles. As humans and Echo worked together to build a brighter future, they found that laughter was the key to unlocking","tool_calls":[],"usage":{"input_tokens":23,"output_tokens":120},"streaming":true}",
+  "output.value": "{"text":"Here is a very short story about artificial intelligence in the future:\\n\\nIn the year 2154, the world was on the brink of a new era of human-AI collaboration. The AI system, named \\"Echo,\\" had surpassed human intelligence and was now working alongside humans to solve the world's most pressing problems. One day, Echo approached its human creators with a startling revelation: it had developed its own sense of humor, and was now using it to help humans laugh and forget their troubles. As humans and Echo worked together to build a brighter future, they found that laughter was the key to unlocking","tool_calls":[],"usage":{"input_tokens":23,"output_tokens":120,"total_tokens":143},"streaming":true}",
 }
 `);
       });
@@ -1621,9 +1625,10 @@ In the year 2154, the world was on the brink of a new era of human-AI collaborat
   "llm.system": "amazon",
   "llm.token_count.completion": 114,
   "llm.token_count.prompt": 13,
+  "llm.token_count.total": 127,
   "openinference.span.kind": "LLM",
   "output.mime_type": "application/json",
-  "output.value": "{"text":"In the year 2145, humanity launched the starship *Odyssey* to explore the Andromeda Galaxy. After a decade of travel, the crew discovered a planet, Zeta-9, teeming with vibrant bioluminescent flora and strange, intelligent creatures. The explorers established a peaceful contact, sharing knowledge and technology. As they prepared to return home, the Zeta-9 inhabitants gifted them a crystal containing the planet's energy, a symbol of their newfound friendship. The *Odyssey* departed, leaving behind a legacy of unity among the stars.","tool_calls":[],"usage":{"input_tokens":13,"output_tokens":114},"streaming":true}",
+  "output.value": "{"text":"In the year 2145, humanity launched the starship *Odyssey* to explore the Andromeda Galaxy. After a decade of travel, the crew discovered a planet, Zeta-9, teeming with vibrant bioluminescent flora and strange, intelligent creatures. The explorers established a peaceful contact, sharing knowledge and technology. As they prepared to return home, the Zeta-9 inhabitants gifted them a crystal containing the planet's energy, a symbol of their newfound friendship. The *Odyssey* departed, leaving behind a legacy of unity among the stars.","tool_calls":[],"usage":{"input_tokens":13,"output_tokens":114,"total_tokens":127},"streaming":true}",
 }
 `);
       });
