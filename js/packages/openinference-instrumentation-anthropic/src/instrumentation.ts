@@ -744,6 +744,21 @@ function traceAnthropicAPIPromise<T>({
       };
     };
 
+    // SDK 1.x message threads (and `beta.messages.toolRunner()` on top of
+    // them) read a streaming reply through `_responseProps()` and parse it on
+    // a promise of their own, so the parse path above never runs for it.
+    const rawResponseProps: unknown = Reflect.get(wrappedPromise, "_responseProps");
+    if (typeof rawResponseProps === "function") {
+      Reflect.set(wrappedPromise, "_responseProps", async () => {
+        const props: unknown = await Reflect.apply(rawResponseProps, wrappedPromise, []);
+        if (isStreamingResponseProps(props)) {
+          span.setStatus({ code: SpanStatusCode.OK });
+          endSpan();
+        }
+        return props;
+      });
+    }
+
     return context.bind(execContext, wrappedPromise);
   }
 
@@ -767,6 +782,15 @@ function isPatchOf<Method extends (...args: never[]) => unknown>(
   patched: unknown,
 ): patched is Method {
   return typeof patched === "function";
+}
+
+/** Whether the response props of an `APIPromise` belong to a streaming request. */
+function isStreamingResponseProps(props: unknown): boolean {
+  if (props == null || typeof props !== "object") {
+    return false;
+  }
+  const options: unknown = Reflect.get(props, "options");
+  return options != null && typeof options === "object" && Reflect.get(options, "stream") === true;
 }
 
 /**
@@ -1189,7 +1213,7 @@ function getAnthropicInputMessageListAttributes(
   return [
     ...toolMessages,
     getAnthropicInputMessageAttributes(
-      { ...message, content: remainingParts } as MessageParam,
+      { role: message.role, content: remainingParts },
       traceConfig,
     ),
   ];
@@ -1356,7 +1380,7 @@ function getAnthropicToolsJSONSchema(body: MessageRequestParams): Attributes {
 }
 
 function getAnthropicInputMessageAttributes(
-  message: MessageParam,
+  message: { role: MessageParam["role"]; content?: MessageParam["content"] | ContentBlockParam[] },
   traceConfig: TraceConfig,
 ): Attributes {
   const role = message.role;
