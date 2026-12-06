@@ -2,7 +2,7 @@ import asyncio
 import gc
 from types import SimpleNamespace
 from typing import Any, Dict, Generator, List
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import litellm
 import pytest
@@ -415,6 +415,8 @@ async def test_async_stream_closed_unread_ends_span_once(
 class _FakeResponsesStream(ResponsesAPIStreamingIterator):
     def __init__(self, events: List[Any]) -> None:
         self._events = list(events)
+        self.http_response = MagicMock(aclose=AsyncMock())
+        self.response = self.http_response
 
     def __aiter__(self) -> Any:
         return self
@@ -506,6 +508,8 @@ class _BlockingResponsesStream(ResponsesAPIStreamingIterator):
 class _FakeSyncResponsesStream(SyncResponsesAPIStreamingIterator):
     def __init__(self, events: List[Any]) -> None:
         self._events = list(events)
+        self.http_response = MagicMock()
+        self.response = self.http_response
 
     def __iter__(self) -> Any:
         return self
@@ -593,13 +597,15 @@ async def test_aresponses_stream_closed_early_ends_span_without_error(
     in_memory_span_exporter.clear()
     original_func = LiteLLMInstrumentor.original_litellm_funcs["aresponses"]
 
+    stream = _FakeResponsesStream(
+        [
+            SimpleNamespace(type=ResponsesAPIStreamEvents.OUTPUT_TEXT_DELTA),
+            SimpleNamespace(type=ResponsesAPIStreamEvents.OUTPUT_TEXT_DELTA),
+        ]
+    )
+
     async def fake_aresponses(*args: Any, **kwargs: Any) -> Any:
-        return _FakeResponsesStream(
-            [
-                SimpleNamespace(type=ResponsesAPIStreamEvents.OUTPUT_TEXT_DELTA),
-                SimpleNamespace(type=ResponsesAPIStreamEvents.OUTPUT_TEXT_DELTA),
-            ]
-        )
+        return stream
 
     LiteLLMInstrumentor.original_litellm_funcs["aresponses"] = fake_aresponses
     try:
@@ -609,6 +615,7 @@ async def test_aresponses_stream_closed_early_ends_span_without_error(
     finally:
         LiteLLMInstrumentor.original_litellm_funcs["aresponses"] = original_func
 
+    stream.http_response.aclose.assert_awaited_once()
     (span,) = in_memory_span_exporter.get_finished_spans()
     assert span.status.status_code == StatusCode.UNSET
     assert not span.events
@@ -621,13 +628,15 @@ def test_responses_stream_closed_early_ends_span_without_error(
     in_memory_span_exporter.clear()
     original_func = LiteLLMInstrumentor.original_litellm_funcs["responses"]
 
+    stream = _FakeSyncResponsesStream(
+        [
+            SimpleNamespace(type=ResponsesAPIStreamEvents.OUTPUT_TEXT_DELTA),
+            SimpleNamespace(type=ResponsesAPIStreamEvents.OUTPUT_TEXT_DELTA),
+        ]
+    )
+
     def fake_responses(*args: Any, **kwargs: Any) -> Any:
-        return _FakeSyncResponsesStream(
-            [
-                SimpleNamespace(type=ResponsesAPIStreamEvents.OUTPUT_TEXT_DELTA),
-                SimpleNamespace(type=ResponsesAPIStreamEvents.OUTPUT_TEXT_DELTA),
-            ]
-        )
+        return stream
 
     LiteLLMInstrumentor.original_litellm_funcs["responses"] = fake_responses
     try:
@@ -637,6 +646,7 @@ def test_responses_stream_closed_early_ends_span_without_error(
     finally:
         LiteLLMInstrumentor.original_litellm_funcs["responses"] = original_func
 
+    stream.http_response.close.assert_called_once()
     (span,) = in_memory_span_exporter.get_finished_spans()
     assert span.status.status_code == StatusCode.UNSET
     assert not span.events
