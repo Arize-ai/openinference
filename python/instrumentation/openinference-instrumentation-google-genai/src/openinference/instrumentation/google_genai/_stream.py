@@ -61,6 +61,8 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
         "_request_scope",
         "_request_captured",
         "_config",
+        "_events",
+        "_async_events",
     )
 
     def __init__(
@@ -76,6 +78,10 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
         self._request_scope = request_scope
         self._request_captured = False
         self._config = config
+        # Iterators for next() and anext(); a for loop still gets its own, so a
+        # break there ends the span as before.
+        self._events: Iterator["GenerateContentResponse"] | None = None
+        self._async_events: AsyncIterator["GenerateContentResponse"] | None = None
 
     def _capture_request_once(self) -> None:
         """Read captured request from ContextVar on first iteration and set on span."""
@@ -147,6 +153,30 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
             status_code=trace_api.StatusCode.OK,
         )
         self._finish_tracing(status=status)
+
+    def __next__(self) -> "GenerateContentResponse":
+        if self._events is None:
+            self._events = self.__iter__()
+        return next(self._events)
+
+    def close(self) -> None:
+        try:
+            if self._events is not None:
+                self._events.close()  # type: ignore[attr-defined]
+        finally:
+            self.__wrapped__.close()
+
+    async def __anext__(self) -> "GenerateContentResponse":
+        if self._async_events is None:
+            self._async_events = self.__aiter__()
+        return await self._async_events.__anext__()
+
+    async def aclose(self) -> None:
+        try:
+            if self._async_events is not None:
+                await self._async_events.aclose()  # type: ignore[attr-defined]
+        finally:
+            await self.__wrapped__.aclose()
 
     def _finish_tracing(
         self,
