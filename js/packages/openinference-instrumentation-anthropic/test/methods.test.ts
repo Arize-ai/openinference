@@ -181,6 +181,50 @@ describe("AnthropicInstrumentation - other Messages methods", () => {
     });
   });
 
+  describe("beta.messages.thread", () => {
+    beforeAll(() => {
+      vi.stubEnv("ANTHROPIC_OPEN_TELEMETRY", "false");
+    });
+
+    afterAll(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it("ends the LLM span of a streamed turn", async () => {
+      const client = new Anthropic({
+        apiKey: "fake-api-key",
+        fetch: async () =>
+          new Response(
+            toSSE([
+              messageStart(),
+              { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+              {
+                type: "content_block_delta",
+                index: 0,
+                delta: { type: "text_delta", text: "It is sunny." },
+              },
+              { type: "content_block_stop", index: 0 },
+              messageDelta(),
+              { type: "message_stop" },
+            ]),
+            { status: 200, headers: { "content-type": "text/event-stream" } },
+          ),
+      });
+      const thread = client.beta.messages.thread({
+        model: request.model,
+        max_tokens: request.max_tokens,
+      });
+
+      const reply = await thread.stream(request.messages).finalMessage();
+      expect(reply.content[0]).toMatchObject({ type: "text", text: "It is sunny." });
+
+      await waitForSpans(1);
+      const [llm] = byKind(memoryExporter.getFinishedSpans(), OpenInferenceSpanKind.LLM);
+      expect(llm.status.code).toBe(SpanStatusCode.OK);
+      expect(llm.attributes[LLM_MODEL_NAME]).toBe("claude-sonnet-4-6");
+    });
+  });
+
   describe("beta.messages.toolRunner", () => {
     // The SDK's own spans of a run (`@anthropic-ai/sdk` >= 0.134.0) are left
     // out, so that these tests see only the instrumentation's.
