@@ -469,7 +469,8 @@ def _get_attributes_from_input(
         elif item["type"] == "item_reference":
             continue  # TODO
         elif item["type"] == "image_generation_call":
-            continue  # TODO
+            if result := item.get("result"):
+                yield from _get_attributes_from_image_generation_call(result, prefix)
         elif item["type"] == "code_interpreter_call":
             continue  # TODO
         elif item["type"] == "local_shell_call":
@@ -640,14 +641,17 @@ def _dump_model(value: Any) -> Any:
 
 
 def _without_computer_screenshot_urls(items: list[Any]) -> list[Any]:
-    """Keep screenshot data exclusively in maskable structured image attributes.
+    """Keep image data exclusively in maskable structured image attributes.
 
-    Only `computer_call_output` items are rewritten; every other item is passed through by
-    reference so the common (no computer tool) case costs a single pass over the list.
+    Only `computer_call_output` screenshots and `image_generation_call` results are rewritten;
+    every other item is passed through by reference so the common case costs a single pass
+    over the list.
     """
     result: list[Any] = []
     for item in items:
-        if isinstance(item, dict) and item.get("type") == "computer_call_output":
+        if isinstance(item, dict) and item.get("type") == "image_generation_call":
+            item = {k: v for k, v in item.items() if k != "result"}
+        elif isinstance(item, dict) and item.get("type") == "computer_call_output":
             output = _dump_model(item.get("output"))
             if isinstance(output, dict) and output.get("type") == "computer_screenshot":
                 item = {**item, "output": {k: v for k, v in output.items() if k != "image_url"}}
@@ -656,7 +660,10 @@ def _without_computer_screenshot_urls(items: list[Any]) -> list[Any]:
 
 
 def _generated_image_results(response: Response) -> Optional[dict[str, Any]]:
-    """Build a `model_dump_json` exclude that drops the base64 image of generated images."""
+    """Build a `model_dump_json` exclude that drops the base64 image of generated images.
+
+    The image itself is recorded as image content on `llm.output_messages.*`.
+    """
     excluded = {
         index: {"result"}
         for index, item in enumerate(response.output)
@@ -725,6 +732,20 @@ def _get_attributes_from_computer_call_output(
         f"{prefix}{MESSAGE_CONTENT}",
         output if isinstance(output, str) else safe_json_dumps(output),
     )
+
+
+def _get_attributes_from_image_generation_call(
+    result: str,
+    prefix: str,
+    image_format: Optional[str] = None,
+) -> Iterator[tuple[str, AttributeValue]]:
+    if result.startswith("data:image/"):
+        url = result
+    else:
+        url = f"data:image/{image_format or 'png'};base64,{result}"
+    yield f"{prefix}{MESSAGE_ROLE}", "assistant"
+    yield f"{prefix}{MESSAGE_CONTENTS}.0.{MESSAGE_CONTENT_TYPE}", "image"
+    yield f"{prefix}{MESSAGE_CONTENTS}.0.{MESSAGE_CONTENT_IMAGE}.{IMAGE_URL}", url
 
 
 def _get_attributes_from_response_span_data(
@@ -1031,7 +1052,15 @@ def _get_attributes_from_message_content_list(
 def _get_attributes_from_response(obj: Response) -> Iterator[tuple[str, AttributeValue]]:
     yield from _get_attributes_from_tools(obj.tools)
     yield from _get_attributes_from_usage(obj.usage)
-    yield from _get_attributes_from_response_output(obj.output)
+    image_format = next(
+        (
+            getattr(tool, "output_format", None)
+            for tool in obj.tools or ()
+            if getattr(tool, "type", None) == "image_generation"
+        ),
+        None,
+    )
+    yield from _get_attributes_from_response_output(obj.output, image_format=image_format)
     if isinstance(obj.instructions, str):
         yield from _get_attributes_from_response_instruction(obj.instructions)
     else:
@@ -1077,6 +1106,7 @@ def _get_attributes_from_tools(
 def _get_attributes_from_response_output(
     obj: Iterable[ResponseOutputItem],
     msg_idx: int = 0,
+    image_format: Optional[str] = None,
 ) -> Iterator[tuple[str, AttributeValue]]:
     tool_call_idx = 0
     for item in obj:
@@ -1127,7 +1157,13 @@ def _get_attributes_from_response_output(
                 msg_idx += 1
                 tool_call_idx = 0
         elif item.type == "image_generation_call":
-            ...  # TODO
+            if item.result:
+                prefix = f"{LLM_OUTPUT_MESSAGES}.{msg_idx}."
+                yield from _get_attributes_from_image_generation_call(
+                    item.result, prefix, image_format
+                )
+                msg_idx += 1
+                tool_call_idx = 0
         elif item.type == "code_interpreter_call":
             ...  # TODO
         elif item.type == "local_shell_call":

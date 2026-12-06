@@ -49,6 +49,7 @@ from openai.types.responses.response_function_web_search import ActionSearch
 from openai.types.responses.response_input_item_param import ComputerCallOutput
 from openai.types.responses.response_output_item import ImageGenerationCall
 from openai.types.responses.response_reasoning_item import Summary
+from openai.types.responses.tool import ImageGeneration
 from opentelemetry.sdk import trace as trace_sdk
 from opentelemetry.sdk.trace import ReadableSpan, SpanLimits
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -1204,17 +1205,41 @@ def test_computer_screenshot_masking(
         assert image_url not in json.dumps(dict(attrs))
 
 
-def test_response_output_value_leaves_out_generated_image_result() -> None:
-    payload = "A" * 10_000
-    response = _text_response()
+_IMAGE_A = "A" * 10_000
+_IMAGE_B = "B" * 10_000
+_OUTPUT_IMAGE_KEY = "llm.output_messages.{}.message.contents.0.message_content.image.image.url"
+
+
+@pytest.mark.parametrize(
+    "config,expected",
+    [
+        (
+            TraceConfig(),
+            (f"data:image/webp;base64,{_IMAGE_A}", f"data:image/webp;base64,{_IMAGE_B}"),
+        ),
+        (TraceConfig(base64_image_max_length=100), (REDACTED_VALUE, REDACTED_VALUE)),
+        (TraceConfig(hide_outputs=True), (None, None)),
+        (TraceConfig(hide_output_messages=True), (None, None)),
+    ],
+)
+def test_generated_image_masking(config: TraceConfig, expected: tuple[Any, Any]) -> None:
+    response = _text_response(
+        tools=[
+            _function_tool(),
+            ImageGeneration(type="image_generation", output_format="webp"),
+        ]
+    )
     message = response.output[0]
     response.output = [
         ImageGenerationCall(
-            id="ig_1", type="image_generation_call", status="completed", result=payload
+            id="ig_1", type="image_generation_call", status="completed", result=_IMAGE_A
+        ),
+        ImageGenerationCall(
+            id="ig_2", type="image_generation_call", status="completed", result=_IMAGE_B
         ),
         message,
     ]
-    processor, exporter = _make_processor(TraceConfig(base64_image_max_length=100))
+    processor, exporter = _make_processor(config)
     _run(
         processor,
         _FakeTrace(),
@@ -1225,20 +1250,74 @@ def test_response_output_value_leaves_out_generated_image_result() -> None:
         for span in exporter.get_finished_spans()
         if (span.attributes or {}).get("openinference.span.kind") == "LLM"
     )
-    assert payload not in json.dumps(attrs)
-    output_value = json.loads(str(attrs["output.value"]))
-    assert output_value["id"] == "resp-1"
-    image_item = output_value["output"][0]
-    assert (
-        image_item.items()
-        >= {
-            "id": "ig_1",
-            "type": "image_generation_call",
-            "status": "completed",
-        }.items()
+    assert attrs.get(_OUTPUT_IMAGE_KEY.format(0)) == expected[0]
+    assert attrs.get(_OUTPUT_IMAGE_KEY.format(1)) == expected[1]
+    if expected[0] is not None and expected[0] == f"data:image/webp;base64,{_IMAGE_A}":
+        for index in (0, 1):
+            assert attrs[f"llm.output_messages.{index}.message.role"] == "assistant"
+            type_key = f"llm.output_messages.{index}.message.contents.0.message_content.type"
+            assert attrs[type_key] == "image"
+        text_key = "llm.output_messages.2.message.contents.0.message_content.text"
+        assert attrs[text_key] == "It is 21C and sunny in London."
+    output_value = str(attrs.get("output.value", ""))
+    assert _IMAGE_A not in output_value
+    assert _IMAGE_B not in output_value
+    if output_value and output_value != REDACTED_VALUE:
+        items = json.loads(output_value)["output"]
+        for item, id_ in zip(items[:2], ("ig_1", "ig_2")):
+            assert (
+                item.items()
+                >= {"id": id_, "type": "image_generation_call", "status": "completed"}.items()
+            )
+            assert "result" not in item
+    if expected[0] != f"data:image/webp;base64,{_IMAGE_A}":
+        assert _IMAGE_A not in json.dumps(attrs)
+        assert _IMAGE_B not in json.dumps(attrs)
+
+
+@pytest.mark.parametrize(
+    "config,expected",
+    [
+        (TraceConfig(), f"data:image/png;base64,{_IMAGE_A}"),
+        (TraceConfig(hide_input_images=True), None),
+        (TraceConfig(base64_image_max_length=100), REDACTED_VALUE),
+        (TraceConfig(hide_inputs=True), None),
+    ],
+)
+def test_replayed_generated_image_masking(config: TraceConfig, expected: Optional[str]) -> None:
+    processor, exporter = _make_processor(config)
+    data = ResponseSpanData(
+        input=[
+            {
+                "type": "image_generation_call",
+                "id": "ig_1",
+                "status": "completed",
+                "result": _IMAGE_A,
+            },
+            {"role": "user", "content": "edit it"},
+        ],
+        response=_text_response(),
     )
-    assert "result" not in image_item
-    assert output_value["output"][1]["id"] == "m1"
+    _run(processor, _FakeTrace(), [_FakeSpan("replay", None, data)])
+    attrs = next(
+        dict(span.attributes or {})
+        for span in exporter.get_finished_spans()
+        if (span.attributes or {}).get("openinference.span.kind") == "LLM"
+    )
+    key = "llm.input_messages.1.message.contents.0.message_content.image.image.url"
+    assert attrs.get(key) == expected
+    if expected == f"data:image/png;base64,{_IMAGE_A}":
+        assert attrs["llm.input_messages.2.message.content"] == "edit it"
+    input_value = str(attrs.get("input.value", ""))
+    assert _IMAGE_A not in input_value
+    if input_value and input_value != REDACTED_VALUE:
+        first = json.loads(input_value)[0]
+        assert first["id"] == "ig_1"
+        assert first["type"] == "image_generation_call"
+        assert first["status"] == "completed"
+        assert "result" not in first
+    if expected != f"data:image/png;base64,{_IMAGE_A}":
+        assert _IMAGE_A not in json.dumps(attrs)
 
 
 @pytest.mark.parametrize("batched", [False, True])
