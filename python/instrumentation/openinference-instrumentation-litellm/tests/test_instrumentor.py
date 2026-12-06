@@ -3111,11 +3111,13 @@ def test_image_generation_url(
             ):
                 litellm.image_generation(
                     model="dall-e-2",
+                    custom_llm_provider="openai",
                     prompt="a sunrise over the mountains",
                 )
         else:
             litellm.image_generation(
                 model="dall-e-2",
+                custom_llm_provider="openai",
                 prompt="a sunrise over the mountains",
             )
 
@@ -3179,11 +3181,13 @@ def test_image_generation_b64json(
             ):
                 litellm.image_generation(
                     model="dall-e-2",
+                    custom_llm_provider="openai",
                     prompt="a sunrise over the mountains",
                 )
         else:
             litellm.image_generation(
                 model="dall-e-2",
+                custom_llm_provider="openai",
                 prompt="a sunrise over the mountains",
             )
 
@@ -3274,11 +3278,13 @@ async def test_aimage_generation(
             ):
                 await litellm.aimage_generation(
                     model="dall-e-2",
+                    custom_llm_provider="openai",
                     prompt="a sunrise over the mountains",
                 )
         else:
             await litellm.aimage_generation(
                 model="dall-e-2",
+                custom_llm_provider="openai",
                 prompt="a sunrise over the mountains",
             )
 
