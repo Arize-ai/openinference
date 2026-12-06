@@ -204,6 +204,12 @@ def test_stream_next_failure(
         assert exc_info.value is exception
         _assert_failure_span(exception, in_memory_span_exporter)
         stream.close()
+        # Closing the stream must not create a second span nor overwrite the ERROR status
+        # recorded for the failure above. GeneratorExit is excluded because it is re-raised
+        # by __next__ without finishing the span, so close() is what legitimately ends that
+        # single span -- there is no failure span to assert on at that point.
+        if not isinstance(exception, GeneratorExit):
+            _assert_failure_span(exception, in_memory_span_exporter)
 
 
 @pytest.mark.asyncio
@@ -238,3 +244,9 @@ async def test_stream_anext_failure(
         assert exc_info.value is exception
         _assert_failure_span(exception, in_memory_span_exporter)
         await stream.close()
+        # Closing the stream must not create a second span nor overwrite the ERROR status
+        # recorded for the failure above. GeneratorExit is excluded because it is re-raised
+        # by __anext__ without finishing the span, so close() is what legitimately ends that
+        # single span -- there is no failure span to assert on at that point.
+        if not isinstance(exception, GeneratorExit):
+            _assert_failure_span(exception, in_memory_span_exporter)
