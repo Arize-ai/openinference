@@ -12,6 +12,7 @@ import pytest
 from cohere.core.request_options import RequestOptions
 from cohere.types import (
     ApiMeta,
+    ApiMetaBilledUnits,
     ApiMetaTokens,
     AssistantMessageResponse,
     EmbedByTypeResponse,
@@ -1164,6 +1165,34 @@ def test_embed(
     assert attrs.pop(SpanAttributes.LLM_TOKEN_COUNT_TOTAL) == 5
     assert attrs.pop(SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ) == 3
     assert not attrs
+
+
+def test_embed_records_token_counts_from_billed_units(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The Embed API reports its token count under meta.billed_units, with no meta.tokens.
+    fake_response = EmbedByTypeResponse(
+        id="emb-billed",
+        embeddings=EmbedByTypeResponseEmbeddings(float_=[[0.1, 0.2]]),
+        texts=["Hello world"],
+        meta=ApiMeta(billed_units=ApiMetaBilledUnits(input_tokens=2.0)),
+    )
+    monkeypatch.setattr(RawV2Client, "embed", lambda self, **k: SimpleNamespace(data=fake_response))
+
+    _client().embed(
+        model="embed-v4.0",
+        texts=["Hello world"],
+        input_type="search_document",
+        embedding_types=["float"],
+    )
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attrs = dict(spans[0].attributes or {})
+    assert attrs.pop(SpanAttributes.LLM_TOKEN_COUNT_PROMPT) == 2
+    assert attrs.pop(SpanAttributes.LLM_TOKEN_COUNT_TOTAL) == 2
+    assert not [key for key in attrs if key.startswith("llm.token_count")]
 
 
 def test_embed_extracts_text_from_structured_inputs(
