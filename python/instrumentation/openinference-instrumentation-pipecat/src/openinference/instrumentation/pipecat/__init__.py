@@ -4,7 +4,7 @@ import logging
 from typing import Any, Callable, Collection, Dict, Optional, Tuple
 
 from opentelemetry import trace as trace_api
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
+from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore[import-untyped,unused-ignore]
 from wrapt import wrap_function_wrapper
 
 from openinference.instrumentation import OITracer, TraceConfig
@@ -19,7 +19,7 @@ logger.setLevel(logging.INFO)
 __all__ = ["PipecatInstrumentor"]
 
 
-class PipecatInstrumentor(BaseInstrumentor):  # type: ignore
+class PipecatInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
     """
     An instrumentor for Pipecat pipelines.
 
