@@ -11,7 +11,9 @@ if TYPE_CHECKING:
     from beeai_framework.emitter import EventMeta
 
 from opentelemetry import trace as trace_api
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore[import-untyped,unused-ignore]
+from opentelemetry.instrumentation.instrumentor import (  # type: ignore[import-untyped,unused-ignore]
+    BaseInstrumentor,
+)
 
 from openinference.instrumentation import (
     OITracer,
