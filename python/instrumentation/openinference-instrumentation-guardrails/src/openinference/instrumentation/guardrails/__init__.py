@@ -4,7 +4,9 @@ from importlib import import_module, metadata
 from typing import Any, Collection
 
 from opentelemetry import trace as trace_api
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore[import-untyped,unused-ignore]
+from opentelemetry.instrumentation.instrumentor import (  # type: ignore[import-untyped,unused-ignore]
+    BaseInstrumentor,
+)
 from packaging.version import Version
 from wrapt import ObjectProxy, wrap_function_wrapper
 
