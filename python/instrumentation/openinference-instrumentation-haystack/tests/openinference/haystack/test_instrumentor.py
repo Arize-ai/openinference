@@ -105,7 +105,7 @@ class TestInstrumentor:
 
     # Ensure we're using the common OITracer from common openinference-instrumentation pkg
     def test_oitracer(self, setup_haystack_instrumentation: Any) -> None:
-        assert isinstance(HaystackInstrumentor()._tracer, OITracer)
+        assert isinstance(HaystackInstrumentor()._tracer, OITracer)  # type: ignore[no-untyped-call,unused-ignore]
 
 
 @pytest.mark.vcr
@@ -596,7 +596,7 @@ def test_async_pipeline_tool_calling_llm_span_has_expected_attributes(
 def test_instrument_and_uninstrument_methods_wrap_and_unwrap_expected_methods(
     tracer_provider: TracerProvider,
 ) -> None:
-    HaystackInstrumentor().instrument(tracer_provider=tracer_provider)
+    HaystackInstrumentor().instrument(tracer_provider=tracer_provider)  # type: ignore[no-untyped-call,unused-ignore]
 
     assert hasattr(Pipeline.run, "__wrapped__")
     assert hasattr(Pipeline._run_component, "__wrapped__")
@@ -605,7 +605,7 @@ def test_instrument_and_uninstrument_methods_wrap_and_unwrap_expected_methods(
     assert hasattr(AsyncPipeline.run_async_generator, "__wrapped__")
     assert hasattr(AsyncPipeline._run_component_async, "__wrapped__")
 
-    HaystackInstrumentor().uninstrument()
+    HaystackInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
 
     assert not hasattr(Pipeline.run, "__wrapped__")
     assert not hasattr(Pipeline._run_component, "__wrapped__")
