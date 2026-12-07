@@ -323,7 +323,7 @@ async def test_instrumentor_config_hiding_inputs(
     hide_input_text: bool,
     base64_image_max_length: int,
 ) -> None:
-    VertexAIInstrumentor().uninstrument()
+    VertexAIInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
     config = TraceConfig(
         hide_inputs=hide_inputs,
         hide_input_messages=hide_input_messages,
@@ -336,7 +336,7 @@ async def test_instrumentor_config_hiding_inputs(
     assert config.hide_input_images is hide_input_images
     assert config.hide_input_text is hide_input_text
     assert config.base64_image_max_length is base64_image_max_length
-    VertexAIInstrumentor().instrument(tracer_provider=tracer_provider, config=config)
+    VertexAIInstrumentor().instrument(tracer_provider=tracer_provider, config=config)  # type: ignore[no-untyped-call,unused-ignore]
     request = mock_generate_content_request
     response = mock_generate_content_response
     with ExitStack() as stack:
@@ -457,7 +457,7 @@ async def test_instrumentor_config_hiding_outputs(
     hide_output_messages: bool,
     hide_output_text: bool,
 ) -> None:
-    VertexAIInstrumentor().uninstrument()
+    VertexAIInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
     config = TraceConfig(
         hide_outputs=hide_outputs,
         hide_output_messages=hide_output_messages,
@@ -466,7 +466,7 @@ async def test_instrumentor_config_hiding_outputs(
     assert config.hide_outputs is hide_outputs
     assert config.hide_output_messages is hide_output_messages
     assert config.hide_output_text is hide_output_text
-    VertexAIInstrumentor().instrument(tracer_provider=tracer_provider, config=config)
+    VertexAIInstrumentor().instrument(tracer_provider=tracer_provider, config=config)  # type: ignore[no-untyped-call,unused-ignore]
     request = mock_generate_content_request
     response = mock_generate_content_response
     with ExitStack() as stack:
@@ -859,7 +859,7 @@ def test_finish_reason_values(
     span = next(
         s
         for s in spans
-        if s.attributes.get(OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.LLM.value  # type: ignore[union-attr]
+        if s.attributes.get(OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.LLM.value  # type: ignore[union-attr,unused-ignore]
     )
     attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
     assert attributes.get(LLM_FINISH_REASON) == finish_reason.name
@@ -895,7 +895,7 @@ def test_finish_reason_unspecified_value(
     span = next(
         s
         for s in spans
-        if s.attributes.get(OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.LLM.value  # type: ignore[union-attr]
+        if s.attributes.get(OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.LLM.value  # type: ignore[union-attr,unused-ignore]
     )
     attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
     assert LLM_FINISH_REASON not in attributes
@@ -938,7 +938,7 @@ def test_finish_reason_unknown_integer_value(
     span = next(
         s
         for s in spans
-        if s.attributes.get(OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.LLM.value  # type: ignore[union-attr]
+        if s.attributes.get(OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.LLM.value  # type: ignore[union-attr,unused-ignore]
     )
     attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
     assert attributes.get(LLM_FINISH_REASON) == str(unknown_value)
@@ -974,7 +974,7 @@ def test_finish_reason_intentionally_omitted(
     span = next(
         s
         for s in spans
-        if s.attributes.get(OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.LLM.value  # type: ignore[union-attr]
+        if s.attributes.get(OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.LLM.value  # type: ignore[union-attr,unused-ignore]
     )
     attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
     assert LLM_FINISH_REASON not in attributes
