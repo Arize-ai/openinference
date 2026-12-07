@@ -1,10 +1,11 @@
 import asyncio
 import gc
 import json
-from typing import Any, AsyncIterator, Dict, Iterator
+from typing import Any, AsyncGenerator, AsyncIterator, Dict, Generator, Iterator, cast
 
 import ollama
 import pytest
+from httpx import CloseError
 from ollama import ChatResponse, Message
 from ollama._client import AsyncClient, Client
 from opentelemetry import trace as trace_api
@@ -595,6 +596,54 @@ def test_chat_stream_error_keeps_partial_output(
         == "The sky "
     )
     assert SpanAttributes.OUTPUT_VALUE in attrs
+
+
+def test_chat_stream_close_error(
+    in_memory_span_exporter: InMemorySpanExporter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def stream_chunks(self: Any, *args: Any, **kwargs: Any) -> Iterator[ChatResponse]:
+        try:
+            yield ChatResponse(model=MODEL, message=Message(role="assistant", content="hi"))
+        finally:
+            raise CloseError("connection closed with an error")
+
+    monkeypatch.setattr(Client, "_request", stream_chunks)
+    stream = cast(
+        Generator[ChatResponse, None, None], ollama.Client().chat(model=MODEL, stream=True)
+    )
+    assert next(stream).message.content == "hi"
+    with pytest.raises(CloseError, match="connection closed with an error"):
+        stream.close()
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    assert span.status.status_code == trace_api.StatusCode.ERROR
+    assert any(event.name == "exception" for event in span.events)
+
+
+async def test_async_chat_stream_close_error(
+    in_memory_span_exporter: InMemorySpanExporter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def stream_chunks() -> AsyncIterator[ChatResponse]:
+        try:
+            yield ChatResponse(model=MODEL, message=Message(role="assistant", content="hi"))
+        finally:
+            raise CloseError("connection closed with an error")
+
+    async def request(self: Any, *args: Any, **kwargs: Any) -> AsyncIterator[ChatResponse]:
+        return stream_chunks()
+
+    monkeypatch.setattr(AsyncClient, "_request", request)
+    stream = cast(
+        AsyncGenerator[ChatResponse, None],
+        await ollama.AsyncClient().chat(model=MODEL, stream=True),
+    )
+    assert (await stream.__anext__()).message.content == "hi"
+    with pytest.raises(CloseError, match="connection closed with an error"):
+        await stream.aclose()
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    assert span.status.status_code == trace_api.StatusCode.ERROR
+    assert any(event.name == "exception" for event in span.events)
 
 
 def test_chat_stream_merges_thinking(
