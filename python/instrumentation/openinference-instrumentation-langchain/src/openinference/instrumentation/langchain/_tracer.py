@@ -1552,13 +1552,29 @@ def _get_attributes_from_message_content(
         return
     if type_ == "text":
         yield f"{MESSAGE_CONTENT_TYPE}", "text"
-        if text := content.pop("text"):
+        if text := content.pop("text", None):
             yield f"{MESSAGE_CONTENT_TEXT}", text
     elif type_ == "image_url":
         yield f"{MESSAGE_CONTENT_TYPE}", "image"
-        if image := content.pop("image_url"):
+        if image := content.pop("image_url", None):
             for key, value in _get_attributes_from_image(image):
                 yield f"{MESSAGE_CONTENT_IMAGE}.{key}", value
+    elif type_ == "thinking":
+        yield f"{MESSAGE_CONTENT_TYPE}", "reasoning"
+        if thinking := content.pop("thinking", None):
+            yield f"{MESSAGE_CONTENT_TEXT}", thinking
+        if signature := content.pop("signature", None):
+            yield f"{MESSAGE_CONTENT_SIGNATURE}", signature
+    elif type_ == "redacted_thinking":
+        yield f"{MESSAGE_CONTENT_TYPE}", "reasoning"
+        if data := content.pop("data", None):
+            yield f"{MESSAGE_CONTENT_DATA}", data
+    elif type_ == "reasoning":
+        yield f"{MESSAGE_CONTENT_TYPE}", "reasoning"
+        if reasoning := content.pop("reasoning", None) or content.pop("text", None):
+            yield f"{MESSAGE_CONTENT_TEXT}", reasoning
+        if signature := content.pop("signature", None):
+            yield f"{MESSAGE_CONTENT_SIGNATURE}", signature
 
 
 def _get_attributes_from_image(
@@ -1608,7 +1624,9 @@ LLM_TOKEN_COUNT_PROMPT_DETAILS_AUDIO = SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DET
 LLM_TOKEN_COUNT_TOTAL = SpanAttributes.LLM_TOKEN_COUNT_TOTAL
 MESSAGE_CONTENT = MessageAttributes.MESSAGE_CONTENT
 MESSAGE_CONTENTS = MessageAttributes.MESSAGE_CONTENTS
+MESSAGE_CONTENT_DATA = MessageContentAttributes.MESSAGE_CONTENT_DATA
 MESSAGE_CONTENT_IMAGE = MessageContentAttributes.MESSAGE_CONTENT_IMAGE
+MESSAGE_CONTENT_SIGNATURE = MessageContentAttributes.MESSAGE_CONTENT_SIGNATURE
 MESSAGE_CONTENT_TEXT = MessageContentAttributes.MESSAGE_CONTENT_TEXT
 MESSAGE_CONTENT_TYPE = MessageContentAttributes.MESSAGE_CONTENT_TYPE
 MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON = MessageAttributes.MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON
