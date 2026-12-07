@@ -616,4 +616,68 @@ describe("AnthropicInstrumentation - other Messages methods", () => {
       expect(toolSpan.attributes[OUTPUT_VALUE]).toBe("noon");
     });
   });
+
+  describe("beta.messages.thread", () => {
+    it("ends the LLM span for a streamed thread turn", async () => {
+      const client = new Anthropic({
+        apiKey: "fake-api-key",
+        fetch: sequenceFetch([
+          () =>
+            new Response(
+              toSSE([
+                messageStart(),
+                { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+                {
+                  type: "content_block_delta",
+                  index: 0,
+                  delta: { type: "text_delta", text: "It is sunny." },
+                },
+                { type: "content_block_stop", index: 0 },
+                messageDelta(),
+                { type: "message_stop" },
+              ]),
+              {
+                status: 200,
+                headers: { "content-type": "text/event-stream" },
+              },
+            ),
+        ]),
+      });
+
+      const thread = client.beta.messages.thread({
+        model: request.model,
+        max_tokens: request.max_tokens,
+      });
+      const stream = thread.stream(request.messages);
+      await stream.finalMessage();
+
+      await waitForSpans(1);
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      const [llm] = byKind(spans, OpenInferenceSpanKind.LLM);
+      expect(llm.status.code).toBe(SpanStatusCode.OK);
+    });
+
+    it("records output for a non-streaming thread turn", async () => {
+      const client = new Anthropic({
+        apiKey: "fake-api-key",
+        fetch: sequenceFetch([() => jsonResponse(finalMessage)]),
+      });
+
+      const thread = client.beta.messages.thread({
+        model: request.model,
+        max_tokens: request.max_tokens,
+      });
+      await thread.send(request.messages);
+
+      await waitForSpans(1);
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      const [llm] = byKind(spans, OpenInferenceSpanKind.LLM);
+      expect(llm.status.code).toBe(SpanStatusCode.OK);
+      expect(
+        llm.attributes[`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_CONTENTS}.0.${MESSAGE_CONTENT_TEXT}`],
+      ).toBe("It is sunny in Paris.");
+    });
+  });
 });

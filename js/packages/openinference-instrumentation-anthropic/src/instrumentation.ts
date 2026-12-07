@@ -744,6 +744,22 @@ function traceAnthropicAPIPromise<T>({
       };
     };
 
+    // Wrap _responseProps() (used by @anthropic-ai/sdk 1.x BetaMessageThread)
+    // so streamed thread turns end their LLM span when the thread reads the
+    // response props and parses the stream on its own promise. Non-streaming
+    // turns still await the original request, so their parse path ends the span.
+    if (hasResponseProps(wrappedPromise)) {
+      const rawResponseProps = wrappedPromise._responseProps.bind(wrappedPromise);
+      wrappedPromise._responseProps = async () => {
+        const props = await rawResponseProps();
+        if (props.options?.stream) {
+          span.setStatus({ code: SpanStatusCode.OK });
+          endSpan();
+        }
+        return props;
+      };
+    }
+
     return context.bind(execContext, wrappedPromise);
   }
 
@@ -774,6 +790,18 @@ function isPatchOf<Method extends (...args: never[]) => unknown>(
  */
 function hasThenUnwrap<T>(promise: PromiseLike<T>): promise is APIPromise<T> {
   return "_thenUnwrap" in promise && typeof promise._thenUnwrap === "function";
+}
+
+type APIPromiseWithResponseProps<T> = APIPromise<T> & {
+  _responseProps: () => Promise<{ options?: { stream?: boolean } }>;
+};
+
+/**
+ * True when an APIPromise exposes the internal `_responseProps` helper used by
+ * SDK 1.x `BetaMessageThread` to inspect response headers before streaming.
+ */
+function hasResponseProps<T>(promise: APIPromise<T>): promise is APIPromiseWithResponseProps<T> {
+  return "_responseProps" in promise && typeof promise._responseProps === "function";
 }
 
 /**
