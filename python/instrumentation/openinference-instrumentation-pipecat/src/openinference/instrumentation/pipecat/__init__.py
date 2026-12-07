@@ -4,7 +4,9 @@ import logging
 from typing import Any, Callable, Collection, Dict, Optional, Tuple
 
 from opentelemetry import trace as trace_api
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore[import-untyped,unused-ignore]
+from opentelemetry.instrumentation.instrumentor import (  # type: ignore[import-untyped,unused-ignore]
+    BaseInstrumentor,
+)
 from wrapt import wrap_function_wrapper
 
 from openinference.instrumentation import OITracer, TraceConfig
