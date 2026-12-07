@@ -4,7 +4,7 @@ from importlib import import_module, metadata
 from typing import Any, Collection
 
 from opentelemetry import trace as trace_api
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
+from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore[import-untyped,unused-ignore]
 from packaging.version import Version
 from wrapt import ObjectProxy, wrap_function_wrapper
 
@@ -34,7 +34,7 @@ class _Contextvars(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unus
         return contextvars.copy_context()
 
 
-class GuardrailsInstrumentor(BaseInstrumentor):  # type: ignore
+class GuardrailsInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
     """An instrumentor for the Guardrails framework."""
 
     __slots__ = (
