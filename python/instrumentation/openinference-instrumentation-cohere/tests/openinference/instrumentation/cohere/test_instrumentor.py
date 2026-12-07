@@ -109,9 +109,9 @@ def tracer_provider(in_memory_span_exporter: InMemorySpanExporter) -> TracerProv
 
 @pytest.fixture(autouse=True)
 def instrument(tracer_provider: TracerProvider) -> Iterator[None]:
-    CohereInstrumentor().instrument(tracer_provider=tracer_provider)
+    CohereInstrumentor().instrument(tracer_provider=tracer_provider)  # type: ignore[no-untyped-call,unused-ignore]
     yield
-    CohereInstrumentor().uninstrument()
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
 
 
 def _client() -> "cohere.ClientV2":
@@ -168,7 +168,7 @@ def _raw_async_stream(events: "List[Any]") -> Any:
 
 
 def test_oitracer() -> None:
-    assert isinstance(CohereInstrumentor()._tracer, OITracer)
+    assert isinstance(CohereInstrumentor()._tracer, OITracer)  # type: ignore[no-untyped-call,unused-ignore]
 
 
 def test_entrypoint_for_opentelemetry_instrument() -> None:
@@ -426,8 +426,8 @@ def test_trace_config_masking(
     monkeypatch.setattr(
         RawV2Client, "chat", lambda self, **k: SimpleNamespace(data=_text_response())
     )
-    CohereInstrumentor().uninstrument()
-    CohereInstrumentor().instrument(
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    CohereInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
         tracer_provider=tracer_provider,
         config=TraceConfig(hide_inputs=True, hide_outputs=True),
     )
@@ -462,8 +462,8 @@ def test_rerank_trace_config_masking(
         "rerank",
         lambda self, **kwargs: SimpleNamespace(data=_rerank_response()),
     )
-    CohereInstrumentor().uninstrument()
-    CohereInstrumentor().instrument(
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    CohereInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
         tracer_provider=tracer_provider,
         config=TraceConfig(hide_inputs=True, hide_outputs=True),
     )
@@ -1285,8 +1285,8 @@ def test_embed_trace_config_masks_text_and_vectors(
         embeddings=EmbedByTypeResponseEmbeddings(float_=[[0.1, 0.2, 0.3]]),
     )
     monkeypatch.setattr(RawV2Client, "embed", lambda self, **k: SimpleNamespace(data=fake_response))
-    CohereInstrumentor().uninstrument()
-    CohereInstrumentor().instrument(
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    CohereInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
         tracer_provider=tracer_provider,
         config=TraceConfig(hide_embeddings_vectors=True, hide_embeddings_text=True),
     )
