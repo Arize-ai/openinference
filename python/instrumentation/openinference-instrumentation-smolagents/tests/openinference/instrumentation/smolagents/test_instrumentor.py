@@ -139,10 +139,13 @@ class TestInstrumentor:
 
     # Ensure we're using the common OITracer from common openinference-instrumentation pkg
     def test_oitracer(self) -> None:
-        assert isinstance(SmolagentsInstrumentor()._tracer, OITracer)
+        assert isinstance(
+            SmolagentsInstrumentor()._tracer,  # type: ignore[no-untyped-call,unused-ignore]
+            OITracer,
+        )
 
     def test_uninstrument_restores_generate_on_models_that_inherit_it(self) -> None:
-        SmolagentsInstrumentor().uninstrument()
+        SmolagentsInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
         # These models inherit `generate` instead of defining their own, so once
         # uninstrumented they must resolve to their parent's original method again
         # rather than keep a wrapper that still creates LLM spans.
