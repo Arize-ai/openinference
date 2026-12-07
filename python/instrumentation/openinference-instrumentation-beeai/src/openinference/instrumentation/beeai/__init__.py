@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from beeai_framework.emitter import EventMeta
 
 from opentelemetry import trace as trace_api
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
+from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore[import-untyped,unused-ignore]
 
 from openinference.instrumentation import (
     OITracer,
@@ -31,7 +31,7 @@ except PackageNotFoundError:
     __version__ = "unknown"
 
 
-class BeeAIInstrumentor(BaseInstrumentor):  # type: ignore
+class BeeAIInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
     __slots__ = ("_tracer", "_cleanup", "_processes", "_processes_deps")
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
