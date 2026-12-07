@@ -6,6 +6,7 @@ Support TanStack AI 1.x. The package now requires `@tanstack/ai` 1.5.0 or later;
 
 - LLM spans record the tool name of the model's tool calls again (the 1.x stream chunks renamed the field the middleware read). They also record the input tool calls, tool results, tool definitions and the model settings from `modelOptions`. Token counts include cached prompt tokens.
 - LLM spans record the requested model as `llm.request.model_name` and the model that answered as `llm.response.model_name`.
+- A structured-output model call (`chat()` with an `outputSchema`) gets an LLM span.
 - The AGENT span sets `session.id` from the TanStack `threadId`, unless a session id is already set on the OpenInference context. A subagent's AGENT span records its name as `agent.name`.
 - TOOL spans are active while the tool runs, so spans created inside a tool, including a child agent's `chat()` run, nest under the TOOL span. This includes tool calls that TanStack resumes from the conversation, such as an approved tool call.
 - A run that pauses at an interrupt, such as a tool call that waits for approval, ends its spans. The resumed run gets its own AGENT span.

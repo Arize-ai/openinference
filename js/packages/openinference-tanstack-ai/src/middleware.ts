@@ -142,11 +142,13 @@ function endOpenToolSpans({
  * waiting for approval.
  *
  * The last chunk of a paused run is a `RUN_FINISHED` with an `interrupt`
- * outcome. TanStack calls `onFinish` after it for a pending tool call, but no
- * terminal hook for an `onInterruptBoundary` pause, so the spans are ended at
- * the chunk. Resuming starts a new `chat()` run, which gets its own AGENT
- * span. A model call that was opened but not sent before the pause ends with
- * an unset status.
+ * outcome, and the spans are ended at that chunk. TanStack versions before
+ * 1.10 call no terminal hook after an `onInterruptBoundary` pause, so this is
+ * the only place those spans end. From 1.10, `onFinish` runs after every
+ * pause, but it would end a tool call that paused for input as an error;
+ * here it ends with an unset status. Resuming starts a new `chat()` run, which
+ * gets its own AGENT span. A model call that was opened but not sent before
+ * the pause also ends with an unset status.
  *
  * @param params - The paused run.
  * @param params.state - The spans of the run.

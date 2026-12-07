@@ -1,5 +1,5 @@
 import { context, SpanKind, trace, type Tracer } from "@opentelemetry/api";
-import { suppressTracing } from "@opentelemetry/core";
+import { hrTimeToNanoseconds, suppressTracing } from "@opentelemetry/core";
 import {
   InMemorySpanExporter,
   SimpleSpanProcessor,
@@ -95,6 +95,27 @@ function getOnlySpanOfKind(kind: OpenInferenceSpanKind): ReadableSpan {
  */
 function getParentSpanId(span: ReadableSpan): string | undefined {
   return span.parentSpanId;
+}
+
+/**
+ * Checks that a model call's LLM span ended with an OK status before the
+ * TOOL span of the tool call it asked for started.
+ *
+ * @param params - The two spans.
+ * @param params.llmSpan - The LLM span of the model call.
+ * @param params.toolSpan - The TOOL span of the tool call.
+ */
+function expectEndedBeforeToolStarted({
+  llmSpan,
+  toolSpan,
+}: {
+  llmSpan: ReadableSpan | undefined;
+  toolSpan: ReadableSpan;
+}) {
+  expect(llmSpan?.status.code).toBe(1);
+  expect(hrTimeToNanoseconds(llmSpan!.endTime)).toBeLessThanOrEqual(
+    hrTimeToNanoseconds(toolSpan.startTime),
+  );
 }
 
 /**
@@ -233,6 +254,8 @@ describe("openInferenceMiddleware", () => {
         JSON.stringify({ city: "Paris" }),
     });
 
+    expectEndedBeforeToolStarted({ llmSpan: firstLLMSpan, toolSpan });
+
     expect(toolSpan.name).toBe("ai.tool get_weather");
     expect(getParentSpanId(toolSpan)).toBe(agentSpan.spanContext().spanId);
     expect(toolSpan.attributes).toMatchObject({
@@ -256,6 +279,60 @@ describe("openInferenceMiddleware", () => {
     expect(inputMessage(2, SemanticConventions.MESSAGE_TOOL_CALL_ID)).toBe("call-1");
     expect(secondLLMSpan?.attributes[SemanticConventions.OUTPUT_VALUE]).toBe(
       "It is sunny in Paris.",
+    );
+  });
+
+  it("ends the LLM span before the tool runs when the adapter reports no usage", async () => {
+    const adapter = fakeText();
+    adapter.setResponses([
+      { toolCalls: [{ name: "get_weather", input: { city: "Paris" } }] },
+      { text: "Sunny." },
+    ]);
+    const fakeChatStream = adapter.chatStream.bind(adapter);
+    adapter.chatStream = async function* (options) {
+      for await (const chunk of fakeChatStream(options)) {
+        yield chunk.type === "RUN_FINISHED" ? { ...chunk, usage: undefined } : chunk;
+      }
+    };
+
+    await drain(
+      chat({
+        adapter,
+        threadId: "thread-1",
+        messages: USER_MESSAGES,
+        tools: [weatherTool],
+        middleware: [openInferenceMiddleware({ tracer })],
+      }),
+    );
+
+    const [firstLLMSpan] = getSpansOfKind(OpenInferenceSpanKind.LLM);
+    expectEndedBeforeToolStarted({
+      llmSpan: firstLLMSpan,
+      toolSpan: getOnlySpanOfKind(OpenInferenceSpanKind.TOOL),
+    });
+    expect(firstLLMSpan?.attributes[SemanticConventions.LLM_TOKEN_COUNT_PROMPT]).toBeUndefined();
+  });
+
+  it("traces a structured-output model call as an LLM span", async () => {
+    const adapter = fakeText();
+    adapter.setResponses([{ text: JSON.stringify({ city: "Paris" }) }]);
+
+    const result = await chat({
+      adapter,
+      threadId: "thread-1",
+      messages: USER_MESSAGES,
+      outputSchema: z.object({ city: z.string() }),
+      middleware: [openInferenceMiddleware({ tracer })],
+    });
+
+    expect(result).toEqual({ city: "Paris" });
+    const llmSpan = getOnlySpanOfKind(OpenInferenceSpanKind.LLM);
+    expect(getParentSpanId(llmSpan)).toBe(
+      getOnlySpanOfKind(OpenInferenceSpanKind.AGENT).spanContext().spanId,
+    );
+    expect(llmSpan.status.code).toBe(1);
+    expect(llmSpan.attributes[SemanticConventions.OUTPUT_VALUE]).toBe(
+      JSON.stringify({ city: "Paris" }),
     );
   });
 
@@ -290,15 +367,16 @@ describe("openInferenceMiddleware", () => {
       name: "research",
       description: "Ask the research agent",
       inputSchema: z.object({ topic: z.string() }),
-    }).server(async ({ topic }) =>
-      chat({
+    }).server(async ({ topic }) => {
+      const { text } = await chat({
         adapter: childAdapter,
         threadId: "thread-1",
         messages: [{ role: "user", content: topic }],
         stream: false,
         middleware: [openInferenceMiddleware({ tracer })],
-      }),
-    );
+      });
+      return text;
+    });
 
     const adapter = fakeText({ model: "parent-model" });
     adapter.setResponses([
@@ -467,6 +545,35 @@ describe("openInferenceMiddleware", () => {
     expect(agentSpan.attributes[SemanticConventions.OUTPUT_VALUE]).toBe("Let me check.");
     expect(agentSpan.attributes["tanstack.ai.duration_ms"]).toBe(250);
     expect(getOnlySpanOfKind(OpenInferenceSpanKind.LLM).ended).toBe(true);
+  });
+
+  it("ends a tool that pauses for user input with an unset status", async () => {
+    const formTool = toolDefinition({
+      name: "book_trip",
+      description: "Book a trip after the user fills in a form",
+      inputSchema: z.object({ city: z.string() }),
+    }).server(async () => {
+      throw Object.assign(new Error("Input required"), {
+        name: "MCPInputRequiredError",
+        kind: "form",
+        request: { message: "Which dates?" },
+      });
+    });
+    const adapter = fakeText();
+    adapter.setResponses([{ toolCalls: [{ name: "book_trip", input: { city: "Paris" } }] }]);
+
+    await drain(
+      chat({
+        adapter,
+        threadId: "thread-1",
+        messages: USER_MESSAGES,
+        tools: [formTool],
+        middleware: [openInferenceMiddleware({ tracer })],
+      }),
+    );
+
+    expect(getOnlySpanOfKind(OpenInferenceSpanKind.TOOL).status.code).toBe(0);
+    expect(getOnlySpanOfKind(OpenInferenceSpanKind.AGENT).status.code).toBe(1);
   });
 
   it("traces no TOOL span for a client tool", async () => {

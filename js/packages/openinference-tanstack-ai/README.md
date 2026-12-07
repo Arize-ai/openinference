@@ -159,15 +159,16 @@ const researchTool = toolDefinition({
   name: "research",
   description: "Ask the research agent",
   inputSchema: z.object({ topic: z.string() }),
-}).server(async ({ topic }) =>
-  chat({
+}).server(async ({ topic }) => {
+  const { text } = await chat({
     adapter: openaiText("gpt-4o-mini"),
     threadId: conversationId,
     messages: [{ role: "user", content: topic }],
     stream: false,
     middleware: [openInferenceMiddleware()],
-  }),
-);
+  });
+  return text;
+});
 ```
 
 ### Provider SDK spans
