@@ -5,6 +5,11 @@ from opentelemetry import trace as trace_api
 from opentelemetry.util.types import Attributes
 
 logger = logging.getLogger(__name__)
+
+# Room left for attributes written after finish_tracing, such as the gen_ai.* keys
+# the GenAI semconv bridge adds in OpenInferenceSpan.end(). On SDKs that evict the
+# oldest key, those writes would otherwise push out the core attributes set first.
+_RESERVED_ATTRIBUTE_SLOTS = 16
 logger.addHandler(logging.NullHandler())
 
 
@@ -97,7 +102,7 @@ def _get_attribute_count_limit(span: Any) -> Optional[int]:
     except Exception:
         logger.debug("Failed to read the span attribute count limit", exc_info=True)
         return None
-    return limit if isinstance(limit, int) else None
+    return max(0, limit - _RESERVED_ATTRIBUTE_SLOTS) if isinstance(limit, int) else None
 
 
 def _has_room(span: Any, key: str, limit: int) -> bool:

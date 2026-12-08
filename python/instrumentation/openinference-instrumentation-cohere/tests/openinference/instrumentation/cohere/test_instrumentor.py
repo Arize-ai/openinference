@@ -32,7 +32,7 @@ from cohere.v2.types import (
     V2RerankResponse,
     V2RerankResponseResultsItem,
 )
-from opentelemetry.sdk.trace import SpanLimits, TracerProvider
+from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
@@ -1586,8 +1586,8 @@ def test_rerank_keeps_core_attributes_when_documents_exceed_span_limit(
     assert attrs[RerankerAttributes.RERANKER_MODEL_NAME] == "rerank-v3.5"
     assert attrs[RerankerAttributes.RERANKER_TOP_K] == len(documents)
     assert attrs[SpanAttributes.SESSION_ID] == "rerank-many-documents"
-    # The span is full, and what gave way is the documents, lowest-ranked first.
-    assert len(attrs) == SpanLimits().max_span_attributes
+    # Nothing was left to the SDK to drop; what gave way is the documents, lowest-ranked first.
+    assert span.dropped_attributes == 0
     output_document = f"{RerankerAttributes.RERANKER_OUTPUT_DOCUMENTS}.0"
     assert attrs[f"{output_document}.{DocumentAttributes.DOCUMENT_CONTENT}"] == "Document 149"
     assert (
@@ -1620,8 +1620,8 @@ def test_chat_keeps_core_attributes_when_messages_exceed_span_limit(
         attrs[f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"]
     )
     assert attrs[SpanAttributes.LLM_TOKEN_COUNT_TOTAL] == 38
-    # The span is full, and what gave way is input messages, not core attributes.
-    assert len(attrs) == SpanLimits().max_span_attributes
+    # Nothing was left to the SDK to drop; what gave way is input messages.
+    assert span.dropped_attributes == 0
     kept_messages = [
         key for key in attrs if key.startswith(f"{SpanAttributes.LLM_INPUT_MESSAGES}.")
     ]
@@ -1630,6 +1630,38 @@ def test_chat_keeps_core_attributes_when_messages_exceed_span_limit(
     last_message = f"{SpanAttributes.LLM_INPUT_MESSAGES}.{message_count - 1}"
     assert attrs[f"{last_message}.{MessageAttributes.MESSAGE_CONTENT}"] == "Message 99"
     assert f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}" not in attrs
+
+
+def test_chat_keeps_core_attributes_with_genai_semconv_when_messages_exceed_span_limit(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The GenAI bridge adds its gen_ai.* keys in OpenInferenceSpan.end(), after the
+    # span is full of input messages. They must not push out the core attributes
+    # (oldest-first eviction) nor be dropped themselves (newest-dropped policy).
+    monkeypatch.setattr(
+        RawV2Client, "chat", lambda self, **k: SimpleNamespace(data=_text_response())
+    )
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    CohereInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
+        tracer_provider=tracer_provider,
+        config=TraceConfig(enable_genai_semconv=True),
+    )
+    messages = [_user_message(f"Message {index}") for index in range(100)]
+
+    with using_attributes(session_id="chat-many-messages"):
+        _client().chat(model="command-a-03-2025", messages=messages)
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert span.dropped_attributes == 0
+    assert attrs[SpanAttributes.OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.LLM.value
+    assert attrs[SpanAttributes.LLM_MODEL_NAME] == "command-a-03-2025"
+    assert attrs[SpanAttributes.SESSION_ID] == "chat-many-messages"
+    assert SpanAttributes.INPUT_VALUE in attrs
+    assert SpanAttributes.OUTPUT_VALUE in attrs
+    assert attrs["gen_ai.request.model"] == "command-a-03-2025"
 
 
 def test_chat_keeps_invocation_parameters_when_tools_exceed_span_limit(
@@ -1666,8 +1698,8 @@ def test_chat_keeps_invocation_parameters_when_tools_exceed_span_limit(
     assert attrs[SpanAttributes.OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.LLM.value
     assert attrs[SpanAttributes.LLM_MODEL_NAME] == "command-a-03-2025"
     assert json.loads(str(attrs[SpanAttributes.LLM_INVOCATION_PARAMETERS])) == {"temperature": 0.5}
-    # The span is full, and what gave way is the tool schemas.
-    assert len(attrs) == SpanLimits().max_span_attributes
+    # Nothing was left to the SDK to drop; what gave way is the tool schemas.
+    assert span.dropped_attributes == 0
     kept_tools = [key for key in attrs if key.startswith(f"{SpanAttributes.LLM_TOOLS}.")]
     assert 0 < len(kept_tools) < tool_count
 
