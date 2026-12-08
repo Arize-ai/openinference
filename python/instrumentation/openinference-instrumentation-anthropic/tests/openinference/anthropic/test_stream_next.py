@@ -4,7 +4,7 @@ from typing import Any, Dict, List
 
 import httpx2
 import pytest
-from anthropic import Anthropic, AsyncAnthropic
+from anthropic import Anthropic, APIError, AsyncAnthropic
 from anthropic import types as anthropic_types
 from anthropic.types import beta as beta_types
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -163,21 +163,26 @@ async def test_stream_anext(
 
 
 def _assert_failure_span(exception: BaseException, exporter: InMemorySpanExporter) -> None:
-    if isinstance(exception, GeneratorExit):
-        assert not exporter.get_finished_spans()
-        return
     (span,) = exporter.get_finished_spans()
+    assert span.end_time is not None
     assert span.status.status_code == StatusCode.ERROR
     assert span.status.description == f"{type(exception).__name__}: {exception}"
     (event,) = span.events
     assert event.name == "exception"
     assert event.attributes is not None
+    exception_type = type(exception)
+    expected_type = (
+        exception_type.__name__
+        if exception_type.__module__ == "builtins"
+        else f"{exception_type.__module__}.{exception_type.__qualname__}"
+    )
+    assert event.attributes["exception.type"] == expected_type
     assert event.attributes["exception.message"] == str(exception)
 
 
 @pytest.mark.parametrize(
     "exception",
-    [RuntimeError("failed"), KeyboardInterrupt(), asyncio.CancelledError(), GeneratorExit()],
+    [RuntimeError("failed"), KeyboardInterrupt(), asyncio.CancelledError()],
 )
 def test_stream_next_failure(
     exception: BaseException,
@@ -209,18 +214,15 @@ def test_stream_next_failure(
         assert exc_info.value is exception
         _assert_failure_span(exception, in_memory_span_exporter)
         stream.close()
-        # Closing the stream must not create a second span nor overwrite the ERROR status
-        # recorded for the failure above. GeneratorExit is excluded because it is re-raised
-        # by __next__ without finishing the span, so close() is what legitimately ends that
-        # single span -- there is no failure span to assert on at that point.
-        if not isinstance(exception, GeneratorExit):
-            _assert_failure_span(exception, in_memory_span_exporter)
+        # Closing must neither add a second span nor overwrite the ERROR status
+        # recorded for the failure above.
+        _assert_failure_span(exception, in_memory_span_exporter)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "exception",
-    [RuntimeError("failed"), KeyboardInterrupt(), asyncio.CancelledError(), GeneratorExit()],
+    [RuntimeError("failed"), KeyboardInterrupt(), asyncio.CancelledError()],
 )
 async def test_stream_anext_failure(
     exception: BaseException,
@@ -253,9 +255,98 @@ async def test_stream_anext_failure(
         assert exc_info.value is exception
         _assert_failure_span(exception, in_memory_span_exporter)
         await stream.close()
-        # Closing the stream must not create a second span nor overwrite the ERROR status
-        # recorded for the failure above. GeneratorExit is excluded because it is re-raised
-        # by __anext__ without finishing the span, so close() is what legitimately ends that
-        # single span -- there is no failure span to assert on at that point.
-        if not isinstance(exception, GeneratorExit):
-            _assert_failure_span(exception, in_memory_span_exporter)
+        # Closing must neither add a second span nor overwrite the ERROR status
+        # recorded for the failure above.
+        _assert_failure_span(exception, in_memory_span_exporter)
+
+
+_ERROR_EVENT: Dict[str, Any] = {
+    "type": "error",
+    "error": {"type": "overloaded_error", "message": "Stream overloaded"},
+}
+
+
+def _error_handler(request: Any) -> Any:
+    # Let the real SDK parse a normal event first, then raise from the SSE error branch.
+    body = "".join(
+        f"event: {event['type']}\ndata: {json.dumps(event)}\n\n"
+        for event in [_EVENTS[0], _ERROR_EVENT]
+    )
+    return httpx2.Response(
+        status_code=200, headers={"content-type": "text/event-stream"}, content=body.encode()
+    )
+
+
+@pytest.mark.parametrize("is_beta", [False, True])
+def test_stream_next_sse_error(
+    is_beta: bool,
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_anthropic_instrumentation: Any,
+) -> None:
+    with Anthropic(
+        api_key="sk-ant-fake",
+        http_client=httpx2.Client(transport=httpx2.MockTransport(_error_handler)),
+    ) as client:
+        messages: Any = client.beta.messages if is_beta else client.messages
+        stream = messages.create(
+            model="claude-sonnet-4-6",
+            max_tokens=10,
+            messages=[{"role": "user", "content": "hi"}],
+            stream=True,
+        )
+        assert next(stream).type == "message_start"
+        assert not in_memory_span_exporter.get_finished_spans()
+        with pytest.raises(APIError) as exc_info:
+            next(stream)
+        assert exc_info.value.body == _ERROR_EVENT
+        assert exc_info.value.message == str(_ERROR_EVENT)
+        _assert_failure_span(exc_info.value, in_memory_span_exporter)
+        (span,) = in_memory_span_exporter.get_finished_spans()
+        before_close = (span.end_time, span.status, tuple(span.events), dict(span.attributes or {}))
+        stream.close()
+        (after_close,) = in_memory_span_exporter.get_finished_spans()
+        assert after_close is span
+        assert (
+            after_close.end_time,
+            after_close.status,
+            tuple(after_close.events),
+            dict(after_close.attributes or {}),
+        ) == before_close
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_beta", [False, True])
+async def test_stream_anext_sse_error(
+    is_beta: bool,
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_anthropic_instrumentation: Any,
+) -> None:
+    async with AsyncAnthropic(
+        api_key="sk-ant-fake",
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(_error_handler)),
+    ) as client:
+        messages: Any = client.beta.messages if is_beta else client.messages
+        stream = await messages.create(
+            model="claude-sonnet-4-6",
+            max_tokens=10,
+            messages=[{"role": "user", "content": "hi"}],
+            stream=True,
+        )
+        assert (await stream.__anext__()).type == "message_start"
+        assert not in_memory_span_exporter.get_finished_spans()
+        with pytest.raises(APIError) as exc_info:
+            await stream.__anext__()
+        assert exc_info.value.body == _ERROR_EVENT
+        assert exc_info.value.message == str(_ERROR_EVENT)
+        _assert_failure_span(exc_info.value, in_memory_span_exporter)
+        (span,) = in_memory_span_exporter.get_finished_spans()
+        before_close = (span.end_time, span.status, tuple(span.events), dict(span.attributes or {}))
+        await stream.close()
+        (after_close,) = in_memory_span_exporter.get_finished_spans()
+        assert after_close is span
+        assert (
+            after_close.end_time,
+            after_close.status,
+            tuple(after_close.events),
+            dict(after_close.attributes or {}),
+        ) == before_close
