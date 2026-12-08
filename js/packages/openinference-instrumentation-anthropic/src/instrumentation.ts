@@ -747,12 +747,13 @@ function traceAnthropicAPIPromise<T>({
     // SDK 1.x message threads (and `beta.messages.toolRunner()` on top of
     // them) read a streaming reply through `_responseProps()` and parse it on
     // a promise of their own, so the parse path above never runs for it.
+    // The span ends once the response headers are in. The body is read later,
+    // so the status is left unset rather than reported as OK.
     const rawResponseProps: unknown = Reflect.get(wrappedPromise, "_responseProps");
     if (typeof rawResponseProps === "function") {
       Reflect.set(wrappedPromise, "_responseProps", async () => {
         const props: unknown = await Reflect.apply(rawResponseProps, wrappedPromise, []);
         if (isStreamingResponseProps(props)) {
-          span.setStatus({ code: SpanStatusCode.OK });
           endSpan();
         }
         return props;
