@@ -1,5 +1,19 @@
 # @arizeai/openinference-instrumentation-anthropic
 
+## 1.0.8
+
+### Patch Changes
+
+- 0d1c599: End the LLM span of each streamed turn of an `@anthropic-ai/sdk` 1.x message thread, which streaming `beta.messages.toolRunner()` runs use. These spans end once the response headers arrive and carry the request attributes only: their status is left unset, and the output messages and token counts of the streamed reply are not recorded yet.
+
+## 1.0.7
+
+### Patch Changes
+
+- Updated dependencies [2d10c59]
+  - @arizeai/openinference-semantic-conventions@2.18.1
+  - @arizeai/openinference-core@2.9.2
+
 ## 1.0.6
 
 ### Patch Changes

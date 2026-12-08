@@ -1,5 +1,14 @@
 # @arizeai/openinference-instrumentation-langchain-v0
 
+## 0.1.11
+
+### Patch Changes
+
+- 334f15f: Record LangChain usage metadata `input_token_details.cache_creation` as `llm.token_count.prompt_details.cache_write`, matching the Python instrumentation. Cache read and audio input token details were already recorded.
+- Updated dependencies [2d10c59]
+  - @arizeai/openinference-semantic-conventions@2.18.1
+  - @arizeai/openinference-core@2.9.2
+
 ## 0.1.10
 
 ### Patch Changes

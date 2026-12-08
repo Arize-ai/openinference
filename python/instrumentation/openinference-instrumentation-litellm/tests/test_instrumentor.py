@@ -302,6 +302,31 @@ def test_completion_does_not_record_proxy_server_request(
     )
 
 
+def test_completion_does_not_record_credential_arguments(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+) -> None:
+    in_memory_span_exporter.clear()
+
+    litellm.completion(
+        model="gpt-3.5-turbo",
+        messages=[{"content": "What's the capital of China?", "role": "user"}],
+        mock_response="Beijing",
+        aws_access_key_id="AKIAEXAMPLE",
+        aws_secret_access_key="aws-secret",
+        aws_session_token="aws-session",
+        azure_ad_token="ad-token",
+        vertex_credentials='{"private_key": "pk"}',
+        extra_headers={"Authorization": "Bearer header-secret"},
+    )
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(cast(Mapping[str, AttributeValue], spans[0].attributes))
+    assert attributes.get(SpanAttributes.LLM_INVOCATION_PARAMETERS) == json.dumps(
+        {"model": "gpt-3.5-turbo", "mock_response": "Beijing"}
+    )
+
+
 def test_completion_with_tool_calls(
     in_memory_span_exporter: InMemorySpanExporter,
     setup_litellm_instrumentation: Any,
@@ -2420,6 +2445,44 @@ def test_completion_image_support(
     assert span.status.status_code == StatusCode.OK
 
 
+def test_completion_image_url_as_string(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+) -> None:
+    # LiteLLM accepts `image_url` as a plain URL string as well as `{"url": ...}`.
+    in_memory_span_exporter.clear()
+
+    input_messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "What's in this image?"},
+                {"type": "image_url", "image_url": "https://dummy_image.jpg"},
+            ],
+        }
+    ]
+    litellm.completion(
+        model="gpt-4o",
+        messages=input_messages,
+        mock_response="That's an image of a pasture",
+    )
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(cast(Mapping[str, AttributeValue], spans[0].attributes))
+    prefix = SpanAttributes.LLM_INPUT_MESSAGES
+    assert attributes.get(message_contents_type(prefix, 0, 1)) == "image"
+    assert attributes.get(message_contents_image_url(prefix, 0, 1)) == "https://dummy_image.jpg"
+    assert attributes.get(SpanAttributes.INPUT_VALUE) == safe_json_dumps(
+        {"messages": input_messages}
+    )
+    params_str = attributes.get(SpanAttributes.LLM_INVOCATION_PARAMETERS)
+    assert isinstance(params_str, str)
+    assert json.loads(params_str) == {
+        "model": "gpt-4o",
+        "mock_response": "That's an image of a pasture",
+    }
+
+
 def test_completion_with_invalid_model_triggers_exception_event(
     in_memory_span_exporter: InMemorySpanExporter,
     setup_litellm_instrumentation: None,
@@ -3466,6 +3529,38 @@ def message_contents_image_url(prefix: str, i: int, j: int) -> str:
         pytest.param("mistral/mistral-medium", "mistralai", id="mistralai"),
         pytest.param("xai/grok-beta", "xai", id="xai"),
         pytest.param("deepseek/deepseek-chat", "deepseek", id="deepseek"),
+        pytest.param(
+            "text-completion-openai/gpt-3.5-turbo-instruct", "openai", id="text-completion-openai"
+        ),
+        pytest.param("anthropic_text/claude-2", "anthropic", id="anthropic_text"),
+        pytest.param("cohere_chat/command-r", "cohere", id="cohere_chat"),
+        pytest.param("codestral/codestral-latest", "mistralai", id="codestral"),
+        pytest.param(
+            "text-completion-codestral/codestral-latest",
+            "mistralai",
+            id="text-completion-codestral",
+        ),
+        pytest.param("vertex_ai_beta/gemini-1.5-pro", "google", id="vertex_ai_beta"),
+        pytest.param("azure_text/gpt-35-turbo-instruct", "azure", id="azure_text"),
+        pytest.param("azure_ai/mistral-large", "azure", id="azure_ai"),
+        pytest.param("groq/llama-3.1-8b-instant", "groq", id="groq"),
+        pytest.param(
+            "fireworks_ai/accounts/fireworks/models/llama-v3p1-8b-instruct",
+            "fireworks",
+            id="fireworks_ai",
+        ),
+        pytest.param("together_ai/meta-llama/Llama-3-8b-chat-hf", "together", id="together_ai"),
+        pytest.param("ollama/llama3", "ollama", id="ollama"),
+        pytest.param("ollama_chat/llama3", "ollama", id="ollama_chat"),
+        pytest.param("perplexity/sonar", "perplexity", id="perplexity"),
+        pytest.param("cerebras/llama3.1-8b", "cerebras", id="cerebras"),
+        pytest.param("moonshot/moonshot-v1-8k", "moonshot", id="moonshot"),
+        pytest.param("watsonx/ibm/granite-13b-chat-v2", "ibm", id="watsonx"),
+        pytest.param("watsonx_text/ibm/granite-13b-chat-v2", "ibm", id="watsonx_text"),
+        pytest.param("meta_llama/Llama-3.3-70B-Instruct", "meta", id="meta_llama"),
+        pytest.param("zai/glm-4.5", "zai", id="zai"),
+        pytest.param("minimax/MiniMax-M2", "minimax", id="minimax"),
+        pytest.param("oci/cohere.command-r-plus", "oracle", id="oci"),
         pytest.param("huggingface/together/deepseek-ai/DeepSeek-R1", None, id="unknown-provider"),
     ],
 )
