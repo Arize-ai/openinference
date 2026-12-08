@@ -2,7 +2,6 @@ import logging
 from abc import ABC
 from contextlib import contextmanager
 from inspect import Signature, signature
-from itertools import chain
 from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, Mapping, Optional, Tuple
 
 import opentelemetry.context as context_api
@@ -44,15 +43,16 @@ class _WithTracer(ABC):
         request_parameters: Mapping[str, Any],
     ) -> Iterator[_WithSpan]:
         # Because OTEL has a default limit of 128 attributes, we split our
-        # attributes into two tiers, where "extra_attributes" are added first to
-        # ensure that the most important "attributes" are added last and are not
-        # dropped.
+        # attributes into two tiers: the fixed-size "attributes" are set when the
+        # span starts, and the "extra_attributes" that grow with the request are
+        # deferred to _WithSpan.finish_tracing, which sets them only while room
+        # remains.
         span: trace_api.Span
         try:
             span = self._tracer.start_span(
                 name=span_name,
                 attributes=dict(
-                    self._request_extractor.get_extra_attributes_from_request(request_parameters)
+                    self._request_extractor.get_attributes_from_request(request_parameters)
                 ),
             )
         except Exception:
@@ -68,7 +68,7 @@ class _WithTracer(ABC):
                 span=current_span,
                 context_attributes=dict(get_attributes_from_context()),
                 extra_attributes=dict(
-                    self._request_extractor.get_attributes_from_request(request_parameters)
+                    self._request_extractor.get_extra_attributes_from_request(request_parameters)
                 ),
             )
 
@@ -112,9 +112,7 @@ class _WithTracer(ABC):
             span = self._tracer.start_span(
                 name=span_name,
                 attributes=dict(
-                    self._request_extractor.get_extra_attributes_from_rerank_request(
-                        request_parameters
-                    )
+                    self._request_extractor.get_attributes_from_rerank_request(request_parameters)
                 ),
             )
         except Exception:
@@ -130,7 +128,9 @@ class _WithTracer(ABC):
                 span=current_span,
                 context_attributes=dict(get_attributes_from_context()),
                 extra_attributes=dict(
-                    self._request_extractor.get_attributes_from_rerank_request(request_parameters)
+                    self._request_extractor.get_extra_attributes_from_rerank_request(
+                        request_parameters
+                    )
                 ),
             )
 
@@ -181,18 +181,13 @@ class _WithTracer(ABC):
             _finish_tracing(
                 status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                 with_span=span,
-                # Add the potentially large ranked-document set before generic
-                # output, context, and request attributes. With bounded OTel
-                # attributes, this keeps the core reranker fields from being
-                # displaced by a large ``top_n`` response.
-                attributes=chain(
-                    self._response_extractor.get_extra_attributes_from_rerank_response(
-                        response=response,
-                        input_documents=request_parameters.get("documents"),
-                    ),
-                    self._response_extractor.get_attributes(response=response),
+                attributes=self._response_extractor.get_attributes(response=response),
+                # The ranked documents can outnumber the span's attribute limit, so
+                # they are set only while room remains, ahead of the input documents.
+                extra_attributes=self._response_extractor.get_extra_attributes_from_rerank_response(
+                    response=response,
+                    input_documents=request_parameters.get("documents"),
                 ),
-                extra_attributes=(),
             )
         except Exception:
             logger.exception(f"Failed to finalize rerank response of type {type(response)}")

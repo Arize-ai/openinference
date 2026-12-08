@@ -58,14 +58,17 @@ class _RequestAttributesExtractor:
         invocation_params.pop("messages", None)  # Remove LLM input messages
         invocation_params.pop("model", None)  # Captured separately as the model name
 
-        if (tools := _replayable_sequence(invocation_params.pop("tools", None))) is not None:
+        tools = _replayable_sequence(invocation_params.pop("tools", None))
+        # Yielded before the tools so that a long tool list cannot crowd it out of a
+        # span that is already at its attribute limit.
+        yield SpanAttributes.LLM_INVOCATION_PARAMETERS, safe_json_dumps(invocation_params)
+
+        if tools is not None:
             for i, tool in enumerate(tools):
                 yield (
                     f"{SpanAttributes.LLM_TOOLS}.{i}.{ToolAttributes.TOOL_JSON_SCHEMA}",
                     safe_json_dumps(_as_jsonable(tool)),
                 )
-
-        yield SpanAttributes.LLM_INVOCATION_PARAMETERS, safe_json_dumps(invocation_params)
 
         if (input_messages := _replayable_sequence(request_parameters.get("messages"))) is not None:
             for index, input_message in reversed(list(enumerate(input_messages))):
