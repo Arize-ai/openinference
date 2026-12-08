@@ -1329,7 +1329,7 @@ def test_chat_completions_with_config_hiding_hiding_inputs(
     hide_input_text: bool,
     base64_image_max_length: int,
 ) -> None:
-    OpenAIInstrumentor().uninstrument()
+    OpenAIInstrumentor().uninstrument()  # type: ignore[no-untyped-call]
     config = TraceConfig(
         hide_inputs=hide_inputs,
         hide_input_messages=hide_input_messages,
@@ -1342,7 +1342,7 @@ def test_chat_completions_with_config_hiding_hiding_inputs(
     assert config.hide_input_images is hide_input_images
     assert config.hide_input_text is hide_input_text
     assert config.base64_image_max_length is base64_image_max_length
-    OpenAIInstrumentor().instrument(tracer_provider=tracer_provider, config=config)
+    OpenAIInstrumentor().instrument(tracer_provider=tracer_provider, config=config)  # type: ignore[no-untyped-call]
     input_messages: List[Dict[str, Any]] = get_messages_with_multiple_contents()
     output_messages: List[Dict[str, Any]] = get_messages()
     invocation_parameters = {
@@ -1422,7 +1422,7 @@ def test_chat_completions_with_config_hiding_hiding_inputs(
     # We left out model_name from our mock stream.
     assert attributes.pop(LLM_MODEL_NAME, None) == model_name
     assert attributes == {}  # test should account for all span attributes
-    OpenAIInstrumentor().uninstrument()
+    OpenAIInstrumentor().uninstrument()  # type: ignore[no-untyped-call]
     in_memory_span_exporter.clear()
 
 
@@ -1511,7 +1511,7 @@ def test_chat_completions_with_config_hiding_hiding_outputs(
     hide_output_messages: bool,
     hide_output_text: bool,
 ) -> None:
-    OpenAIInstrumentor().uninstrument()
+    OpenAIInstrumentor().uninstrument()  # type: ignore[no-untyped-call]
     config = TraceConfig(
         hide_outputs=hide_outputs,
         hide_output_messages=hide_output_messages,
@@ -1520,7 +1520,7 @@ def test_chat_completions_with_config_hiding_hiding_outputs(
     assert config.hide_outputs is hide_outputs
     assert config.hide_output_messages is hide_output_messages
     assert config.hide_output_text is hide_output_text
-    OpenAIInstrumentor().instrument(tracer_provider=tracer_provider, config=config)
+    OpenAIInstrumentor().instrument(tracer_provider=tracer_provider, config=config)  # type: ignore[no-untyped-call]
     input_messages: List[Dict[str, Any]] = get_messages_with_multiple_contents()
     output_messages: List[Dict[str, Any]] = get_messages()
     invocation_parameters = {
@@ -1605,7 +1605,7 @@ def test_chat_completions_with_config_hiding_hiding_outputs(
     # We left out model_name from our mock stream.
     assert attributes.pop(LLM_MODEL_NAME, None) == model_name
     assert attributes == {}  # test should account for all span attributes
-    OpenAIInstrumentor().uninstrument()
+    OpenAIInstrumentor().uninstrument()  # type: ignore[no-untyped-call]
     in_memory_span_exporter.clear()
 
 
