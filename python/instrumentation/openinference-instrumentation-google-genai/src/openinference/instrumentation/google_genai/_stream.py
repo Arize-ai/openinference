@@ -154,30 +154,6 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
         )
         self._finish_tracing(status=status)
 
-    def __next__(self) -> "GenerateContentResponse":
-        if self._events is None:
-            self._events = self.__iter__()
-        return next(self._events)
-
-    def close(self) -> None:
-        try:
-            if self._events is not None:
-                self._events.close()  # type: ignore[attr-defined]
-        finally:
-            self.__wrapped__.close()
-
-    async def __anext__(self) -> "GenerateContentResponse":
-        if self._async_events is None:
-            self._async_events = self.__aiter__()
-        return await self._async_events.__anext__()
-
-    async def aclose(self) -> None:
-        try:
-            if self._async_events is not None:
-                await self._async_events.aclose()  # type: ignore[attr-defined]
-        finally:
-            await self.__wrapped__.aclose()
-
     def _finish_tracing(
         self,
         status: trace_api.Status | None = None,
@@ -191,6 +167,46 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
             attributes=response_extractor.get_attributes(),
             status=status,
         )
+
+
+class _SyncStream(_Stream):
+    # next() and close() only on the sync stream, so it does not look async too.
+    __slots__ = ()
+
+    def __next__(self) -> "GenerateContentResponse":
+        if self._events is None:
+            self._events = self.__iter__()
+        return next(self._events)
+
+    def close(self) -> None:
+        try:
+            if self._events is not None:
+                self._events.close()  # type: ignore[attr-defined]
+            else:
+                # Closed before it was read: no generator to close, so end the span here.
+                self._capture_request_once()
+                self._finish_tracing()
+        finally:
+            self.__wrapped__.close()
+
+
+class _AsyncStream(_Stream):
+    __slots__ = ()
+
+    async def __anext__(self) -> "GenerateContentResponse":
+        if self._async_events is None:
+            self._async_events = self.__aiter__()
+        return await self._async_events.__anext__()
+
+    async def aclose(self) -> None:
+        try:
+            if self._async_events is not None:
+                await self._async_events.aclose()  # type: ignore[attr-defined]
+            else:
+                self._capture_request_once()
+                self._finish_tracing()
+        finally:
+            await self.__wrapped__.aclose()
 
 
 class _ResponseAccumulator:
