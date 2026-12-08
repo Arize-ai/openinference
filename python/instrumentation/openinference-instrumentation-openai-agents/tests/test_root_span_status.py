@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import httpx
@@ -16,7 +17,7 @@ from agents import (
     handoff,
     trace,
 )
-from agents.exceptions import MaxTurnsExceeded, ModelBehaviorError
+from agents.exceptions import MaxTurnsExceeded, ModelBehaviorError, UserError
 from agents.items import ModelResponse
 from agents.models.interface import Model
 from agents.usage import Usage
@@ -132,6 +133,15 @@ def _root_span(spans: list[ReadableSpan]) -> ReadableSpan:
     return roots[0]
 
 
+def _openai_client(http_client: httpx.AsyncClient) -> AsyncOpenAI:
+    return AsyncOpenAI(
+        api_key="test",
+        base_url="http://fake/v1",
+        max_retries=0,
+        http_client=http_client,  # type: ignore[arg-type]
+    )
+
+
 async def test_root_span_is_error_when_max_turns_exceeded(exporter: InMemorySpanExporter) -> None:
     """When MaxTurnsExceeded is raised the root span must be ERROR."""
     agent = Agent(name="helper", model=_LoopForeverModel(), tools=[get_weather])
@@ -161,12 +171,7 @@ async def test_root_span_is_error_when_model_returns_http_500(
         lambda request: httpx.Response(500, json={"error": {"message": "boom"}})
     )
     async with httpx.AsyncClient(transport=transport) as http_client:
-        client = AsyncOpenAI(
-            api_key="test",
-            base_url="http://fake/v1",
-            max_retries=0,
-            http_client=http_client,  # type: ignore[arg-type]
-        )
+        client = _openai_client(http_client)
         agent = Agent(name="helper", model=OpenAIResponsesModel("m", client))
         with pytest.raises(InternalServerError, match="boom"):
             await Runner.run(agent, "hi")
@@ -193,12 +198,7 @@ async def test_root_span_is_error_when_streamed_model_returns_http_500(
         lambda request: httpx.Response(500, json={"error": {"message": "boom"}})
     )
     async with httpx.AsyncClient(transport=transport) as http_client:
-        client = AsyncOpenAI(
-            api_key="test",
-            base_url="http://fake/v1",
-            max_retries=0,
-            http_client=http_client,  # type: ignore[arg-type]
-        )
+        client = _openai_client(http_client)
         agent = Agent(name="helper", model=OpenAIResponsesModel("m", client))
         result = Runner.run_streamed(agent, "hi")
         with pytest.raises(InternalServerError, match="boom"):
@@ -340,7 +340,7 @@ class _StreamingModel(_ScriptedModel):
     A turn given as None closes without one, like a stream that ends early.
     """
 
-    async def stream_response(self, *args: Any, **kwargs: Any) -> Any:  # type: ignore[override]
+    async def stream_response(self, *args: Any, **kwargs: Any) -> Any:
         output = self._turns.pop(0)
         if output is None:
             return
@@ -362,7 +362,7 @@ class _StreamingModel(_ScriptedModel):
 
 
 class _StreamingLoopForeverModel(_LoopForeverModel):
-    async def stream_response(self, *args: Any, **kwargs: Any) -> Any:  # type: ignore[override]
+    async def stream_response(self, *args: Any, **kwargs: Any) -> Any:
         response = await self.get_response()
         async for event in _StreamingModel(response.output).stream_response():
             yield event
@@ -463,7 +463,7 @@ async def test_root_span_is_error_when_tool_error_is_not_handed_to_model(
         model=_ScriptedModel([_tool_call("fragile", arguments='{"city": "London"}')]),
         tools=[fragile],
     )
-    with pytest.raises(Exception):
+    with pytest.raises(UserError):
         await Runner.run(agent, "hi")
     assert _root_status(exporter).status_code == StatusCode.ERROR
 
@@ -476,12 +476,7 @@ async def test_root_span_is_error_when_chat_completions_model_returns_http_500(
         lambda request: httpx.Response(500, json={"error": {"message": "boom"}})
     )
     async with httpx.AsyncClient(transport=transport) as http_client:
-        client = AsyncOpenAI(
-            api_key="test",
-            base_url="http://fake/v1",
-            max_retries=0,
-            http_client=http_client,  # type: ignore[arg-type]
-        )
+        client = _openai_client(http_client)
         agent = Agent(name="helper", model=OpenAIChatCompletionsModel("m", client))
         with pytest.raises(InternalServerError, match="boom"):
             await Runner.run(agent, "hi")
@@ -531,12 +526,7 @@ async def test_root_span_is_ok_when_model_retry_recovers(
     }
     transport = httpx.MockTransport(lambda request: responses.pop(0))
     async with httpx.AsyncClient(transport=transport) as http_client:
-        client = AsyncOpenAI(
-            api_key="test",
-            base_url="http://fake/v1",
-            max_retries=0,
-            http_client=http_client,  # type: ignore[arg-type]
-        )
+        client = _openai_client(http_client)
         agent = Agent(
             name="helper",
             model=OpenAIResponsesModel("m", client),
@@ -574,3 +564,55 @@ async def test_root_span_follows_how_a_user_trace_ends(
     roots = {s.name: s for s in exporter.get_finished_spans() if s.parent is None}
     assert roots["caught failure"].status.status_code == StatusCode.OK
     assert roots["uncaught failure"].status.status_code == StatusCode.ERROR
+
+
+# A run that is cancelled or timed out did not raise an ``Exception``: the run itself only
+# sees ``CancelledError``. Its root span stays OK.
+
+
+class _HangingModel(Model):
+    """Model whose call never returns, so the run can only end by being cancelled."""
+
+    def __init__(self) -> None:
+        self.called = asyncio.Event()
+
+    async def get_response(self, *args: Any, **kwargs: Any) -> ModelResponse:
+        self.called.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    async def stream_response(self, *args: Any, **kwargs: Any) -> Any:
+        self.called.set()
+        await asyncio.Event().wait()
+        yield None
+
+
+async def test_root_span_is_ok_when_run_is_cancelled(exporter: InMemorySpanExporter) -> None:
+    model = _HangingModel()
+    task = asyncio.ensure_future(Runner.run(Agent(name="helper", model=model), "hi"))
+    await model.called.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert _root_status(exporter).status_code == StatusCode.OK
+
+
+async def test_root_span_is_ok_when_run_times_out(exporter: InMemorySpanExporter) -> None:
+    """The caller gets ``TimeoutError``, but ``asyncio.wait_for`` ends the run by cancelling
+    it."""
+    model = _HangingModel()
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(Runner.run(Agent(name="helper", model=model), "hi"), 0.1)
+    assert model.called.is_set()
+    assert _root_status(exporter).status_code == StatusCode.OK
+
+
+async def test_root_span_is_ok_when_streamed_run_is_cancelled(
+    exporter: InMemorySpanExporter,
+) -> None:
+    model = _HangingModel()
+    result = Runner.run_streamed(Agent(name="helper", model=model), "hi")
+    await model.called.wait()
+    result.cancel()
+    await _consume(result)
+    assert _root_status(exporter).status_code == StatusCode.OK

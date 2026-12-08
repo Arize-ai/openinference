@@ -1361,7 +1361,9 @@ def _get_trace_status(start_exception: Optional[BaseException]) -> Status:
     runs record none.
 
     Only ``Exception`` counts: a cancelled or interrupted run (``CancelledError``,
-    ``GeneratorExit``, ``KeyboardInterrupt``) did not fail, so it stays OK as before.
+    ``GeneratorExit``, ``KeyboardInterrupt``) did not fail, so it stays OK as before. That
+    includes a run timed out with ``asyncio.wait_for``: the caller gets ``TimeoutError``, but
+    the run itself only sees ``CancelledError``.
 
     A streamed run can also fail after its trace has ended: the SDK raises some errors only
     when the caller reads the stream (``max_turns`` exceeded without a handler, and on older
