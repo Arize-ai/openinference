@@ -24,7 +24,7 @@ def instrument(
 def test_responses_simple_input(
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
-    response = litellm.responses(
+    response: Any = litellm.responses(
         model="openai/gpt-4.1",
         api_key=os.getenv("OPENAI_API_KEY", "sk-"),
         input="Write a poem about a boy and his first pet dog.",
@@ -67,7 +67,7 @@ def test_responses_simple_input(
 def test_responses_simple_input_stream(
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
-    response = litellm.responses(
+    response: Any = litellm.responses(
         model="openai/gpt-4.1",
         api_key=os.getenv("OPENAI_API_KEY", "sk-"),
         input="Write a poem about a boy and his first pet dog.",
@@ -112,7 +112,7 @@ def test_responses_simple_input_stream(
 def test_responses_websearch_input(
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
-    response = litellm.responses(
+    response: Any = litellm.responses(
         model="openai/gpt-4.1",
         api_key=os.getenv("OPENAI_API_KEY", "sk-"),
         tools=[{"type": "web_search_preview"}],
@@ -162,7 +162,7 @@ def test_responses_websearch_input(
 async def test_responses_websearch_input_async(
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
-    response = await litellm.aresponses(
+    response: Any = await litellm.aresponses(
         model="openai/gpt-4.1",
         api_key=os.getenv("OPENAI_API_KEY", "sk-"),
         tools=[{"type": "web_search_preview"}],
@@ -305,7 +305,7 @@ async def test_responses_input_typed_reasoning_item_summary_text_async(
 def test_responses_input_typed_reasoning_item(
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
-    response1 = litellm.responses(
+    response1: Any = litellm.responses(
         model="openai/gpt-5-mini",
         api_key=os.getenv("OPENAI_API_KEY", "sk-"),
         input="What is 2 + 2?",
@@ -316,7 +316,7 @@ def test_responses_input_typed_reasoning_item(
     )
     assert reasoning_item.encrypted_content
 
-    response2 = litellm.responses(
+    response2: Any = litellm.responses(
         model="openai/gpt-5-mini",
         api_key=os.getenv("OPENAI_API_KEY", "sk-"),
         input=list(response1.output) + [{"role": "user", "content": "Now multiply that by 10."}],
@@ -452,7 +452,7 @@ async def test_acompletion_after_bridged_aresponses_is_still_traced(
 def test_streamed_responses_bridged_to_completion_creates_single_span(
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
-    events = litellm.responses(
+    events: Any = litellm.responses(
         model="gemini/gemini-2.5-flash",
         api_key="fake-key",
         input="hi",
@@ -471,7 +471,7 @@ def test_streamed_responses_bridged_to_completion_creates_single_span(
 async def test_streamed_aresponses_bridged_to_acompletion_creates_single_span(
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
-    events = await litellm.aresponses(
+    events: Any = await litellm.aresponses(
         model="gemini/gemini-2.5-flash",
         api_key="fake-key",
         input="hi",
