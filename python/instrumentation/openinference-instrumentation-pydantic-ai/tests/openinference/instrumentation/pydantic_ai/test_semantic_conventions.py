@@ -674,6 +674,26 @@ def test_llm_final_result_tool_call_still_reports_its_arguments() -> None:
     assert json.loads(attributes[SpanAttributes.OUTPUT_VALUE]) == {"answer": 42}
 
 
+def test_llm_final_result_tool_call_without_arguments_does_not_raise() -> None:
+    """pydantic-ai omits tool-call arguments when ``include_content=False``."""
+    gen_ai_attrs: Dict[str, Any] = {
+        GEN_AI_OPERATION_NAME: GenAiOperationNameValues.CHAT.value,
+        GEN_AI_INPUT_MESSAGES: _USER_INPUT_MESSAGES,
+        GEN_AI_OUTPUT_MESSAGES: json.dumps(
+            [
+                {
+                    "role": "assistant",
+                    "parts": [{"type": "tool_call", "id": "call_123", "name": "final_result"}],
+                }
+            ]
+        ),
+    }
+
+    attributes = dict(get_attributes(gen_ai_attrs))
+
+    assert SpanAttributes.OUTPUT_VALUE not in attributes
+
+
 def test_llm_output_value_absent_when_generation_is_empty() -> None:
     """No text and no tool calls means no output.value is invented."""
     gen_ai_attrs: Dict[str, Any] = {
