@@ -5,7 +5,7 @@ import type {
 } from "@aws-sdk/client-bedrock-runtime";
 import { diag } from "@opentelemetry/api";
 
-import { isObjectWithStringKeys, withSafety } from "@arizeai/openinference-core";
+import { isObjectWithStringKeys, isUndefined, withSafety } from "@arizeai/openinference-core";
 import { LLMSystem } from "@arizeai/openinference-semantic-conventions";
 
 import type {
@@ -1233,7 +1233,7 @@ function normalizeAI21Usage(responseBody: Record<string, unknown>): UsageAttribu
  * @returns The prompt token count, or undefined when the response has no input count
  */
 export function getPromptTokenCount(usage: UsageAttributes): number | undefined {
-  if (usage.input_tokens === undefined) return undefined;
+  if (isUndefined(usage.input_tokens)) return undefined;
   return (
     usage.input_tokens +
     (usage.cache_read_input_tokens ?? 0) +
