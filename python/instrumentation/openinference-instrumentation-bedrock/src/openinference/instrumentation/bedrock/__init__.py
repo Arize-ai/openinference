@@ -655,7 +655,7 @@ class BedrockInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
             _MODULE,
             "ClientCreator.create_client",
             _sync_client_creation_wrapper(
-                tracer=self._tracer,  # type: ignore[arg-type]
+                tracer=self._tracer,  # type: ignore[arg-type,unused-ignore]
                 module_version=botocore.__version__,
             ),
         )
@@ -667,7 +667,7 @@ class BedrockInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
                 _AIO_MODULE,
                 "AioClientCreator.create_client",
                 _async_client_creation_wrapper(
-                    tracer=self._tracer,  # type: ignore[arg-type]
+                    tracer=self._tracer,  # type: ignore[arg-type,unused-ignore]
                     # Converse check uses botocore version (same as sync);
                     # aiobotocore wraps botocore.
                     module_version=botocore.__version__,
