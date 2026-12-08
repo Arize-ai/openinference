@@ -2,7 +2,18 @@ import logging
 from abc import ABC
 from contextlib import contextmanager
 from inspect import Signature, signature
-from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, Mapping, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Tuple,
+)
 
 import opentelemetry.context as context_api
 from opentelemetry import trace as trace_api
@@ -78,6 +89,8 @@ class _WithTracer(ABC):
         span_name: str,
         request_parameters: Mapping[str, Any],
     ) -> Iterator[_WithSpan]:
+        # As in _start_as_current_span, the per-text attributes are extras, so that
+        # a long list of texts cannot crowd the fixed-size attributes off the span.
         span: trace_api.Span
         try:
             span = self._tracer.start_span(
@@ -98,7 +111,11 @@ class _WithTracer(ABC):
             yield _WithSpan(
                 span=current_span,
                 context_attributes=dict(get_attributes_from_context()),
-                extra_attributes={},
+                extra_attributes=dict(
+                    self._request_extractor.get_extra_attributes_from_embed_request(
+                        request_parameters
+                    )
+                ),
             )
 
     @contextmanager
@@ -155,15 +172,27 @@ class _WithTracer(ABC):
             logger.exception(f"Failed to finalize response of type {type(response)}")
             span.finish_tracing()
 
-    def _finalize_embed_response(self, span: _WithSpan, response: Any) -> None:
+    def _finalize_embed_response(
+        self,
+        span: _WithSpan,
+        response: Any,
+        request_parameters: Mapping[str, Any],
+    ) -> None:
         try:
             _finish_tracing(
                 status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                 with_span=span,
-                attributes=self._response_extractor.get_attributes(response=response),
-                extra_attributes=(
-                    self._response_extractor.get_extra_attributes_from_embed_response(
-                        response=response
+                # Token usage is fixed-size, so it is kept with the output value.
+                attributes=self._response_extractor.get_attributes_from_embed_response(
+                    response=response
+                ),
+                extra_attributes=(),
+                # Each text goes with its vector, so the span keeps or drops them
+                # together, the highest index first.
+                extra_attribute_groups=(
+                    self._response_extractor.get_extra_attribute_groups_from_embed_response(
+                        response=response,
+                        request_parameters=request_parameters,
                     )
                 ),
             )
@@ -355,7 +384,7 @@ class _EmbedWrapper(_WithTracer):
             except BaseException as exception:
                 self._record_failure(span, exception)
                 raise
-            self._finalize_embed_response(span, response)
+            self._finalize_embed_response(span, response, request_parameters)
         return response
 
 
@@ -379,7 +408,7 @@ class _AsyncEmbedWrapper(_WithTracer):
             except BaseException as exception:
                 self._record_failure(span, exception)
                 raise
-            self._finalize_embed_response(span, response)
+            self._finalize_embed_response(span, response, request_parameters)
         return response
 
 
@@ -436,6 +465,7 @@ def _finish_tracing(
     attributes: Iterable[Tuple[str, AttributeValue]],
     extra_attributes: Iterable[Tuple[str, AttributeValue]],
     status: Optional[trace_api.Status] = None,
+    extra_attribute_groups: Iterable[Mapping[str, AttributeValue]] = (),
 ) -> None:
     attributes_dict: Optional[Dict[str, AttributeValue]] = None
     try:
@@ -447,8 +477,14 @@ def _finish_tracing(
         extra_attributes_dict = dict(extra_attributes)
     except Exception:
         logger.exception("Failed to get extra attributes")
+    extra_attribute_groups_list: Optional[List[Dict[str, AttributeValue]]] = None
+    try:
+        extra_attribute_groups_list = [dict(group) for group in extra_attribute_groups]
+    except Exception:
+        logger.exception("Failed to get extra attribute groups")
     with_span.finish_tracing(
         status=status,
         attributes=attributes_dict,
         extra_attributes=extra_attributes_dict,
+        extra_attribute_groups=extra_attribute_groups_list,
     )
