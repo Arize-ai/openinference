@@ -190,7 +190,7 @@ describe("AnthropicInstrumentation - other Messages methods", () => {
       vi.unstubAllEnvs();
     });
 
-    it("ends the LLM span of a streamed turn", async () => {
+    it("records the output of a streamed turn", async () => {
       const client = new Anthropic({
         apiKey: "fake-api-key",
         fetch: async () =>
@@ -220,8 +220,90 @@ describe("AnthropicInstrumentation - other Messages methods", () => {
 
       await waitForSpans(1);
       const [llm] = byKind(memoryExporter.getFinishedSpans(), OpenInferenceSpanKind.LLM);
-      expect(llm.status.code).toBe(SpanStatusCode.UNSET);
+      expect(llm.status.code).toBe(SpanStatusCode.OK);
       expect(llm.attributes[LLM_MODEL_NAME]).toBe("claude-sonnet-4-6");
+      expect(
+        llm.attributes[`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_CONTENTS}.0.${MESSAGE_CONTENT_TEXT}`],
+      ).toBe("It is sunny.");
+      expect(llm.attributes[LLM_TOKEN_COUNT_PROMPT]).toBe(10);
+      expect(llm.attributes[LLM_TOKEN_COUNT_TOTAL]).toBe(15);
+    });
+
+    it("records an error event in a streamed turn", async () => {
+      const client = new Anthropic({
+        apiKey: "fake-api-key",
+        maxRetries: 0,
+        fetch: async () =>
+          new Response(
+            toSSE([
+              messageStart(),
+              { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+              {
+                type: "content_block_delta",
+                index: 0,
+                delta: { type: "text_delta", text: "It is" },
+              },
+              { type: "error", error: { type: "overloaded_error", message: "Overloaded" } },
+            ]),
+            { status: 200, headers: { "content-type": "text/event-stream" } },
+          ),
+      });
+      const thread = client.beta.messages.thread({
+        model: request.model,
+        max_tokens: request.max_tokens,
+      });
+
+      await expect(thread.stream(request.messages).finalMessage()).rejects.toThrow();
+
+      await waitForSpans(1);
+      const [llm] = byKind(memoryExporter.getFinishedSpans(), OpenInferenceSpanKind.LLM);
+      expect(llm.status.code).toBe(SpanStatusCode.ERROR);
+      expect(llm.status.message).toContain("Overloaded");
+    });
+
+    it("leaves the status of an aborted streamed turn unset", async () => {
+      const events: StreamEvent[] = [
+        messageStart(),
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "It is" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: " sunny." } },
+        { type: "content_block_stop", index: 0 },
+        messageDelta(),
+        { type: "message_stop" },
+      ];
+      const client = new Anthropic({
+        apiKey: "fake-api-key",
+        // One event per read, so the turn is aborted before the body ends.
+        fetch: async () => {
+          const encoder = new TextEncoder();
+          let next = 0;
+          const body = new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (next < events.length) {
+                controller.enqueue(encoder.encode(toSSE([events[next++]])));
+              } else {
+                controller.close();
+              }
+            },
+          });
+          return new Response(body, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          });
+        },
+      });
+      const thread = client.beta.messages.thread({
+        model: request.model,
+        max_tokens: request.max_tokens,
+      });
+
+      const stream = thread.stream(request.messages);
+      stream.on("text", () => stream.abort());
+      await expect(stream.finalMessage()).rejects.toThrow();
+
+      await waitForSpans(1);
+      const [llm] = byKind(memoryExporter.getFinishedSpans(), OpenInferenceSpanKind.LLM);
+      expect(llm.status.code).toBe(SpanStatusCode.UNSET);
     });
 
     it("records the output of a turn that is not streamed", async () => {
