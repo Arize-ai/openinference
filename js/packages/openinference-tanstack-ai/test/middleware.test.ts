@@ -1,9 +1,10 @@
 import { context, SpanKind, trace, type Tracer } from "@opentelemetry/api";
-import { hrTimeToNanoseconds, suppressTracing } from "@opentelemetry/core";
+import { suppressTracing } from "@opentelemetry/core";
 import {
   InMemorySpanExporter,
   SimpleSpanProcessor,
   type ReadableSpan,
+  type SpanProcessor,
 } from "@opentelemetry/sdk-trace-base";
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
 import {
@@ -29,9 +30,28 @@ import { openInferenceMiddleware } from "../src";
 /** Collects the spans of every test. Reset before each test. */
 const exporter = new InMemorySpanExporter();
 
+/**
+ * The span starts and ends of every test, in the order the tracer saw them,
+ * as `start <name>` and `end <name>`. Reset before each test. Span timestamps
+ * are too coarse to order spans that start and end within a millisecond.
+ */
+const spanLifecycle: string[] = [];
+
+/** Records each span start and end in `spanLifecycle`. */
+const lifecycleProcessor: SpanProcessor = {
+  onStart: (span) => {
+    spanLifecycle.push(`start ${span.name}`);
+  },
+  onEnd: (span) => {
+    spanLifecycle.push(`end ${span.name}`);
+  },
+  forceFlush: async () => {},
+  shutdown: async () => {},
+};
+
 /** A provider with the async-hooks context manager, so active spans propagate. */
 const provider = new NodeTracerProvider({
-  spanProcessors: [new SimpleSpanProcessor(exporter)],
+  spanProcessors: [new SimpleSpanProcessor(exporter), lifecycleProcessor],
 });
 provider.register();
 
@@ -113,9 +133,9 @@ function expectEndedBeforeToolStarted({
   toolSpan: ReadableSpan;
 }) {
   expect(llmSpan?.status.code).toBe(1);
-  expect(hrTimeToNanoseconds(llmSpan!.endTime)).toBeLessThanOrEqual(
-    hrTimeToNanoseconds(toolSpan.startTime),
-  );
+  const llmSpanEnd = spanLifecycle.indexOf(`end ${llmSpan?.name}`);
+  expect(llmSpanEnd).toBeGreaterThanOrEqual(0);
+  expect(llmSpanEnd).toBeLessThan(spanLifecycle.indexOf(`start ${toolSpan.name}`));
 }
 
 /**
@@ -147,6 +167,7 @@ async function withFakeClock(run: () => Promise<void>) {
 describe("openInferenceMiddleware", () => {
   beforeEach(() => {
     exporter.reset();
+    spanLifecycle.length = 0;
   });
 
   afterAll(async () => {
