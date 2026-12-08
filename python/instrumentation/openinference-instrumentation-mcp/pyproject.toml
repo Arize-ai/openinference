@@ -82,6 +82,15 @@ module = [
   "wrapt",
 ]
 
+# opentelemetry-instrumentation >= 0.67b0 is typed, but BaseInstrumentor.__new__ is not
+# annotated, so constructing MCPInstrumentor would be an untyped call under strict mode.
+# Skip following it so BaseInstrumentor stays Any across old and new upstream versions.
+[[tool.mypy.overrides]]
+follow_imports = "skip"
+module = [
+  "opentelemetry.instrumentation.*",
+]
+
 [tool.ruff]
 line-length = 100
 target-version = "py38"
