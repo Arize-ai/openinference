@@ -1343,6 +1343,10 @@ def test_embed_error_span_keeps_model_name(
         attrs[SpanAttributes.OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.EMBEDDING.value
     )
     assert attrs[SpanAttributes.EMBEDDING_MODEL_NAME] == "embed-v4.0"
+    assert (
+        attrs[f"{SpanAttributes.EMBEDDING_EMBEDDINGS}.0.{EmbeddingAttributes.EMBEDDING_TEXT}"]
+        == "Hello world"
+    )
     assert SpanAttributes.LLM_PROVIDER not in attrs
     assert SpanAttributes.LLM_SYSTEM not in attrs
     assert span.status.status_code == StatusCode.ERROR
@@ -1702,6 +1706,136 @@ def test_chat_keeps_invocation_parameters_when_tools_exceed_span_limit(
     assert span.dropped_attributes == 0
     kept_tools = [key for key in attrs if key.startswith(f"{SpanAttributes.LLM_TOOLS}.")]
     assert 0 < len(kept_tools) < tool_count
+
+
+def _many_texts_embed_response(texts: List[str]) -> EmbedByTypeResponse:
+    return EmbedByTypeResponse(
+        id="emb-many-texts",
+        embeddings=EmbedByTypeResponseEmbeddings(float_=[[0.1, 0.2] for _ in texts]),
+        texts=texts,
+        meta=ApiMeta(tokens=ApiMetaTokens(input_tokens=5)),
+    )
+
+
+def test_embed_keeps_core_attributes_when_texts_exceed_span_limit(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Each text flattens to a text and a vector attribute, so 150 texts alone
+    # exceed the default span attribute limit of 128.
+    texts = [f"Text {index}" for index in range(150)]
+    response = _many_texts_embed_response(texts)
+    monkeypatch.setattr(RawV2Client, "embed", lambda self, **k: SimpleNamespace(data=response))
+
+    with using_attributes(session_id="embed-many-texts"):
+        _client().embed(
+            model="embed-v4.0",
+            texts=texts,
+            input_type="search_document",
+            embedding_types=["float"],
+        )
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert (
+        attrs[SpanAttributes.OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.EMBEDDING.value
+    )
+    assert attrs[SpanAttributes.EMBEDDING_MODEL_NAME] == "embed-v4.0"
+    assert SpanAttributes.EMBEDDING_INVOCATION_PARAMETERS in attrs
+    assert SpanAttributes.INPUT_VALUE in attrs
+    assert SpanAttributes.OUTPUT_VALUE in attrs
+    assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 5
+    assert attrs[SpanAttributes.SESSION_ID] == "embed-many-texts"
+    # Nothing was left to the SDK to drop; what gave way is the per-text attributes.
+    assert span.dropped_attributes == 0
+
+
+@pytest.mark.parametrize(
+    "session_id, user_id",
+    [
+        pytest.param("", "", id="no-context"),
+        pytest.param("s", "", id="session"),
+        pytest.param("s", "u", id="session-and-user"),
+    ],
+)
+def test_embed_keeps_text_and_vector_pairs_when_texts_exceed_span_limit(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+    session_id: str,
+    user_id: str,
+) -> None:
+    # 96 texts is the most a single Cohere embed call accepts. Their 192 per-text
+    # attributes cannot all fit, so some must give way, and whatever is kept
+    # should be whole text and vector pairs from index 0 up. The context
+    # attributes vary the room left for the pairs, so that both an even and an odd
+    # number of free slots are covered.
+    texts = [f"Text {index}" for index in range(96)]
+    response = _many_texts_embed_response(texts)
+    monkeypatch.setattr(RawV2Client, "embed", lambda self, **k: SimpleNamespace(data=response))
+
+    with using_attributes(session_id=session_id, user_id=user_id):
+        _client().embed(
+            model="embed-v4.0",
+            texts=texts,
+            input_type="search_document",
+            embedding_types=["float"],
+        )
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    prefix = f"{SpanAttributes.EMBEDDING_EMBEDDINGS}."
+    text_suffix = f".{EmbeddingAttributes.EMBEDDING_TEXT}"
+    vector_suffix = f".{EmbeddingAttributes.EMBEDDING_VECTOR}"
+    kept_texts = sorted(
+        int(key[len(prefix) : -len(text_suffix)])
+        for key in attrs
+        if key.startswith(prefix) and key.endswith(text_suffix)
+    )
+    kept_vectors = sorted(
+        int(key[len(prefix) : -len(vector_suffix)])
+        for key in attrs
+        if key.startswith(prefix) and key.endswith(vector_suffix)
+    )
+    assert kept_texts, "no embedding was kept"
+    assert kept_texts == kept_vectors
+    assert kept_texts == list(range(len(kept_texts)))
+    assert span.dropped_attributes == 0
+
+
+def test_embed_keeps_core_attributes_with_genai_semconv_when_texts_exceed_span_limit(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    texts = [f"Text {index}" for index in range(150)]
+    response = _many_texts_embed_response(texts)
+    monkeypatch.setattr(RawV2Client, "embed", lambda self, **k: SimpleNamespace(data=response))
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    CohereInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
+        tracer_provider=tracer_provider,
+        config=TraceConfig(enable_genai_semconv=True),
+    )
+
+    with using_attributes(session_id="embed-many-texts"):
+        _client().embed(
+            model="embed-v4.0",
+            texts=texts,
+            input_type="search_document",
+            embedding_types=["float"],
+        )
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert span.dropped_attributes == 0
+    assert (
+        attrs[SpanAttributes.OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.EMBEDDING.value
+    )
+    assert attrs[SpanAttributes.EMBEDDING_MODEL_NAME] == "embed-v4.0"
+    assert attrs[SpanAttributes.SESSION_ID] == "embed-many-texts"
+    assert SpanAttributes.INPUT_VALUE in attrs
+    assert SpanAttributes.OUTPUT_VALUE in attrs
+    assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 5
+    assert attrs["gen_ai.request.model"] == "embed-v4.0"
 
 
 def test_rerank_error_span_keeps_request_attributes(
