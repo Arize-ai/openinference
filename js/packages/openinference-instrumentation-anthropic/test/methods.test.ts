@@ -220,8 +220,41 @@ describe("AnthropicInstrumentation - other Messages methods", () => {
 
       await waitForSpans(1);
       const [llm] = byKind(memoryExporter.getFinishedSpans(), OpenInferenceSpanKind.LLM);
-      expect(llm.status.code).toBe(SpanStatusCode.OK);
+      expect(llm.status.code).toBe(SpanStatusCode.UNSET);
       expect(llm.attributes[LLM_MODEL_NAME]).toBe("claude-sonnet-4-6");
+    });
+
+    it("records the output of a turn that is not streamed", async () => {
+      const client = new Anthropic({
+        apiKey: "fake-api-key",
+        fetch: async () =>
+          jsonResponse({
+            id: "msg_1",
+            type: "message",
+            role: "assistant",
+            model: "claude-sonnet-4-6",
+            content: [{ type: "text", text: "It is sunny." }],
+            stop_reason: "end_turn",
+            stop_sequence: null,
+            usage: { input_tokens: 10, output_tokens: 5 },
+          }),
+      });
+      const thread = client.beta.messages.thread({
+        model: request.model,
+        max_tokens: request.max_tokens,
+      });
+
+      const reply = await thread.send(request.messages);
+      expect(reply.content[0]).toMatchObject({ type: "text", text: "It is sunny." });
+
+      await waitForSpans(1);
+      const [llm] = byKind(memoryExporter.getFinishedSpans(), OpenInferenceSpanKind.LLM);
+      expect(llm.status.code).toBe(SpanStatusCode.OK);
+      expect(
+        llm.attributes[`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_CONTENTS}.0.${MESSAGE_CONTENT_TEXT}`],
+      ).toBe("It is sunny.");
+      expect(llm.attributes[LLM_TOKEN_COUNT_PROMPT]).toBe(10);
+      expect(llm.attributes[LLM_TOKEN_COUNT_TOTAL]).toBe(15);
     });
   });
 
