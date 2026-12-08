@@ -7,9 +7,10 @@ import pytest
 from anthropic import Anthropic, AsyncAnthropic
 from anthropic import types as anthropic_types
 from anthropic.types import beta as beta_types
-from openinference.semconv.trace import SpanAttributes
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
+
+from openinference.semconv.trace import SpanAttributes
 
 _EVENTS: List[Dict[str, Any]] = [
     {
@@ -74,7 +75,7 @@ def _assert_events_and_span(
     assert span.end_time is not None
     assert span.status.status_code == StatusCode.OK
     attributes = dict(span.attributes or {})
-    output = json.loads(attributes[SpanAttributes.OUTPUT_VALUE])
+    output = json.loads(attributes[SpanAttributes.OUTPUT_VALUE])  # type: ignore[arg-type]
     (content,) = output["content"]
     assert content["type"] == "text"
     assert content["text"] == "Hello world"
@@ -198,7 +199,11 @@ def test_stream_next_failure(
         def failing_next(self: Any) -> Any:
             raise exception
 
-        monkeypatch.setattr(type(stream.__wrapped__), "__next__", failing_next)
+        monkeypatch.setattr(
+            type(stream.__wrapped__),  # type: ignore[attr-defined]
+            "__next__",
+            failing_next,
+        )
         with pytest.raises(type(exception)) as exc_info:
             next(stream)
         assert exc_info.value is exception
@@ -238,7 +243,11 @@ async def test_stream_anext_failure(
         async def failing_anext(self: Any) -> Any:
             raise exception
 
-        monkeypatch.setattr(type(stream.__wrapped__), "__anext__", failing_anext)
+        monkeypatch.setattr(
+            type(stream.__wrapped__),  # type: ignore[attr-defined]
+            "__anext__",
+            failing_anext,
+        )
         with pytest.raises(type(exception)) as exc_info:
             await stream.__anext__()
         assert exc_info.value is exception

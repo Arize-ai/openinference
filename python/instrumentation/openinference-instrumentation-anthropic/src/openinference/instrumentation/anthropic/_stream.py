@@ -15,10 +15,6 @@ from typing import (
     Type,
 )
 
-from openinference.semconv.trace import (
-    OpenInferenceMimeTypeValues,
-    SpanAttributes,
-)
 from opentelemetry import trace as trace_api
 from opentelemetry.util.types import AttributeValue
 from wrapt import ObjectProxy
@@ -36,6 +32,10 @@ from openinference.instrumentation.anthropic._utils import (
     _get_token_counts,
 )
 from openinference.instrumentation.anthropic._with_span import _WithSpan
+from openinference.semconv.trace import (
+    OpenInferenceMimeTypeValues,
+    SpanAttributes,
+)
 
 if TYPE_CHECKING:
     from httpx2 import Headers
@@ -247,7 +247,7 @@ class _MessagesStream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,u
 
     def __next__(self) -> "RawMessageStreamEvent":
         try:
-            item = next(self.__wrapped__)
+            item: "RawMessageStreamEvent" = next(self.__wrapped__)
             self._response_accumulator.process_chunk(item)
             return item
         except StopIteration:
@@ -267,7 +267,7 @@ class _MessagesStream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,u
 
     async def __anext__(self) -> "RawMessageStreamEvent":
         try:
-            item = await self.__wrapped__.__anext__()
+            item: "RawMessageStreamEvent" = await self.__wrapped__.__anext__()
             self._response_accumulator.process_chunk(item)
             return item
         except StopAsyncIteration:
