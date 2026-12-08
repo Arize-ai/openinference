@@ -333,8 +333,9 @@ def _assert_invoke_stream_span(span: Any, data: dict[str, Any]) -> None:
     assert json.loads(input_value) == request_body
     assert isinstance(parameters := attributes.pop(LLM_INVOCATION_PARAMETERS), str)
     assert json.loads(parameters) == invocation_parameters
-    assert isinstance(attributes.pop(LLM_TOKEN_COUNT_PROMPT), int)
-    assert isinstance(attributes.pop(LLM_TOKEN_COUNT_COMPLETION), int)
+    assert isinstance(prompt_tokens := attributes.pop(LLM_TOKEN_COUNT_PROMPT), int)
+    assert isinstance(completion_tokens := attributes.pop(LLM_TOKEN_COUNT_COMPLETION), int)
+    assert attributes.pop(LLM_TOKEN_COUNT_TOTAL) == prompt_tokens + completion_tokens
     assert attributes.pop(LLM_MODEL_NAME) == json.loads(output_value)["model"]
     assert attributes.pop(SpanAttributes.LLM_PROVIDER) == "aws"
     assert attributes.pop(SpanAttributes.LLM_SYSTEM) == "anthropic"
