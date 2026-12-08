@@ -54,6 +54,23 @@ def _attributes_by_kind(
     ]
 
 
+def _exported_keys(spans: Sequence[ReadableSpan]) -> set[str]:
+    return {key for span in spans for key in (span.attributes or {})}
+
+
+RAW_INPUT_KEYS = {
+    "gen_ai.input.messages",
+    "gen_ai.tool.call.arguments",
+    "pydantic_ai.all_messages",
+}
+RAW_OUTPUT_KEYS = {
+    "gen_ai.output.messages",
+    "gen_ai.tool.call.result",
+    "final_result",
+    "pydantic_ai.all_messages",
+}
+
+
 def _has_key_with_prefix(attributes: Mapping[str, AttributeValue], prefix: str) -> bool:
     return any(key.startswith(prefix) for key in attributes)
 
@@ -70,6 +87,8 @@ def test_default_config_records_inputs_and_outputs() -> None:
     (tool,) = _attributes_by_kind(spans, OpenInferenceSpanKindValues.TOOL)
     assert json.loads(cast(str, tool[SpanAttributes.TOOL_PARAMETERS])) == {"city": "Paris"}
     assert json.loads(cast(str, tool[SpanAttributes.INPUT_VALUE])) == {"city": "Paris"}
+    # Positive control for the hide tests: every raw key they look for is emitted by default.
+    assert (RAW_INPUT_KEYS | RAW_OUTPUT_KEYS) <= _exported_keys(spans)
 
 
 def test_hide_inputs() -> None:
@@ -86,6 +105,8 @@ def test_hide_inputs() -> None:
     assert tool[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
     assert SpanAttributes.TOOL_PARAMETERS not in tool
     assert tool[SpanAttributes.TOOL_NAME] == "get_weather"
+    assert not RAW_INPUT_KEYS & _exported_keys(spans)
+    assert RAW_OUTPUT_KEYS - {"pydantic_ai.all_messages"} <= _exported_keys(spans)
 
 
 def test_hide_outputs() -> None:
@@ -99,6 +120,8 @@ def test_hide_outputs() -> None:
         assert attributes[SpanAttributes.INPUT_VALUE] != REDACTED_VALUE
     (tool,) = _attributes_by_kind(spans, OpenInferenceSpanKindValues.TOOL)
     assert tool[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
+    assert not RAW_OUTPUT_KEYS & _exported_keys(spans)
+    assert RAW_INPUT_KEYS - {"pydantic_ai.all_messages"} <= _exported_keys(spans)
 
 
 def test_hide_inputs_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -107,6 +130,7 @@ def test_hide_inputs_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     for attributes in _attributes_by_kind(spans, OpenInferenceSpanKindValues.LLM):
         assert attributes[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
         assert not _has_key_with_prefix(attributes, SpanAttributes.LLM_INPUT_MESSAGES)
+    assert not RAW_INPUT_KEYS & _exported_keys(spans)
 
 
 @pytest.mark.parametrize(
@@ -133,6 +157,8 @@ def test_embedding_masking(config: TraceConfig, hidden: set[str]) -> None:
     prefix = f"{SpanAttributes.EMBEDDING_EMBEDDINGS}.0."
     text = attributes[prefix + EmbeddingAttributes.EMBEDDING_TEXT]
     vector = attributes[prefix + EmbeddingAttributes.EMBEDDING_VECTOR]
+    assert ("inputs" in attributes) == (EmbeddingAttributes.EMBEDDING_TEXT not in hidden)
+    assert ("embeddings" in attributes) == (EmbeddingAttributes.EMBEDDING_VECTOR not in hidden)
     if EmbeddingAttributes.EMBEDDING_TEXT in hidden:
         assert text == REDACTED_VALUE
     else:

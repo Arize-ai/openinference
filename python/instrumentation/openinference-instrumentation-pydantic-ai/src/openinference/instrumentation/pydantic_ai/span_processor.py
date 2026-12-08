@@ -1,5 +1,5 @@
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Mapping, Optional, Set
 
 from opentelemetry.context import Context
 from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor
@@ -11,6 +11,24 @@ from openinference.instrumentation.pydantic_ai.utils import SpanFilter, should_e
 from openinference.semconv.trace import SpanAttributes
 
 logger = logging.getLogger(__name__)
+
+# pydantic-ai's own attributes that carry the same content the OpenInference attributes are
+# built from. They are copied onto the exported span untouched, so a hide flag has to drop
+# them as well as mask the OpenInference copies.
+_RAW_INPUT_KEYS = (
+    "gen_ai.input.messages",
+    "gen_ai.system_instructions",
+    "gen_ai.tool.call.arguments",
+)
+_RAW_OUTPUT_KEYS = (
+    "gen_ai.output.messages",
+    "gen_ai.tool.call.result",
+    "final_result",
+)
+# Holds the whole conversation, prompt and reply together.
+_RAW_CONVERSATION_KEY = "pydantic_ai.all_messages"
+_RAW_EMBEDDING_TEXT_KEY = "inputs"
+_RAW_EMBEDDING_VECTOR_KEY = "embeddings"
 
 
 class OpenInferenceSpanProcessor(SpanProcessor):
@@ -70,7 +88,10 @@ class OpenInferenceSpanProcessor(SpanProcessor):
             openinference_attributes = self._mask_attributes(dict(openinference_attributes_iter))
 
             # Combine the attributes with the openinference attributes
-            span._attributes = {**span.attributes, **openinference_attributes}
+            span._attributes = {
+                **self._without_hidden_content(span.attributes),
+                **openinference_attributes,
+            }
             if not span.status.status_code == StatusCode.ERROR:
                 span._status = Status(status_code=StatusCode.OK)
             # Determine if the span should be exported
@@ -93,6 +114,24 @@ class OpenInferenceSpanProcessor(SpanProcessor):
             if masked_value is not None:
                 masked[key] = masked_value
         return masked
+
+    def _without_hidden_content(self, attributes: Mapping[str, Any]) -> Dict[str, Any]:
+        """Drop pydantic-ai's raw content attributes for every side a hide flag covers."""
+        config = self._config
+        hidden: Set[str] = set()
+        if config.hide_inputs:
+            hidden.update(_RAW_INPUT_KEYS)
+            hidden.add(_RAW_EMBEDDING_TEXT_KEY)
+        if config.hide_outputs:
+            hidden.update(_RAW_OUTPUT_KEYS)
+            hidden.add(_RAW_EMBEDDING_VECTOR_KEY)
+        if config.hide_inputs or config.hide_outputs:
+            hidden.add(_RAW_CONVERSATION_KEY)
+        if config.hide_embeddings_text:
+            hidden.add(_RAW_EMBEDDING_TEXT_KEY)
+        if config.hide_embeddings_vectors:
+            hidden.add(_RAW_EMBEDDING_VECTOR_KEY)
+        return {key: value for key, value in attributes.items() if key not in hidden}
 
     def shutdown(self) -> None:
         """Shutdown the processor. No cleanup needed."""
