@@ -79,6 +79,12 @@ exclude = [
   "sdist",
 ]
 
+[[tool.mypy.overrides]]
+# Recent opentelemetry-instrumentation releases are type-checked by mypy, but
+# BaseInstrumentor.__new__ is unannotated; treat the module as Any on all versions.
+module = ["opentelemetry.instrumentation.*"]
+follow_imports = "skip"
+
 [tool.ruff]
 line-length = 100
 target-version = "py310"
