@@ -109,9 +109,9 @@ def tracer_provider(in_memory_span_exporter: InMemorySpanExporter) -> TracerProv
 
 @pytest.fixture(autouse=True)
 def instrument(tracer_provider: TracerProvider) -> Iterator[None]:
-    CohereInstrumentor().instrument(tracer_provider=tracer_provider)
+    CohereInstrumentor().instrument(tracer_provider=tracer_provider)  # type: ignore[no-untyped-call,unused-ignore]
     yield
-    CohereInstrumentor().uninstrument()
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
 
 
 def _client() -> "cohere.ClientV2":
@@ -168,7 +168,7 @@ def _raw_async_stream(events: "List[Any]") -> Any:
 
 
 def test_oitracer() -> None:
-    assert isinstance(CohereInstrumentor()._tracer, OITracer)
+    assert isinstance(CohereInstrumentor()._tracer, OITracer)  # type: ignore[no-untyped-call,unused-ignore]
 
 
 def test_entrypoint_for_opentelemetry_instrument() -> None:
@@ -426,8 +426,8 @@ def test_trace_config_masking(
     monkeypatch.setattr(
         RawV2Client, "chat", lambda self, **k: SimpleNamespace(data=_text_response())
     )
-    CohereInstrumentor().uninstrument()
-    CohereInstrumentor().instrument(
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    CohereInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
         tracer_provider=tracer_provider,
         config=TraceConfig(hide_inputs=True, hide_outputs=True),
     )
@@ -462,8 +462,8 @@ def test_rerank_trace_config_masking(
         "rerank",
         lambda self, **kwargs: SimpleNamespace(data=_rerank_response()),
     )
-    CohereInstrumentor().uninstrument()
-    CohereInstrumentor().instrument(
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    CohereInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
         tracer_provider=tracer_provider,
         config=TraceConfig(hide_inputs=True, hide_outputs=True),
     )
@@ -1285,8 +1285,8 @@ def test_embed_trace_config_masks_text_and_vectors(
         embeddings=EmbedByTypeResponseEmbeddings(float_=[[0.1, 0.2, 0.3]]),
     )
     monkeypatch.setattr(RawV2Client, "embed", lambda self, **k: SimpleNamespace(data=fake_response))
-    CohereInstrumentor().uninstrument()
-    CohereInstrumentor().instrument(
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    CohereInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
         tracer_provider=tracer_provider,
         config=TraceConfig(hide_embeddings_vectors=True, hide_embeddings_text=True),
     )
@@ -1586,6 +1586,122 @@ def test_rerank_keeps_core_attributes_when_documents_exceed_span_limit(
     assert attrs[RerankerAttributes.RERANKER_MODEL_NAME] == "rerank-v3.5"
     assert attrs[RerankerAttributes.RERANKER_TOP_K] == len(documents)
     assert attrs[SpanAttributes.SESSION_ID] == "rerank-many-documents"
+    # Nothing was left to the SDK to drop; what gave way is the documents, lowest-ranked first.
+    assert span.dropped_attributes == 0
+    output_document = f"{RerankerAttributes.RERANKER_OUTPUT_DOCUMENTS}.0"
+    assert attrs[f"{output_document}.{DocumentAttributes.DOCUMENT_CONTENT}"] == "Document 149"
+    assert (
+        f"{RerankerAttributes.RERANKER_OUTPUT_DOCUMENTS}.149.{DocumentAttributes.DOCUMENT_CONTENT}"
+        not in attrs
+    )
+
+
+def test_chat_keeps_core_attributes_when_messages_exceed_span_limit(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Each message flattens to a role and a content attribute, so 100 messages
+    # alone exceed the default span attribute limit of 128.
+    message_count = 100
+    messages = [_user_message(f"Message {index}") for index in range(message_count)]
+    monkeypatch.setattr(
+        RawV2Client, "chat", lambda self, **k: SimpleNamespace(data=_text_response())
+    )
+
+    with using_attributes(session_id="chat-many-messages"):
+        _client().chat(model="command-a-03-2025", messages=messages)
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert attrs[SpanAttributes.OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.LLM.value
+    assert attrs[SpanAttributes.LLM_MODEL_NAME] == "command-a-03-2025"
+    assert attrs[SpanAttributes.SESSION_ID] == "chat-many-messages"
+    assert "Rayleigh" in str(
+        attrs[f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"]
+    )
+    assert attrs[SpanAttributes.LLM_TOKEN_COUNT_TOTAL] == 38
+    # Nothing was left to the SDK to drop; what gave way is input messages.
+    assert span.dropped_attributes == 0
+    kept_messages = [
+        key for key in attrs if key.startswith(f"{SpanAttributes.LLM_INPUT_MESSAGES}.")
+    ]
+    assert len(kept_messages) < 2 * message_count
+    # The latest messages are kept and the oldest ones left out.
+    last_message = f"{SpanAttributes.LLM_INPUT_MESSAGES}.{message_count - 1}"
+    assert attrs[f"{last_message}.{MessageAttributes.MESSAGE_CONTENT}"] == "Message 99"
+    assert f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}" not in attrs
+
+
+def test_chat_keeps_core_attributes_with_genai_semconv_when_messages_exceed_span_limit(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The GenAI bridge adds its gen_ai.* keys in OpenInferenceSpan.end(), after the
+    # span is full of input messages. They must not push out the core attributes
+    # (oldest-first eviction) nor be dropped themselves (newest-dropped policy).
+    monkeypatch.setattr(
+        RawV2Client, "chat", lambda self, **k: SimpleNamespace(data=_text_response())
+    )
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    CohereInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
+        tracer_provider=tracer_provider,
+        config=TraceConfig(enable_genai_semconv=True),
+    )
+    messages = [_user_message(f"Message {index}") for index in range(100)]
+
+    with using_attributes(session_id="chat-many-messages"):
+        _client().chat(model="command-a-03-2025", messages=messages)
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert span.dropped_attributes == 0
+    assert attrs[SpanAttributes.OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.LLM.value
+    assert attrs[SpanAttributes.LLM_MODEL_NAME] == "command-a-03-2025"
+    assert attrs[SpanAttributes.SESSION_ID] == "chat-many-messages"
+    assert SpanAttributes.INPUT_VALUE in attrs
+    assert SpanAttributes.OUTPUT_VALUE in attrs
+    assert attrs["gen_ai.request.model"] == "command-a-03-2025"
+
+
+def test_chat_keeps_invocation_parameters_when_tools_exceed_span_limit(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Each tool flattens to one attribute, so 150 tools alone exceed the default
+    # span attribute limit of 128.
+    tool_count = 150
+    tools = [
+        ToolV2(
+            type="function",
+            function=ToolV2Function(
+                name=f"tool_{index}",
+                description=f"Tool number {index}",
+                parameters={"type": "object", "properties": {}},
+            ),
+        )
+        for index in range(tool_count)
+    ]
+    monkeypatch.setattr(
+        RawV2Client, "chat", lambda self, **k: SimpleNamespace(data=_text_response())
+    )
+
+    _client().chat(
+        model="command-a-03-2025",
+        messages=[_user_message("Which tool should I use?")],
+        tools=tools,
+        temperature=0.5,
+    )
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert attrs[SpanAttributes.OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.LLM.value
+    assert attrs[SpanAttributes.LLM_MODEL_NAME] == "command-a-03-2025"
+    assert json.loads(str(attrs[SpanAttributes.LLM_INVOCATION_PARAMETERS])) == {"temperature": 0.5}
+    # Nothing was left to the SDK to drop; what gave way is the tool schemas.
+    assert span.dropped_attributes == 0
+    kept_tools = [key for key in attrs if key.startswith(f"{SpanAttributes.LLM_TOOLS}.")]
+    assert 0 < len(kept_tools) < tool_count
 
 
 def test_rerank_error_span_keeps_request_attributes(
