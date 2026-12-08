@@ -356,6 +356,19 @@ export class AnthropicInstrumentation extends InstrumentationBase<typeof Anthrop
               }
               return result;
             },
+            onStreamResponse: (response, signal, { endSpan, recordError }) =>
+              observeAnthropicResponseBody({
+                response,
+                signal,
+                observer: createAnthropicStreamObserver({
+                  span,
+                  endSpan,
+                  recordError,
+                  metadataSources,
+                  traceConfig: instrumentation.resolvedTraceConfig,
+                  signal,
+                }),
+              }),
           });
         };
       };
@@ -669,15 +682,24 @@ interface SpanLifecycle {
  * and `asResponse()` keep working, which `client.messages.stream()` relies on.
  * A request failure is recorded without triggering the parse, and a caller
  * that takes the raw response ends the span, as nothing is parsed for it.
+ *
+ * `onStreamResponse` is given the response of a streaming request whose body
+ * is parsed outside this promise, and returns whether it will end the span.
  */
 function traceAnthropicAPIPromise<T>({
   span,
   invoke,
   onResult,
+  onStreamResponse,
 }: {
   span: Span;
   invoke: () => PromiseLike<T>;
   onResult: (result: T, lifecycle: SpanLifecycle) => T;
+  onStreamResponse?: (
+    response: Response,
+    signal: AbortSignal | undefined,
+    lifecycle: SpanLifecycle,
+  ) => boolean;
 }) {
   const execContext = getExecContext(span);
   // The span can be ended by the parse path, the asResponse() override, or
@@ -746,15 +768,20 @@ function traceAnthropicAPIPromise<T>({
 
     // SDK 1.x message threads (and `beta.messages.toolRunner()` on top of
     // them) read a streaming reply through `_responseProps()` and parse it on
-    // a promise of their own, so the parse path above never runs for it.
-    // The span ends once the response headers are in. The body is read later,
-    // so the status is left unset rather than reported as OK.
+    // a promise of their own, so the parse path above never runs for it. The
+    // events are observed on the response body as that promise reads it.
     const rawResponseProps: unknown = Reflect.get(wrappedPromise, "_responseProps");
     if (typeof rawResponseProps === "function") {
       Reflect.set(wrappedPromise, "_responseProps", async () => {
         const props: unknown = await Reflect.apply(rawResponseProps, wrappedPromise, []);
         if (isStreamingResponseProps(props)) {
-          endSpan();
+          const response: unknown = Reflect.get(Object(props), "response");
+          const observed =
+            isFetchResponse(response) &&
+            onStreamResponse?.(response, getResponsePropsSignal(props), lifecycle);
+          if (!observed) {
+            endSpan();
+          }
         }
         return props;
       });
@@ -792,6 +819,24 @@ function isStreamingResponseProps(props: unknown): boolean {
   }
   const options: unknown = Reflect.get(props, "options");
   return options != null && typeof options === "object" && Reflect.get(options, "stream") === true;
+}
+
+/** The abort signal of the request whose response props these are. */
+function getResponsePropsSignal(props: unknown): AbortSignal | undefined {
+  const controller: unknown = Reflect.get(Object(props), "controller");
+  const signal: unknown =
+    controller == null ? undefined : Reflect.get(Object(controller), "signal");
+  return signal instanceof AbortSignal ? signal : undefined;
+}
+
+function isFetchResponse(value: unknown): value is Response {
+  return (
+    value != null &&
+    typeof value === "object" &&
+    "body" in value &&
+    "headers" in value &&
+    typeof Reflect.get(value, "status") === "number"
+  );
 }
 
 /**
@@ -942,36 +987,14 @@ function instrumentAnthropicStream({
   metadataSources: MetadataSources;
   traceConfig: TraceConfig;
 }) {
-  const state = createAnthropicStreamState();
-  const recordStreamAttributes = () => {
-    span.setAttributes(
-      safelyGetAttributes(() => getAnthropicStreamAttributes(state, metadataSources, traceConfig)),
-    );
-  };
-  const observer: AnthropicStreamObserver = {
-    onEvent: (event) => {
-      try {
-        applyAnthropicStreamEvent({ chunk: event, state });
-      } catch (error) {
-        diag.warn(`Failed to record a ${MODULE_NAME} stream event`, error);
-      }
-    },
-    onDone: () => {
-      recordStreamAttributes();
-      if (!stream.controller.signal.aborted) {
-        span.setStatus({ code: SpanStatusCode.OK });
-      }
-      endSpan();
-    },
-    onReturn: () => {
-      recordStreamAttributes();
-      endSpan();
-    },
-    onError: (error) => {
-      recordStreamAttributes();
-      recordError(error);
-    },
-  };
+  const observer = createAnthropicStreamObserver({
+    span,
+    endSpan,
+    recordError,
+    metadataSources,
+    traceConfig,
+    signal: stream.controller.signal,
+  });
 
   // Only the first iterator is observed: the response can be read once, so a
   // later one only gets the SDK's "consumed stream" error, which belongs to
@@ -1026,6 +1049,234 @@ interface AnthropicStreamObserver {
   onDone: () => void;
   onReturn: () => void;
   onError: (error: unknown) => void;
+}
+
+/**
+ * Records the events of a stream on its LLM span and ends the span the way
+ * `instrumentAnthropicStream` describes.
+ */
+function createAnthropicStreamObserver({
+  span,
+  endSpan,
+  recordError,
+  metadataSources,
+  traceConfig,
+  signal,
+}: {
+  span: Span;
+  endSpan: () => void;
+  recordError: (error: unknown) => void;
+  metadataSources: MetadataSources;
+  traceConfig: TraceConfig;
+  signal: AbortSignal | undefined;
+}): AnthropicStreamObserver {
+  const state = createAnthropicStreamState();
+  const recordStreamAttributes = () => {
+    span.setAttributes(
+      safelyGetAttributes(() => getAnthropicStreamAttributes(state, metadataSources, traceConfig)),
+    );
+  };
+  return {
+    onEvent: (event) => {
+      try {
+        applyAnthropicStreamEvent({ chunk: event, state });
+      } catch (error) {
+        diag.warn(`Failed to record a ${MODULE_NAME} stream event`, error);
+      }
+    },
+    onDone: () => {
+      recordStreamAttributes();
+      if (!signal?.aborted) {
+        span.setStatus({ code: SpanStatusCode.OK });
+      }
+      endSpan();
+    },
+    onReturn: () => {
+      recordStreamAttributes();
+      endSpan();
+    },
+    onError: (error) => {
+      recordStreamAttributes();
+      recordError(error);
+    },
+  };
+}
+
+/** The server-sent events whose data the SDK's `Stream` yields as message stream events. */
+const MESSAGE_STREAM_EVENTS = new Set([
+  "message_start",
+  "message_delta",
+  "message_stop",
+  "content_block_start",
+  "content_block_delta",
+  "content_block_stop",
+]);
+
+/**
+ * Observes the server-sent events of a streaming response through its body,
+ * for a reply the SDK parses into a `Stream` of its own (a message thread
+ * turn). The body is replaced with one that reads the original only when its
+ * reader asks for more, so nothing is read ahead, and:
+ *
+ * - read to the end: the observer is done;
+ * - cancelled by its reader, or aborted through the request's signal: the
+ *   observer returns early;
+ * - failed, or sent an `error` event: the observer records the error. The
+ *   SDK throws for that event too, so the caller still gets it.
+ *
+ * Returns false when the body cannot be replaced, and nothing is observed.
+ */
+function observeAnthropicResponseBody({
+  response,
+  signal,
+  observer,
+}: {
+  response: Response;
+  signal: AbortSignal | undefined;
+  observer: AnthropicStreamObserver;
+}): boolean {
+  try {
+    const body = response.body;
+    if (body == null) {
+      return false;
+    }
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let settled = false;
+    const settle = (report: () => void) => {
+      if (!settled) {
+        settled = true;
+        report();
+      }
+    };
+    const parser = createServerSentEventParser((event, data) => {
+      if (settled) {
+        return;
+      }
+      if (event === "error") {
+        settle(() => observer.onError(new Error(getStreamErrorMessage(data))));
+        return;
+      }
+      if (event != null && MESSAGE_STREAM_EVENTS.has(event)) {
+        const parsed: unknown = safelyJSONParse(data);
+        if (isRawMessageStreamEvent(parsed)) {
+          observer.onEvent(parsed);
+        }
+      }
+    });
+    const observed = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        let result: Awaited<ReturnType<typeof reader.read>>;
+        try {
+          result = await reader.read();
+        } catch (error) {
+          settle(() => (signal?.aborted ? observer.onReturn() : observer.onError(error)));
+          throw error;
+        }
+        if (result.done) {
+          parser.push(decoder.decode());
+          parser.end();
+          settle(() => observer.onDone());
+          controller.close();
+          return;
+        }
+        parser.push(decoder.decode(result.value, { stream: true }));
+        controller.enqueue(result.value);
+      },
+      async cancel(reason) {
+        settle(() => observer.onReturn());
+        await reader.cancel(reason);
+      },
+    });
+    Object.defineProperty(response, "body", { configurable: true, value: observed });
+    return true;
+  } catch (error) {
+    diag.debug(`Failed to observe a ${MODULE_NAME} response body`, error);
+    return false;
+  }
+}
+
+/**
+ * Splits server-sent event text, given in pieces, into events, and passes each
+ * event's name and data to `onEvent`.
+ */
+function createServerSentEventParser(onEvent: (event: string | null, data: string) => void) {
+  let buffer = "";
+  let event: string | null = null;
+  let data: string[] = [];
+  const dispatch = () => {
+    if (data.length > 0) {
+      onEvent(event, data.join("\n"));
+    }
+    event = null;
+    data = [];
+  };
+  const processLine = (line: string) => {
+    if (line === "") {
+      dispatch();
+      return;
+    }
+    if (line.startsWith(":")) {
+      return;
+    }
+    const colon = line.indexOf(":");
+    const field = colon === -1 ? line : line.slice(0, colon);
+    let value = colon === -1 ? "" : line.slice(colon + 1);
+    if (value.startsWith(" ")) {
+      value = value.slice(1);
+    }
+    if (field === "event") {
+      event = value;
+    } else if (field === "data") {
+      data.push(value);
+    }
+  };
+  return {
+    push(text: string) {
+      buffer += text;
+      let match: RegExpExecArray | null;
+      const lineEnd = /\r\n|\r|\n/g;
+      let start = 0;
+      while ((match = lineEnd.exec(buffer)) !== null) {
+        // A "\r" at the end may be the first half of a "\r\n".
+        if (match[0] === "\r" && match.index === buffer.length - 1) {
+          break;
+        }
+        processLine(buffer.slice(start, match.index));
+        start = match.index + match[0].length;
+      }
+      buffer = buffer.slice(start);
+    },
+    end() {
+      if (buffer !== "") {
+        processLine(buffer);
+        buffer = "";
+      }
+      dispatch();
+    },
+  };
+}
+
+function safelyJSONParse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function isRawMessageStreamEvent(value: unknown): value is RawMessageStreamEvent {
+  return (
+    value != null && typeof value === "object" && typeof Reflect.get(value, "type") === "string"
+  );
+}
+
+/** The message of an `error` event, as `{"type": "error", "error": {"message": ...}}` carries it. */
+function getStreamErrorMessage(data: string): string {
+  const parsed: unknown = safelyJSONParse(data);
+  const error: unknown = parsed == null ? undefined : Reflect.get(Object(parsed), "error");
+  const message: unknown = error == null ? undefined : Reflect.get(Object(error), "message");
+  return typeof message === "string" ? message : data;
 }
 
 /**
