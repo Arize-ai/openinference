@@ -266,30 +266,9 @@ class OpenInferenceTracingProcessor(TracingProcessor):
         otel_span.update_name(_get_span_name(span))
         data = span.span_data
         if isinstance(data, ResponseSpanData):
-            # The SDK caps spans at 128 attributes and evicts the oldest first, so set the
-            # attributes whose count grows with the request (input messages, then the
-            # response's tools) before the fixed-size ones (token counts, model name,
-            # output.value), which are set last and survive a long conversation.
-            if input := data.input:
-                if isinstance(input, str):
-                    otel_span.set_attribute(INPUT_VALUE, input)
-                elif isinstance(input, list):
-                    for k, v in _get_attributes_from_input(input):
-                        otel_span.set_attribute(k, v)
-                    otel_span.set_attribute(INPUT_MIME_TYPE, JSON)
-                    otel_span.set_attribute(
-                        INPUT_VALUE, safe_json_dumps(_without_computer_screenshot_urls(input))
-                    )
-                elif TYPE_CHECKING:
-                    assert_never(input)
-            if isinstance(response := data.response, Response):
-                for k, v in _get_attributes_from_response(response):
-                    otel_span.set_attribute(k, v)
-                otel_span.set_attribute(OUTPUT_MIME_TYPE, JSON)
-                otel_span.set_attribute(OUTPUT_VALUE, response.model_dump_json())
+            _set_attributes_within_limit(otel_span, _get_attributes_from_response_span_data(data))
         elif isinstance(data, GenerationSpanData):
-            for k, v in _get_attributes_from_generation_span_data(data):
-                otel_span.set_attribute(k, v)
+            _set_attributes_within_limit(otel_span, _get_attributes_from_generation_span_data(data))
         elif isinstance(data, FunctionSpanData):
             for k, v in _get_attributes_from_function_span_data(data):
                 otel_span.set_attribute(k, v)
@@ -352,6 +331,35 @@ class OpenInferenceTracingProcessor(TracingProcessor):
         """Called when the application stops."""
         # TODO
         pass
+
+
+def _set_attributes_within_limit(
+    otel_span: OtelSpan,
+    attributes: Iterable[tuple[str, AttributeValue]],
+) -> None:
+    """Set ``attributes`` on ``otel_span``, leaving out the earliest ones when they would
+    not all fit under the span attribute count limit (OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT,
+    128 by default).
+
+    Callers put the attributes whose count grows with the request (input messages, offered
+    tools) first and the fixed-size ones (model name, token counts, output) last. Once a
+    span is full, older OTel SDKs evict its oldest attribute while newer ones (API 1.46+)
+    drop the new one instead, so leaving the excess to the SDK keeps the fixed-size
+    attributes under one policy only. Leaving it out here keeps them under both, and
+    input.value still holds the whole conversation.
+    """
+    items = dict(attributes)
+    excess = 0
+    try:
+        limit = getattr(getattr(otel_span, "_limits", None), "max_span_attributes", None)
+        if isinstance(limit, int):
+            # Keys already on the span are overwritten in place and take no extra room.
+            others = sum(1 for k in getattr(otel_span, "attributes", None) or () if k not in items)
+            excess = max(0, len(items) - max(0, limit - others))
+    except Exception:
+        logger.debug("could not read the span attribute limit", exc_info=True)
+    for k, v in list(items.items())[excess:]:
+        otel_span.set_attribute(k, v)
 
 
 def _as_utc_nano(dt: datetime) -> int:
@@ -716,12 +724,32 @@ def _get_attributes_from_computer_call_output(
     )
 
 
+def _get_attributes_from_response_span_data(
+    obj: ResponseSpanData,
+) -> Iterator[tuple[str, AttributeValue]]:
+    # The attributes whose count grows with the request (input messages, then the
+    # response's tools) come before the fixed-size ones (token counts, model name,
+    # output.value), so that _set_attributes_within_limit leaves out the former.
+    if input := obj.input:
+        if isinstance(input, str):
+            yield INPUT_VALUE, input
+        elif isinstance(input, list):
+            yield from _get_attributes_from_input(input)
+            yield INPUT_MIME_TYPE, JSON
+            yield INPUT_VALUE, safe_json_dumps(_without_computer_screenshot_urls(input))
+        elif TYPE_CHECKING:
+            assert_never(input)
+    if isinstance(response := obj.response, Response):
+        yield from _get_attributes_from_response(response)
+        yield OUTPUT_MIME_TYPE, JSON
+        yield OUTPUT_VALUE, response.model_dump_json()
+
+
 def _get_attributes_from_generation_span_data(
     obj: GenerationSpanData,
 ) -> Iterator[tuple[str, AttributeValue]]:
-    # The OTel SDK keeps at most OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT (default 128) attributes
-    # per span and evicts the oldest first. Yield the attributes whose count grows with the
-    # request first and the fixed-count ones last, so a long conversation sheds its oldest
+    # The attributes whose count grows with the request come first and the fixed-count
+    # ones last, so that _set_attributes_within_limit sheds a long conversation's oldest
     # input messages rather than the model name, invocation parameters and token counts.
     yield from _get_attributes_from_chat_completions_input(obj.input)
     # openai-agents >= 0.25.0 records the tools sent with the request; older versions don't.
@@ -754,7 +782,7 @@ def _get_attributes_from_chat_completions_input(
     if not obj:
         return
     # The per-message attributes come first: under the span attribute limit they are
-    # evicted oldest-first, while input.value still holds the whole conversation.
+    # left out oldest-first, while input.value still holds the whole conversation.
     yield from _get_attributes_from_chat_completions_message_dicts(
         obj,
         f"{LLM_INPUT_MESSAGES}.",

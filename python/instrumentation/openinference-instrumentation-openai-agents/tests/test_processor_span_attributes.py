@@ -49,7 +49,7 @@ from openai.types.responses.response_function_web_search import ActionSearch
 from openai.types.responses.response_input_item_param import ComputerCallOutput
 from openai.types.responses.response_reasoning_item import Summary
 from opentelemetry.sdk import trace as trace_sdk
-from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.sdk.trace import ReadableSpan, SpanLimits
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
@@ -320,7 +320,7 @@ def test_long_generation_span_keeps_fixed_size_attributes(turns: int) -> None:
     """
     llm_span, attrs = _run_long_generation(turns)
 
-    assert llm_span.dropped_attributes > 0, "the conversation should exceed the limit"
+    assert len(attrs) == SpanLimits().max_span_attributes, "the conversation should fill the span"
     assert attrs["openinference.span.kind"] == "LLM"
     assert attrs["llm.model_name"] == "gpt-4o-mini"
     assert attrs["llm.invocation_parameters"] == '{"temperature": 0.2}'
@@ -333,7 +333,7 @@ def test_long_generation_span_keeps_fixed_size_attributes(turns: int) -> None:
     # input.value is one attribute however long the conversation, so it survives too.
     assert len(json.loads(attrs["input.value"])) == turns
     assert attrs["input.mime_type"] == "application/json"
-    # What gets evicted is the oldest input messages; the newest one survives.
+    # What gets left out is the oldest input messages; the newest one survives.
     last = turns - 1
     assert attrs[f"llm.input_messages.{last}.message.content"] == f"message {last}"
     assert "llm.input_messages.0.message.content" not in attrs
@@ -350,7 +350,7 @@ def test_long_tool_list_does_not_evict_model_name() -> None:
     ]
     llm_span, attrs = _run_long_generation(50, tools=tools)
 
-    assert llm_span.dropped_attributes > 0
+    assert len(attrs) == SpanLimits().max_span_attributes
     assert attrs["llm.model_name"] == "gpt-4o-mini"
     assert attrs["llm.token_count.total"] == 903
     assert attrs["output.value"] == '[{"role": "assistant", "content": "ok"}]'

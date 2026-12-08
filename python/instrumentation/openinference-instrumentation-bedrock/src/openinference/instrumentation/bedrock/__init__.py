@@ -59,7 +59,9 @@ from botocore.response import StreamingBody
 from opentelemetry import context as context_api
 from opentelemetry import trace as trace_api
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
+from opentelemetry.instrumentation.instrumentor import (  # type: ignore[import-untyped,unused-ignore]
+    BaseInstrumentor,
+)
 from opentelemetry.trace import Status, StatusCode, Tracer
 from opentelemetry.util.types import AttributeValue
 from wrapt import wrap_function_wrapper
@@ -610,7 +612,7 @@ def _model_converse_wrapper(tracer: Tracer) -> Callable[[InstrumentedClient], Ca
     return _converse_wrapper
 
 
-class BedrockInstrumentor(BaseInstrumentor):  # type: ignore
+class BedrockInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
     """
     OpenTelemetry instrumentor for AWS Bedrock (boto3 and aiobotocore).
 
@@ -624,6 +626,11 @@ class BedrockInstrumentor(BaseInstrumentor):  # type: ignore
         "_original_client_creator",
         "_original_aio_client_creator",
     )
+
+    def __init__(self) -> None:
+        # BaseInstrumentor.__new__ is unannotated; a typed __init__ makes
+        # BedrockInstrumentor() a typed call under mypy --strict.
+        super().__init__()
 
     def instrumentation_dependencies(self) -> Collection[str]:
         return _instruments
@@ -648,7 +655,7 @@ class BedrockInstrumentor(BaseInstrumentor):  # type: ignore
             _MODULE,
             "ClientCreator.create_client",
             _sync_client_creation_wrapper(
-                tracer=self._tracer,  # type: ignore[arg-type]
+                tracer=self._tracer,  # type: ignore[arg-type,unused-ignore]
                 module_version=botocore.__version__,
             ),
         )
@@ -660,7 +667,7 @@ class BedrockInstrumentor(BaseInstrumentor):  # type: ignore
                 _AIO_MODULE,
                 "AioClientCreator.create_client",
                 _async_client_creation_wrapper(
-                    tracer=self._tracer,  # type: ignore[arg-type]
+                    tracer=self._tracer,  # type: ignore[arg-type,unused-ignore]
                     # Converse check uses botocore version (same as sync);
                     # aiobotocore wraps botocore.
                     module_version=botocore.__version__,
