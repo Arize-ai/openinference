@@ -183,7 +183,7 @@ def test_responses_foreign_stream_type_passes_through(
 
         LiteLLMInstrumentor.original_litellm_funcs["responses"] = fake_responses
 
-        result = litellm.responses(
+        result: Any = litellm.responses(
             model="gpt-4o-mini",
             input="Hi",
             stream=True,
@@ -438,7 +438,7 @@ async def _drain_aresponses(events: List[Any]) -> None:
 
     LiteLLMInstrumentor.original_litellm_funcs["aresponses"] = fake_aresponses
     try:
-        response = await litellm.aresponses(model="gpt-4o-mini", input="Hi", stream=True)
+        response: Any = await litellm.aresponses(model="gpt-4o-mini", input="Hi", stream=True)
         async for _ in response:
             pass
     finally:
@@ -536,7 +536,7 @@ async def test_aresponses_stream_cancelled_mid_stream_ends_span_with_error(
 
     LiteLLMInstrumentor.original_litellm_funcs["aresponses"] = fake_aresponses
     try:
-        response = await litellm.aresponses(model="gpt-4o-mini", input="Hi", stream=True)
+        response: Any = await litellm.aresponses(model="gpt-4o-mini", input="Hi", stream=True)
 
         async def consume() -> None:
             async for _ in response:
@@ -575,7 +575,7 @@ def test_responses_stream_interrupted_mid_stream_ends_span_with_error(
 
     LiteLLMInstrumentor.original_litellm_funcs["responses"] = fake_responses
     try:
-        response = litellm.responses(model="gpt-4o-mini", input="Hi", stream=True)
+        response: Any = litellm.responses(model="gpt-4o-mini", input="Hi", stream=True)
         with pytest.raises(KeyboardInterrupt) as excinfo:
             for _ in response:
                 pass
@@ -609,7 +609,7 @@ async def test_aresponses_stream_closed_early_ends_span_without_error(
 
     LiteLLMInstrumentor.original_litellm_funcs["aresponses"] = fake_aresponses
     try:
-        response = await litellm.aresponses(model="gpt-4o-mini", input="Hi", stream=True)
+        response: Any = await litellm.aresponses(model="gpt-4o-mini", input="Hi", stream=True)
         await response.__anext__()
         await response.aclose()
     finally:
@@ -640,7 +640,7 @@ def test_responses_stream_closed_early_ends_span_without_error(
 
     LiteLLMInstrumentor.original_litellm_funcs["responses"] = fake_responses
     try:
-        response = litellm.responses(model="gpt-4o-mini", input="Hi", stream=True)
+        response: Any = litellm.responses(model="gpt-4o-mini", input="Hi", stream=True)
         next(response)
         response.close()
     finally:
