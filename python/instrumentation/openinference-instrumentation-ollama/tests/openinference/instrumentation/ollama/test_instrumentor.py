@@ -598,36 +598,52 @@ def test_chat_stream_error_keeps_partial_output(
     assert SpanAttributes.OUTPUT_VALUE in attrs
 
 
-def test_chat_stream_close_error(
-    in_memory_span_exporter: InMemorySpanExporter, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_chat_stream_close(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+    close_fails: bool,
 ) -> None:
     def stream_chunks(self: Any, *args: Any, **kwargs: Any) -> Iterator[ChatResponse]:
         try:
             yield ChatResponse(model=MODEL, message=Message(role="assistant", content="hi"))
         finally:
-            raise CloseError("connection closed with an error")
+            if close_fails:
+                raise CloseError("connection closed with an error")
 
     monkeypatch.setattr(Client, "_request", stream_chunks)
     stream = cast(
         Generator[ChatResponse, None, None], ollama.Client().chat(model=MODEL, stream=True)
     )
     assert next(stream).message.content == "hi"
-    with pytest.raises(CloseError, match="connection closed with an error"):
+    if close_fails:
+        with pytest.raises(CloseError, match="connection closed with an error"):
+            stream.close()
+    else:
         stream.close()
 
     (span,) = in_memory_span_exporter.get_finished_spans()
-    assert span.status.status_code == trace_api.StatusCode.ERROR
-    assert any(event.name == "exception" for event in span.events)
+    expected_status = trace_api.StatusCode.ERROR if close_fails else trace_api.StatusCode.UNSET
+    assert span.status.status_code == expected_status
+    assert any(event.name == "exception" for event in span.events) == close_fails
+    attrs = dict(span.attributes or {})
+    assert (
+        attrs[f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"] == "hi"
+    )
 
 
-async def test_async_chat_stream_close_error(
-    in_memory_span_exporter: InMemorySpanExporter, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("close_fails", [False, True])
+async def test_async_chat_stream_close(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+    close_fails: bool,
 ) -> None:
     async def stream_chunks() -> AsyncIterator[ChatResponse]:
         try:
             yield ChatResponse(model=MODEL, message=Message(role="assistant", content="hi"))
         finally:
-            raise CloseError("connection closed with an error")
+            if close_fails:
+                raise CloseError("connection closed with an error")
 
     async def request(self: Any, *args: Any, **kwargs: Any) -> AsyncIterator[ChatResponse]:
         return stream_chunks()
@@ -638,12 +654,20 @@ async def test_async_chat_stream_close_error(
         await ollama.AsyncClient().chat(model=MODEL, stream=True),
     )
     assert (await stream.__anext__()).message.content == "hi"
-    with pytest.raises(CloseError, match="connection closed with an error"):
+    if close_fails:
+        with pytest.raises(CloseError, match="connection closed with an error"):
+            await stream.aclose()
+    else:
         await stream.aclose()
 
     (span,) = in_memory_span_exporter.get_finished_spans()
-    assert span.status.status_code == trace_api.StatusCode.ERROR
-    assert any(event.name == "exception" for event in span.events)
+    expected_status = trace_api.StatusCode.ERROR if close_fails else trace_api.StatusCode.UNSET
+    assert span.status.status_code == expected_status
+    assert any(event.name == "exception" for event in span.events) == close_fails
+    attrs = dict(span.attributes or {})
+    assert (
+        attrs[f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"] == "hi"
+    )
 
 
 def test_chat_stream_merges_thinking(
