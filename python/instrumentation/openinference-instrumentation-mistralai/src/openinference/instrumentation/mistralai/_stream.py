@@ -6,6 +6,7 @@ from typing import (
     Any,
     AsyncGenerator,
     AsyncIterator,
+    Callable,
     Generator,
     Iterator,
     Optional,
@@ -189,6 +190,10 @@ class _AsyncStream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unus
                 )
             )
             raise
+        except BaseException:
+            # Cancelled while the request was in flight: end the span with status UNSET.
+            self._finish_tracing()
+            raise
 
         async def generator() -> AsyncGenerator[Any, None]:
             try:
@@ -211,7 +216,7 @@ class _AsyncStream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unus
                 # followed by garbage collection): end the span with status UNSET.
                 self._finish_tracing()
 
-        return _TracedAsyncEventStream(generator(), event_stream)
+        return _TracedAsyncEventStream(generator(), event_stream, self._finish_tracing)
 
     def _process_chunk(self, chunk: Any) -> None:
         if not self._self_iteration_count:
@@ -254,11 +259,17 @@ class _TracedAsyncEventStream(ObjectProxy):  # type: ignore[misc,name-defined,ty
     while iteration goes through the traced generator.
     """
 
-    __slots__ = ("_self_events",)
+    __slots__ = ("_self_events", "_self_finish_tracing")
 
-    def __init__(self, events: AsyncGenerator[Any, None], event_stream: Any) -> None:
+    def __init__(
+        self,
+        events: AsyncGenerator[Any, None],
+        event_stream: Any,
+        finish_tracing: Callable[[], None],
+    ) -> None:
         super().__init__(event_stream)
         self._self_events = events
+        self._self_finish_tracing = finish_tracing
 
     def __aiter__(self) -> "_TracedAsyncEventStream":
         return self
@@ -267,7 +278,22 @@ class _TracedAsyncEventStream(ObjectProxy):  # type: ignore[misc,name-defined,ty
         return await self._self_events.__anext__()
 
     async def aclose(self) -> None:
-        await self._self_events.aclose()
+        await self._end()
+
+    async def close(self) -> None:
+        # mistralai 3 has close(); 2 does not, so only the span is ended there.
+        try:
+            if hasattr(self.__wrapped__, "close"):
+                await self.__wrapped__.close()
+        finally:
+            await self._end()
+
+    async def _end(self) -> None:
+        # aclose() on an unstarted generator skips its finally, so end the span here too.
+        try:
+            await self._self_events.aclose()
+        finally:
+            self._self_finish_tracing()
 
     async def __aenter__(self) -> "_TracedAsyncEventStream":
         await self.__wrapped__.__aenter__()
@@ -278,4 +304,4 @@ class _TracedAsyncEventStream(ObjectProxy):  # type: ignore[misc,name-defined,ty
             return await self.__wrapped__.__aexit__(*args)
         finally:
             # Exited before the final chunk: the span ends with status UNSET.
-            await self._self_events.aclose()
+            await self._end()

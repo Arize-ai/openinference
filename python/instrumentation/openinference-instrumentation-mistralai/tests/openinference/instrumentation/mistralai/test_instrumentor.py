@@ -1,3 +1,4 @@
+import asyncio
 import gc
 import json
 from typing import (
@@ -1501,6 +1502,63 @@ async def test_asynchronous_stream_request_error_raises_on_await_and_ends_span(
     span = spans[0]
     assert span.status.status_code == trace_api.StatusCode.ERROR
     assert any(event.name == "exception" for event in span.events)
+
+
+@pytest.mark.asyncio
+async def test_asynchronous_stream_cancelled_during_request_ends_span(
+    mistral_sync_client: Mistral,
+    in_memory_span_exporter: InMemorySpanExporter,
+    respx_mock: Any,
+) -> None:
+    async def never_answers(request: Any) -> Response:
+        await asyncio.sleep(60)
+        raise AssertionError("the request should have been cancelled")
+
+    respx_mock.post("https://api.mistral.ai/v1/chat/completions").mock(side_effect=never_answers)
+    task = asyncio.ensure_future(
+        mistral_sync_client.chat.stream_async(
+            model="mistral-small-latest",
+            messages=_STREAM_MESSAGES,  # type: ignore[arg-type]
+        )
+    )
+    await asyncio.sleep(0.1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    assert spans[0].status.status_code == trace_api.StatusCode.UNSET
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["async_with", "async_with_raising", "aclose", "close"])
+async def test_asynchronous_stream_ended_before_first_chunk_ends_span(
+    mistral_sync_client: Mistral,
+    in_memory_span_exporter: InMemorySpanExporter,
+    respx_mock: Any,
+    how: str,
+) -> None:
+    _mock_stream_response(respx_mock)
+    response: Any = await mistral_sync_client.chat.stream_async(
+        model="mistral-small-latest",
+        messages=_STREAM_MESSAGES,  # type: ignore[arg-type]
+    )
+    if how == "async_with":
+        async with response:
+            pass
+    elif how == "async_with_raising":
+        with pytest.raises(ValueError):
+            async with response:
+                raise ValueError("before the first chunk")
+    elif how == "aclose":
+        await response.aclose()
+    else:
+        await response.close()
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    assert spans[0].status.status_code == trace_api.StatusCode.UNSET
 
 
 @pytest.mark.parametrize(
