@@ -5,7 +5,7 @@ import logging
 from typing import Any, Collection, Dict, List, Tuple
 
 from opentelemetry import trace as trace_api
-from opentelemetry.instrumentation.instrumentor import (  # type: ignore[attr-defined]
+from opentelemetry.instrumentation.instrumentor import (  # type: ignore[attr-defined,unused-ignore]
     BaseInstrumentor,
 )
 from wrapt import resolve_path, wrap_function_wrapper
@@ -25,13 +25,18 @@ logger.addHandler(logging.NullHandler())
 _instruments = ("claude-agent-sdk>=0.1.45",)
 
 
-class ClaudeAgentSDKInstrumentor(BaseInstrumentor):  # type: ignore[misc]
+class ClaudeAgentSDKInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
     """An instrumentor for the Claude Agent SDK (query() and ClaudeSDKClient)."""
 
     __slots__ = (
         "_originals",
         "_tracer",
     )
+
+    def __init__(self) -> None:
+        # Typed constructor: BaseInstrumentor.__new__ is unannotated, which otherwise
+        # makes ClaudeAgentSDKInstrumentor() an untyped call under mypy --strict.
+        super().__init__()
 
     def instrumentation_dependencies(self) -> Collection[str]:
         return _instruments
@@ -52,7 +57,7 @@ class ClaudeAgentSDKInstrumentor(BaseInstrumentor):  # type: ignore[misc]
         )
 
         method_wrappers: Dict[str, Any] = {
-            "claude_agent_sdk.query:query": _QueryWrapper(tracer=self._tracer),  # type: ignore[arg-type]
+            "claude_agent_sdk.query:query": _QueryWrapper(tracer=self._tracer),  # type: ignore[arg-type,unused-ignore]
         }
 
         # ClaudeSDKClient: trace each response turn (connect/query + receive_response())
@@ -62,13 +67,13 @@ class ClaudeAgentSDKInstrumentor(BaseInstrumentor):  # type: ignore[misc]
             method_wrappers.update(
                 {
                     "claude_agent_sdk.client:ClaudeSDKClient.connect": _ClientConnectWrapper(
-                        tracer=self._tracer  # type: ignore[arg-type]
+                        tracer=self._tracer  # type: ignore[arg-type,unused-ignore]
                     ),
                     "claude_agent_sdk.client:ClaudeSDKClient.query": _ClientQueryWrapper(
-                        tracer=self._tracer  # type: ignore[arg-type]
+                        tracer=self._tracer  # type: ignore[arg-type,unused-ignore]
                     ),
                     "claude_agent_sdk.client:ClaudeSDKClient.receive_response": (
-                        _ClientReceiveResponseWrapper(tracer=self._tracer)  # type: ignore[arg-type]
+                        _ClientReceiveResponseWrapper(tracer=self._tracer)  # type: ignore[arg-type,unused-ignore]
                     ),
                 }
             )
