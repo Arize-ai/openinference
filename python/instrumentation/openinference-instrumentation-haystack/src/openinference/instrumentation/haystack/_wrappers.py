@@ -581,8 +581,16 @@ def _get_tool_call_attributes(prefix: str, tool_call: Any) -> Iterator[Tuple[str
 
 
 def _tool_call_result_to_str(result: Any) -> str:
-    # ToolCallResult.result is a str in haystack, but can be richer content parts
-    return result if isinstance(result, str) else safe_json_dumps(result)
+    # ToolCallResult.result is a str in older haystack, and a list of content parts in newer
+    # versions. Only the text parts are recorded, so image or file payloads (base64) never
+    # end up in a text attribute.
+    if isinstance(result, str):
+        return result
+    if isinstance(result, (list, tuple)):
+        return "\n".join(
+            text for part in result if isinstance(text := getattr(part, "text", None), str)
+        )
+    return safe_json_dumps(result)
 
 
 def _get_llm_output_message_attributes(response: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
