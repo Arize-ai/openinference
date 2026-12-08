@@ -26,7 +26,6 @@ import proto
 import wrapt
 from google.cloud import aiplatform_v1 as v1  # Stable
 from google.cloud import aiplatform_v1beta1 as v1beta1  # Supports latest preview features
-from google.protobuf import json_format
 from opentelemetry import context as context_api
 from opentelemetry import trace as trace_api
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
@@ -339,10 +338,15 @@ def _get_tool_attributes(tools: Iterable[Any]) -> Iterator[Tuple[str, AttributeV
     index = 0
     for tool in tools:
         try:
-            tool_dict = json_format.MessageToDict(type(tool).pb(tool))
+            tool_dict = type(tool).to_dict(
+                tool,
+                use_integers_for_enums=False,
+                preserving_proto_field_name=False,
+                always_print_fields_with_no_presence=False,
+            )
             for schema in tool_dict.get("functionDeclarations") or [tool_dict]:
                 if "parameters" not in schema and "parametersJsonSchema" in schema:
-                    schema = {**schema, "parameters": schema.pop("parametersJsonSchema")}
+                    schema["parameters"] = schema.pop("parametersJsonSchema")
                 yield (
                     f"{SpanAttributes.LLM_TOOLS}.{index}.{ToolAttributes.TOOL_JSON_SCHEMA}",
                     safe_json_dumps(schema),
