@@ -85,6 +85,12 @@ module = [
     "openinference.instrumentation.groq.*",
 ]
 
+[[tool.mypy.overrides]]
+# opentelemetry-instrumentation now ships py.typed, but BaseInstrumentor.__new__
+# is unannotated, so treat the module as untyped regardless of version.
+module = ["opentelemetry.instrumentation.*"]
+follow_imports = "skip"
+
 [tool.ruff]
 line-length = 100
 target-version = "py38"
