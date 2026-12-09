@@ -1,0 +1,32 @@
+{
+  "name": "@arizeai/openinference-example-web-tracing",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Checks that the OpenInference JS instrumentors can be enabled in a web browser",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "type:check": "tsc --noEmit",
+    "test:browser": "vitest run",
+    "test:browser:install": "playwright install --with-deps chromium"
+  },
+  "devDependencies": {
+    "@arizeai/openinference-instrumentation-anthropic": "workspace:*",
+    "@arizeai/openinference-instrumentation-bedrock": "workspace:*",
+    "@arizeai/openinference-instrumentation-bedrock-agent-runtime": "workspace:*",
+    "@arizeai/openinference-instrumentation-langchain": "workspace:*",
+    "@arizeai/openinference-instrumentation-langchain-v0": "workspace:*",
+    "@arizeai/openinference-instrumentation-mcp": "workspace:*",
+    "@arizeai/openinference-instrumentation-openai": "workspace:*",
+    "@arizeai/openinference-instrumentation-openai-agents": "workspace:*",
+    "@arizeai/openinference-instrumentation-typesafe": "workspace:*",
+    "@opentelemetry/api": "^1.9.0",
+    "@opentelemetry/instrumentation": "^0.46.0",
+    "@opentelemetry/sdk-trace-base": "^2.7.1",
+    "@opentelemetry/sdk-trace-web": "^2.7.1",
+    "@vitest/browser-playwright": "^4.1.12",
+    "playwright": "^1.65.2",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.12"
+  }
+}

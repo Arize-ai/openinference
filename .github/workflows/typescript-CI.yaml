@@ -41,6 +41,9 @@ jobs:
                         - "js/packages/**/*.ts"
                         - "js/packages/**/package.json"
                         - "js/packages/**/tsconfig.*"
+                        - "js/examples/**/*.ts"
+                        - "js/examples/**/package.json"
+                        - "js/examples/**/tsconfig.*"
 
     ci:
         name: CI Typescript
