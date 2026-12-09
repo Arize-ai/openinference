@@ -158,7 +158,7 @@ function runTool({
   span.setAttributes(getOutputAttributes({ value: output, mimeType: MimeType.JSON }));
   span.setStatus({ code: SpanStatusCode.OK });
   span.end();
-  addMessage("tool", `${call.name}(${call.arguments}) returned a customer record (not shown)`);
+  addMessage("tool", `${call.name}(${call.arguments}) → customer record (not shown)`);
   return output;
 }
 

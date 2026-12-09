@@ -2,6 +2,12 @@
 
 A single-page web app that chats with OpenAI `gpt-6-luna` and uses TypeSafe's Jev decision model to hide personal information as the reply streams in. Both SDKs run in the browser and are traced with the OpenInference OpenAI and TypeSafe instrumentors. Traces go to Phoenix.
 
+![The chat after one turn. Jev has hidden four sentences that name or contact the customer; one sentence about the order is shown.](screenshots/app-hidden-text.png)
+
+The same turn in Phoenix. The `AGENT` span holds both OpenAI calls, the tool call and one TypeSafe `DECISION` span per sentence:
+
+![The Phoenix trace tree for the turn above.](screenshots/phoenix-trace.png)
+
 How it works:
 
 - On load, the app asks luna for a handoff note about customer 4821. luna calls the `lookup_customer` tool, which returns a fictional record full of personal details (`src/customers.ts`).
