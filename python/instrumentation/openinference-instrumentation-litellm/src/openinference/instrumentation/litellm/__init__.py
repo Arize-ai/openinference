@@ -627,7 +627,7 @@ def _as_anthropic_messages_mapping(result: Any) -> Optional[Mapping[str, Any]]:
 
 
 def _finalize_anthropic_messages_span(
-    span: trace_api.Span, result: Any, set_status: bool = True
+    span: trace_api.Span, result: Any, set_status: bool = True, record_output: bool = True
 ) -> None:
     response = _as_anthropic_messages_mapping(result)
     if response is None:
@@ -638,19 +638,21 @@ def _finalize_anthropic_messages_span(
     if model := response.get("model"):
         _set_span_attribute(span, SpanAttributes.LLM_MODEL_NAME, model)
 
-    for key, value in _get_attributes_from_anthropic_output_message(response):
-        _set_span_attribute(span, key, value)
+    if record_output:
+        for key, value in _get_attributes_from_anthropic_output_message(response):
+            _set_span_attribute(span, key, value)
 
     if stop_reason := response.get("stop_reason"):
         _set_span_attribute(span, SpanAttributes.LLM_FINISH_REASON, stop_reason)
 
-    if output_text := _get_output_text_from_anthropic_response(response):
-        span.set_attributes(get_output_attributes(output_text))
-    else:
-        _set_span_attribute(span, SpanAttributes.OUTPUT_VALUE, safe_json_dumps(dict(response)))
-        _set_span_attribute(
-            span, SpanAttributes.OUTPUT_MIME_TYPE, OpenInferenceMimeTypeValues.JSON.value
-        )
+    if record_output:
+        if output_text := _get_output_text_from_anthropic_response(response):
+            span.set_attributes(get_output_attributes(output_text))
+        else:
+            _set_span_attribute(span, SpanAttributes.OUTPUT_VALUE, safe_json_dumps(dict(response)))
+            _set_span_attribute(
+                span, SpanAttributes.OUTPUT_MIME_TYPE, OpenInferenceMimeTypeValues.JSON.value
+            )
 
     usage = response.get("usage")
     if usage is not None:
@@ -712,7 +714,12 @@ def _finalize_sync_anthropic_messages_streaming_span(span: trace_api.Span, strea
     finally:
         if not completed:
             try:
-                _finalize_anthropic_messages_span(span, accumulator.to_response(), set_status=False)
+                _finalize_anthropic_messages_span(
+                    span,
+                    accumulator.to_response(),
+                    set_status=False,
+                    record_output=bool(accumulator.content_blocks),
+                )
             except Exception:
                 logger.exception("Failed to record partial streaming span output")
         span.end()
@@ -740,7 +747,12 @@ async def _finalize_async_anthropic_messages_streaming_span(
     finally:
         if not completed:
             try:
-                _finalize_anthropic_messages_span(span, accumulator.to_response(), set_status=False)
+                _finalize_anthropic_messages_span(
+                    span,
+                    accumulator.to_response(),
+                    set_status=False,
+                    record_output=bool(accumulator.content_blocks),
+                )
             except Exception:
                 logger.exception("Failed to record partial streaming span output")
         span.end()
