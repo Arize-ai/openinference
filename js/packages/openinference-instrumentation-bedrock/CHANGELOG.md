@@ -1,5 +1,12 @@
 # @arizeai/openinference-instrumentation-bedrock
 
+## 0.5.15
+
+### Patch Changes
+
+- Updated dependencies [2cf90a3]
+  - @arizeai/openinference-core@2.9.3
+
 ## 0.5.14
 
 ### Patch Changes
