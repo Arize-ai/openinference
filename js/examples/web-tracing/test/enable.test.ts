@@ -1,5 +1,5 @@
 import type { Instrumentation } from "@opentelemetry/instrumentation";
-import { registerInstrumentations } from "@opentelemetry/instrumentation";
+import { isWrapped, registerInstrumentations } from "@opentelemetry/instrumentation";
 import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { WebTracerProvider } from "@opentelemetry/sdk-trace-web";
 
@@ -102,4 +102,33 @@ describe("OpenInference instrumentors in a web browser", () => {
       unregister();
     },
   );
+});
+
+describe("manuallyInstrument in a web browser", () => {
+  it("openai patches and unpatches the OpenAI SDK", async () => {
+    const { OpenAIInstrumentation } = await import("@arizeai/openinference-instrumentation-openai");
+    const { default: OpenAI } = await import("openai");
+    const instrumentation = new OpenAIInstrumentation();
+
+    instrumentation.manuallyInstrument(OpenAI);
+    expect(isWrapped(OpenAI.Responses.prototype.create)).toBe(true);
+    expect(isWrapped(OpenAI.Chat.Completions.prototype.create)).toBe(true);
+
+    instrumentation.disable();
+    expect(isWrapped(OpenAI.Responses.prototype.create)).toBe(false);
+  });
+
+  it("typesafe patches and unpatches the TypeSafe SDK", async () => {
+    const { TypeSafeInstrumentation } = await import(
+      "@arizeai/openinference-instrumentation-typesafe"
+    );
+    const TypeSafe = await import("@typesafe-ai/sdk");
+    const instrumentation = new TypeSafeInstrumentation();
+
+    instrumentation.manuallyInstrument(TypeSafe);
+    expect(isWrapped(TypeSafe.TypeSafeClient.prototype.systemOne)).toBe(true);
+
+    instrumentation.disable();
+    expect(isWrapped(TypeSafe.TypeSafeClient.prototype.systemOne)).toBe(false);
+  });
 });

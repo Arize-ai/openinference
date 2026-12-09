@@ -23,9 +23,12 @@
     "@opentelemetry/instrumentation": "^0.46.0",
     "@opentelemetry/sdk-trace-base": "^2.7.1",
     "@opentelemetry/sdk-trace-web": "^2.7.1",
+    "@typesafe-ai/sdk": "0.6.0",
     "@vitest/browser-playwright": "^4.1.12",
+    "openai": "^7.30.0",
     "playwright": "^1.65.2",
     "typescript": "^7.0.2",
-    "vitest": "^4.1.12"
+    "vitest": "^4.1.12",
+    "zod": "^3.24.3"
   }
 }
