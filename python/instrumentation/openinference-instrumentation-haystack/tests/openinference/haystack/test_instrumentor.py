@@ -478,6 +478,9 @@ def test_tool_calling_llm_span_has_expected_attributes(
         ),
         str,
     )
+    assert isinstance(
+        attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_TOOL_CALLS}.0.{TOOL_CALL_ID}"), str
+    )
     assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
     assert json.loads(tool_call_arguments) == {"location": "Berlin"}
     assert LLM_INVOCATION_PARAMETERS not in attributes
@@ -582,6 +585,9 @@ def test_async_pipeline_tool_calling_llm_span_has_expected_attributes(
             f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_TOOL_CALLS}.0.{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}"
         ),
         str,
+    )
+    assert isinstance(
+        attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_TOOL_CALLS}.0.{TOOL_CALL_ID}"), str
     )
     assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
     assert json.loads(tool_call_arguments) == {"location": "Berlin, Germany"}
@@ -1258,6 +1264,7 @@ async def test_agent_run_component_spans(
     assert OpenInferenceLLMSystemValues.OPENAI.value in llm_system
     tool_prefix = f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_TOOL_CALLS}.0"
     assert attributes.pop(f"{tool_prefix}.{TOOL_CALL_FUNCTION_NAME}") == "search"
+    assert isinstance(attributes.pop(f"{tool_prefix}.{TOOL_CALL_ID}"), str)
     assert isinstance(
         tool_call_arguments := attributes.pop(f"{tool_prefix}.{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}"),
         str,
@@ -1292,6 +1299,18 @@ async def test_agent_run_component_spans(
     assert attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "user"
     assert attributes.pop(f"{LLM_INPUT_MESSAGES}.1.{MESSAGE_ROLE}") == "assistant"
     assert attributes.pop(f"{LLM_INPUT_MESSAGES}.2.{MESSAGE_ROLE}") == "tool"
+    input_tool_prefix = f"{LLM_INPUT_MESSAGES}.1.{MESSAGE_TOOL_CALLS}.0"
+    assert isinstance(tool_call_id := attributes.pop(f"{input_tool_prefix}.{TOOL_CALL_ID}"), str)
+    assert attributes.pop(f"{input_tool_prefix}.{TOOL_CALL_FUNCTION_NAME}") == "search"
+    assert isinstance(
+        input_tool_arguments := attributes.pop(
+            f"{input_tool_prefix}.{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}"
+        ),
+        str,
+    )
+    assert json.loads(input_tool_arguments) == {"query": "Python tutorials"}
+    assert isinstance(attributes.pop(f"{LLM_INPUT_MESSAGES}.2.{MESSAGE_CONTENT}"), str)
+    assert attributes.pop(f"{LLM_INPUT_MESSAGES}.2.{MESSAGE_TOOL_CALL_ID}") == tool_call_id
     assert attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_CONTENT}") == (
         "Search for Python tutorials"
     )
@@ -1594,6 +1613,7 @@ MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON = MessageAttributes.MESSAGE_FUNCTION_CALL_A
 MESSAGE_FUNCTION_CALL_NAME = MessageAttributes.MESSAGE_FUNCTION_CALL_NAME
 MESSAGE_ROLE = MessageAttributes.MESSAGE_ROLE
 MESSAGE_TOOL_CALLS = MessageAttributes.MESSAGE_TOOL_CALLS
+MESSAGE_TOOL_CALL_ID = MessageAttributes.MESSAGE_TOOL_CALL_ID
 METADATA = SpanAttributes.METADATA
 OPENINFERENCE_SPAN_KIND = SpanAttributes.OPENINFERENCE_SPAN_KIND
 OUTPUT_MIME_TYPE = SpanAttributes.OUTPUT_MIME_TYPE
@@ -1608,6 +1628,7 @@ SESSION_ID = SpanAttributes.SESSION_ID
 TAG_TAGS = SpanAttributes.TAG_TAGS
 TOOL_CALL_FUNCTION_ARGUMENTS_JSON = ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON
 TOOL_CALL_FUNCTION_NAME = ToolCallAttributes.TOOL_CALL_FUNCTION_NAME
+TOOL_CALL_ID = ToolCallAttributes.TOOL_CALL_ID
 LLM_PROMPT_TEMPLATE = SpanAttributes.LLM_PROMPT_TEMPLATE
 LLM_PROMPT_TEMPLATE_VARIABLES = SpanAttributes.LLM_PROMPT_TEMPLATE_VARIABLES
 USER_ID = SpanAttributes.USER_ID
@@ -1705,6 +1726,10 @@ def test_output_messages_keep_content_without_finish_reason(
         str,
     )
     assert json.loads(tool_call_arguments) == {"city": "Paris"}
+    assert (
+        chat_attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_TOOL_CALLS}.0.{TOOL_CALL_ID}")
+        == "call_1"
+    )
     assert chat_attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
     assert chat_attributes.pop(f"{LLM_OUTPUT_MESSAGES}.1.{MESSAGE_CONTENT}") == "streamed answer"
     assert chat_attributes.pop(f"{LLM_OUTPUT_MESSAGES}.1.{MESSAGE_ROLE}") == "assistant"
@@ -1784,3 +1809,124 @@ def test_llm_invocation_parameters_from_run_kwargs_only(
     attributes = dict(spans["FakeChatGeneratorWithoutDefaults.run"].attributes or {})
     assert isinstance(invocation_parameters := attributes.get(LLM_INVOCATION_PARAMETERS), str)
     assert json.loads(invocation_parameters) == expected
+
+
+def test_input_messages_include_tool_calls_and_tool_results(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_haystack_instrumentation: Any,
+) -> None:
+    tool_call = ToolCall(tool_name="get_weather", arguments={"city": "Paris"}, id="call_1")
+    pipe = Pipeline()
+    pipe.add_component("chat_llm", FakeChatGenerator())
+    pipe.run(
+        {
+            "chat_llm": {
+                "messages": [
+                    ChatMessage.from_user("weather in Paris?"),
+                    ChatMessage.from_assistant(tool_calls=[tool_call]),
+                    ChatMessage.from_tool(tool_result="sunny, 22C", origin=tool_call),
+                ]
+            }
+        }
+    )
+
+    span = next(
+        span
+        for span in in_memory_span_exporter.get_finished_spans()
+        if span.name == "FakeChatGenerator.run"
+    )
+    attributes = dict(span.attributes or {})
+    prefix = LLM_INPUT_MESSAGES
+    assert attributes.pop(f"{prefix}.0.{MESSAGE_ROLE}") == "user"
+    assert attributes.pop(f"{prefix}.0.{MESSAGE_CONTENT}") == "weather in Paris?"
+    # the assistant turn has no text, only the tool call it made
+    assert attributes.pop(f"{prefix}.1.{MESSAGE_ROLE}") == "assistant"
+    tool_call_prefix = f"{prefix}.1.{MESSAGE_TOOL_CALLS}.0"
+    assert attributes.pop(f"{tool_call_prefix}.{TOOL_CALL_ID}") == "call_1"
+    assert attributes.pop(f"{tool_call_prefix}.{TOOL_CALL_FUNCTION_NAME}") == "get_weather"
+    assert isinstance(
+        arguments := attributes.pop(f"{tool_call_prefix}.{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}"),
+        str,
+    )
+    assert json.loads(arguments) == {"city": "Paris"}
+    # the tool turn carries its output in tool_call_results, linked back by id
+    assert attributes.pop(f"{prefix}.2.{MESSAGE_ROLE}") == "tool"
+    assert attributes.pop(f"{prefix}.2.{MESSAGE_CONTENT}") == "sunny, 22C"
+    assert attributes.pop(f"{prefix}.2.{MESSAGE_TOOL_CALL_ID}") == "call_1"
+    assert attributes.pop(OPENINFERENCE_SPAN_KIND) == "LLM"
+    assert attributes.pop(INPUT_MIME_TYPE) == JSON
+    assert isinstance(attributes.pop(INPUT_VALUE), str)
+    assert attributes.pop(OUTPUT_MIME_TYPE) == JSON
+    assert isinstance(attributes.pop(OUTPUT_VALUE), str)
+    assert attributes.pop(LLM_MODEL_NAME) == "fake-model"
+    assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
+    assert (
+        attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}") == "Let me check that for you."
+    )
+    out_prefix = f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_TOOL_CALLS}.0"
+    assert attributes.pop(f"{out_prefix}.{TOOL_CALL_ID}") == "call_1"
+    assert attributes.pop(f"{out_prefix}.{TOOL_CALL_FUNCTION_NAME}") == "get_weather"
+    assert isinstance(attributes.pop(f"{out_prefix}.{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}"), str)
+    assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.1.{MESSAGE_ROLE}") == "assistant"
+    assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.1.{MESSAGE_CONTENT}") == "streamed answer"
+    assert not attributes
+
+
+def _supports_rich_tool_results() -> bool:
+    # haystack-ai 2.18.0 only accepts a str as ToolCallResult.result.
+    try:
+        from haystack.dataclasses import ImageContent, TextContent  # noqa: F401
+
+        origin = ToolCall(tool_name="t", arguments={}, id="x")
+        ChatMessage.from_tool(tool_result=[TextContent(text="a")], origin=origin)  # type: ignore[arg-type,unused-ignore]
+    except Exception:
+        return False
+    return True
+
+
+@pytest.mark.skipif(
+    not _supports_rich_tool_results(),
+    reason="ToolCallResult.result does not accept a list of content parts in this haystack",
+)
+def test_input_messages_tool_result_with_content_parts_records_only_text(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_haystack_instrumentation: Any,
+) -> None:
+    from haystack.dataclasses import ImageContent, TextContent
+
+    base64_image = "iVBORw0KGgo="
+    tool_call = ToolCall(tool_name="screenshot", arguments={}, id="call_1")
+    result = [
+        TextContent(text="see image"),
+        ImageContent(base64_image=base64_image, mime_type="image/png"),
+        TextContent(text="and this"),
+    ]
+    pipe = Pipeline()
+    pipe.add_component("chat_llm", FakeChatGenerator())
+    pipe.run(
+        {
+            "chat_llm": {
+                "messages": [
+                    ChatMessage.from_user("take a screenshot"),
+                    ChatMessage.from_assistant(tool_calls=[tool_call]),
+                    ChatMessage.from_tool(tool_result=result, origin=tool_call),  # type: ignore[arg-type,unused-ignore]
+                ]
+            }
+        }
+    )
+
+    span = next(
+        span
+        for span in in_memory_span_exporter.get_finished_spans()
+        if span.name == "FakeChatGenerator.run"
+    )
+    attributes = dict(span.attributes or {})
+    assert attributes[f"{LLM_INPUT_MESSAGES}.2.{MESSAGE_CONTENT}"] == "see image\nand this"
+    assert attributes[f"{LLM_INPUT_MESSAGES}.2.{MESSAGE_TOOL_CALL_ID}"] == "call_1"
+    assert not any(
+        isinstance(value, str) and base64_image in value
+        for key, value in attributes.items()
+        if key.startswith(f"{LLM_INPUT_MESSAGES}.2.")
+    )
