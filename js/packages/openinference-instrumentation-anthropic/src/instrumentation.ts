@@ -232,6 +232,19 @@ export class AnthropicInstrumentation extends InstrumentationBase<typeof Anthrop
   }
 
   /**
+   * Turns the instrumentation on.
+   *
+   * In Node.js this runs `InstrumentationBase.enable()`, which patches the SDK
+   * when it is loaded with `require`. The browser build of `InstrumentationBase`
+   * has no `enable()` and calls this method from its constructor, so in a web
+   * browser this does nothing; patch the SDK there with
+   * {@link AnthropicInstrumentation.manuallyInstrument}.
+   */
+  enable(): void {
+    super.enable?.();
+  }
+
+  /**
    * Manually instruments the Anthropic module. This is needed when the module is not loaded via require (commonjs)
    * @param {Anthropic} module
    */
@@ -241,7 +254,8 @@ export class AnthropicInstrumentation extends InstrumentationBase<typeof Anthrop
   }
 
   disable(): void {
-    super.disable();
+    // The browser build of InstrumentationBase has no disable().
+    super.disable?.();
     for (const moduleExports of [...this.patchedModuleExports.values()]) {
       this.unpatch(moduleExports);
     }
