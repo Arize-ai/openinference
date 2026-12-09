@@ -2,7 +2,7 @@ name: Typescript Web CI
 
 # Enables each web-capable JS instrumentor in headless Chromium, using the
 # browser build of @opentelemetry/instrumentation that web app bundlers pick.
-# See js/examples/web-tracing/README.md.
+# See js/examples/web-compat-check/README.md.
 
 on:
     push:
@@ -42,7 +42,7 @@ jobs:
                         - "js/packages/**/*.ts"
                         - "js/packages/**/package.json"
                         - "js/packages/**/tsconfig.*"
-                        - "js/examples/web-tracing/**"
+                        - "js/examples/web-compat-check/**"
 
     web:
         name: Web Instrumentation
@@ -74,8 +74,8 @@ jobs:
               working-directory: ./js
               run: pnpm run -r build
             - name: Install Chromium
-              working-directory: ./js/examples/web-tracing
+              working-directory: ./js/examples/web-compat-check
               run: pnpm run test:browser:install
             - name: Test in Chromium
-              working-directory: ./js/examples/web-tracing
+              working-directory: ./js/examples/web-compat-check
               run: pnpm run test:browser
