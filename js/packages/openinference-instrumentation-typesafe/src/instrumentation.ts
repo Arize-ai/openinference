@@ -73,10 +73,16 @@ const safelyRecord = withSafety({
  */
 export class TypeSafeInstrumentation extends InstrumentationBase<TypeSafeModule> {
   /**
-   * Whether the instrumentation is on, as set by {@link TypeSafeInstrumentation.enable}
-   * and {@link TypeSafeInstrumentation.disable}. Declared without an initializer because
-   * `InstrumentationBase` calls `enable()` from its constructor, before field
-   * initializers run.
+   * Whether the instrumentation is on. {@link TypeSafeInstrumentation.enable} sets it to
+   * `true` and {@link TypeSafeInstrumentation.disable} sets it to `false`.
+   *
+   * Do not give this field a default value. `InstrumentationBase` calls
+   * `enable()` from its constructor, which sets the field to `true`. A default
+   * such as `= false` is applied after that call and would reset the field, so
+   * `isEnabled()` would return `false` for a new, enabled instrumentor.
+   * Keep `declare` as well: without it, TypeScript can emit the field as
+   * `undefined`, which resets it in the same way. Until `enable()` runs, the
+   * field is `undefined` and `isEnabled()` returns `false`.
    */
   declare private openInferenceEnabled?: boolean;
   private oiTracer: OITracer;
