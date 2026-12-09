@@ -4,7 +4,9 @@ import logging
 from typing import (
     TYPE_CHECKING,
     Any,
+    AsyncGenerator,
     AsyncIterator,
+    Callable,
     Generator,
     Iterator,
     Optional,
@@ -176,10 +178,26 @@ class _AsyncStream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unus
         self._self_is_finished = with_span.is_finished
         self._self_response_accumulator = response_accumulator
 
-    async def stream_async_with_accumulator(self) -> AsyncIterator[Any]:
-        async def generator() -> AsyncIterator[Any]:
+    async def stream_async_with_accumulator(self) -> "_TracedAsyncEventStream":
+        try:
+            event_stream = await self.stream
+        except Exception as exception:
+            self._self_with_span.record_exception(exception)
+            self._finish_tracing(
+                status=trace_api.Status(
+                    status_code=trace_api.StatusCode.ERROR,
+                    description=f"{type(exception).__name__}: {exception}",
+                )
+            )
+            raise
+        except BaseException:
+            # Cancelled while the request was in flight: end the span with status UNSET.
+            self._finish_tracing()
+            raise
+
+        async def generator() -> AsyncGenerator[Any, None]:
             try:
-                async for event in await self.stream:
+                async for event in event_stream:
                     self._process_chunk(event)
                     if event.data.choices[0].finish_reason is not None:
                         self._finish_tracing()
@@ -198,7 +216,7 @@ class _AsyncStream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unus
                 # followed by garbage collection): end the span with status UNSET.
                 self._finish_tracing()
 
-        return generator()
+        return _TracedAsyncEventStream(generator(), event_stream, self._finish_tracing)
 
     def _process_chunk(self, chunk: Any) -> None:
         if not self._self_iteration_count:
@@ -233,3 +251,57 @@ class _AsyncStream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unus
     def get_extra_attributes(self) -> Iterator[Tuple[str, AttributeValue]]:
         if self._self_response_accumulator is not None:
             yield from self._self_response_accumulator.get_extra_attributes()
+
+
+class _TracedAsyncEventStream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ignore]
+    """
+    Proxies the SDK's EventStreamAsync, so `async with` and its attributes still work,
+    while iteration goes through the traced generator.
+    """
+
+    __slots__ = ("_self_events", "_self_finish_tracing")
+
+    def __init__(
+        self,
+        events: AsyncGenerator[Any, None],
+        event_stream: Any,
+        finish_tracing: Callable[[], None],
+    ) -> None:
+        super().__init__(event_stream)
+        self._self_events = events
+        self._self_finish_tracing = finish_tracing
+
+    def __aiter__(self) -> "_TracedAsyncEventStream":
+        return self
+
+    async def __anext__(self) -> Any:
+        return await self._self_events.__anext__()
+
+    async def aclose(self) -> None:
+        await self._end()
+
+    async def close(self) -> None:
+        # mistralai 3 has close(); 2 does not, so only the span is ended there.
+        try:
+            if hasattr(self.__wrapped__, "close"):
+                await self.__wrapped__.close()
+        finally:
+            await self._end()
+
+    async def _end(self) -> None:
+        # aclose() on an unstarted generator skips its finally, so end the span here too.
+        try:
+            await self._self_events.aclose()
+        finally:
+            self._self_finish_tracing()
+
+    async def __aenter__(self) -> "_TracedAsyncEventStream":
+        await self.__wrapped__.__aenter__()
+        return self
+
+    async def __aexit__(self, *args: Any) -> Any:
+        try:
+            return await self.__wrapped__.__aexit__(*args)
+        finally:
+            # Exited before the final chunk: the span ends with status UNSET.
+            await self._end()
