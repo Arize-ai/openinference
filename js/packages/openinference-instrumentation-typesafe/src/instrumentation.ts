@@ -138,14 +138,16 @@ export class TypeSafeInstrumentation extends InstrumentationBase<TypeSafeModule>
   }
 
   enable(): void {
-    super.enable();
+    // The browser build of InstrumentationBase has no enable().
+    super.enable?.();
     // InstrumentationBase calls enable from its constructor, before fields exist.
     if (!this.manualModules) return;
     for (const module of this.manualModules) this.patch(module);
   }
 
   disable(): void {
-    super.disable();
+    // The browser build of InstrumentationBase has no disable().
+    super.disable?.();
     for (const module of this.patchedModules) this.unpatch(module);
   }
 
