@@ -1625,10 +1625,9 @@ In the year 2154, the world was on the brink of a new era of human-AI collaborat
   "llm.system": "amazon",
   "llm.token_count.completion": 114,
   "llm.token_count.prompt": 13,
-  "llm.token_count.total": 127,
   "openinference.span.kind": "LLM",
   "output.mime_type": "application/json",
-  "output.value": "{"text":"In the year 2145, humanity launched the starship *Odyssey* to explore the Andromeda Galaxy. After a decade of travel, the crew discovered a planet, Zeta-9, teeming with vibrant bioluminescent flora and strange, intelligent creatures. The explorers established a peaceful contact, sharing knowledge and technology. As they prepared to return home, the Zeta-9 inhabitants gifted them a crystal containing the planet's energy, a symbol of their newfound friendship. The *Odyssey* departed, leaving behind a legacy of unity among the stars.","tool_calls":[],"usage":{"input_tokens":13,"output_tokens":114,"total_tokens":127},"streaming":true}",
+  "output.value": "{"text":"In the year 2145, humanity launched the starship *Odyssey* to explore the Andromeda Galaxy. After a decade of travel, the crew discovered a planet, Zeta-9, teeming with vibrant bioluminescent flora and strange, intelligent creatures. The explorers established a peaceful contact, sharing knowledge and technology. As they prepared to return home, the Zeta-9 inhabitants gifted them a crystal containing the planet's energy, a symbol of their newfound friendship. The *Odyssey* departed, leaving behind a legacy of unity among the stars.","tool_calls":[],"usage":{"input_tokens":13,"output_tokens":114},"streaming":true}",
 }
 `);
       });

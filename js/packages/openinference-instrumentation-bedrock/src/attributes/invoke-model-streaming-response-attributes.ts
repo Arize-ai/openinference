@@ -422,11 +422,13 @@ function processNovaStreamChunk(
  *
  * @param rawUsageData The accumulated raw usage data from stream processing
  * @param modelType The LLM system type to determine normalization strategy
+ * @param isNovaStream True when any chunk was Nova-shaped (its last chunk is read as Titan)
  * @returns Normalized UsageAttributes object
  */
 function normalizeStreamUsageData(
   rawUsageData: Record<string, unknown>,
   modelType: LLMSystem,
+  isNovaStream = false,
 ): UsageAttributes {
   if (modelType === LLMSystem.ANTHROPIC) {
     // Wrap usage data in expected Anthropic format
@@ -458,7 +460,10 @@ function normalizeStreamUsageData(
           ? [{ tokenCount: rawUsageData.outputTokenCount }]
           : [],
       };
-      return normalizeUsageAttributes(responseStructure, modelType) || {};
+      const usage = normalizeUsageAttributes(responseStructure, modelType) || {};
+      // Nova input plus output leaves out cache tokens, so a derived total would be too low
+      if (isNovaStream) delete usage.total_tokens;
+      return usage;
     }
   }
 
@@ -671,6 +676,8 @@ export const consumeBedrockStreamChunks = withSafety({
       toolBlocksByIndex: {},
     };
 
+    let isNovaStream = false;
+
     for await (const chunk of stream) {
       // Type guard for chunk structure
       if (isValidStreamChunk(chunk)) {
@@ -703,6 +710,7 @@ export const consumeBedrockStreamChunks = withSafety({
               if (modelType === LLMSystem.ANTHROPIC) {
                 processAnthropicStreamChunk(data, state);
               } else if (modelType === LLMSystem.AMAZON) {
+                if (isNovaStreamChunk(data)) isNovaStream = true;
                 if (isTitanStreamChunk(data)) {
                   processTitanStreamChunk(data, state);
                 } else if (isNovaStreamChunk(data)) {
@@ -725,7 +733,7 @@ export const consumeBedrockStreamChunks = withSafety({
     finalizeToolInputs(state);
 
     // Normalize usage data once at the end
-    const normalizedUsage = normalizeStreamUsageData(state.rawUsageData, modelType);
+    const normalizedUsage = normalizeStreamUsageData(state.rawUsageData, modelType, isNovaStream);
 
     setStreamingOutputAttributes({
       span,

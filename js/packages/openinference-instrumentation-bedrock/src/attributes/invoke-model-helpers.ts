@@ -5,7 +5,7 @@ import type {
 } from "@aws-sdk/client-bedrock-runtime";
 import { diag } from "@opentelemetry/api";
 
-import { isObjectWithStringKeys, withSafety } from "@arizeai/openinference-core";
+import { isDefined, isObjectWithStringKeys, withSafety } from "@arizeai/openinference-core";
 import { LLMSystem } from "@arizeai/openinference-semantic-conventions";
 
 import type {
@@ -1177,10 +1177,14 @@ function normalizeNovaUsage(responseBody: Record<string, unknown>): UsageAttribu
 
 /**
  * Adds `total_tokens` for providers whose responses report input and output counts but no total.
+ *
+ * @param usage The normalized usage attributes
+ * @returns The usage with `total_tokens` set to input plus output, only when both counts are present
  */
 function withDerivedTotal(usage: UsageAttributes): UsageAttributes {
-  if (usage.input_tokens === undefined || usage.output_tokens === undefined) return usage;
-  return { ...usage, total_tokens: usage.input_tokens + usage.output_tokens };
+  const { input_tokens, output_tokens } = usage;
+  if (!isDefined(input_tokens) || !isDefined(output_tokens)) return usage;
+  return { ...usage, total_tokens: input_tokens + output_tokens };
 }
 
 /**
