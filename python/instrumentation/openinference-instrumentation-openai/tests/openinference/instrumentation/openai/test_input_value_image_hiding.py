@@ -18,15 +18,15 @@ def custom_instrumentation(
 ) -> Iterator[Callable[[TraceConfig], None]]:
     """Fixture for tests that need custom TraceConfig."""
     # Uninstrument the default instrumentation
-    OpenAIInstrumentor().uninstrument()
+    OpenAIInstrumentor().uninstrument()  # type: ignore[no-untyped-call]
 
     def _instrument_with_config(config: TraceConfig) -> None:
-        OpenAIInstrumentor().instrument(config=config, tracer_provider=tracer_provider)
+        OpenAIInstrumentor().instrument(config=config, tracer_provider=tracer_provider)  # type: ignore[no-untyped-call]
 
     yield _instrument_with_config
 
     # Always cleanup, even if test fails
-    OpenAIInstrumentor().uninstrument()
+    OpenAIInstrumentor().uninstrument()  # type: ignore[no-untyped-call]
     in_memory_span_exporter.clear()
 
 

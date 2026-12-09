@@ -52,7 +52,7 @@ _TOOLS: List[ToolsParam] = [
 
 
 def test_oitracer() -> None:
-    assert isinstance(TogetherInstrumentor()._tracer, OITracer)
+    assert isinstance(TogetherInstrumentor()._tracer, OITracer)  # type: ignore[no-untyped-call, unused-ignore]
 
 
 def test_entrypoint_for_opentelemetry_instrument() -> None:
@@ -428,7 +428,7 @@ def test_trace_config_hide_inputs(
     tracer_provider: TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
-    instrumentor = TogetherInstrumentor()
+    instrumentor = TogetherInstrumentor()  # type: ignore[no-untyped-call, unused-ignore]
     instrumentor.uninstrument()
     instrumentor.instrument(tracer_provider=tracer_provider, config=TraceConfig(hide_inputs=True))
     client = Together()

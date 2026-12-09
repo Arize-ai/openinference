@@ -20,10 +20,25 @@ from .config import (
     TraceConfig,
     mask_without_externalization,
 )
+from .context_attributes import CONTEXT_ATTRIBUTES
 
 _IMPORTANT_ATTRIBUTES = [
     SpanAttributes.OPENINFERENCE_SPAN_KIND,
 ]
+
+# Context attributes (applied at span start) and the LLM identity attributes
+# (usually set from the request) are among the first attributes on a span, so
+# they are the first the SDK evicts once the span exceeds its attribute count
+# limit. They are set immediately and replayed on end so they survive; each
+# replayed key that had been evicted pushes out the oldest remaining attribute.
+_REPLAYED_ATTRIBUTES = frozenset(
+    (
+        *CONTEXT_ATTRIBUTES,
+        SpanAttributes.LLM_SYSTEM,
+        SpanAttributes.LLM_PROVIDER,
+        SpanAttributes.LLM_MODEL_NAME,
+    )
+)
 
 
 class OpenInferenceSpan(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ignore]
@@ -31,6 +46,7 @@ class OpenInferenceSpan(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,ty
         super().__init__(wrapped)
         self._self_config = config
         self._self_important_attributes: Dict[str, AttributeValue] = {}
+        self._self_replayed_attributes: Dict[str, AttributeValue] = {}
         self._self_ended = False
 
     def set_attributes(self, attributes: "Mapping[str, AttributeValue]") -> None:
@@ -66,10 +82,20 @@ class OpenInferenceSpan(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,ty
         if masked_value is not None:
             span = cast(Span, self.__wrapped__)
             span.set_attribute(key, masked_value)
+            if key in _REPLAYED_ATTRIBUTES:
+                # Snapshot sequences as the SDK does, so a later mutation by the
+                # caller doesn't change the replayed value.
+                self._self_replayed_attributes[key] = (
+                    tuple(masked_value) if isinstance(masked_value, list) else masked_value
+                )
 
     def end(self, end_time: Optional[int] = None) -> None:
+        already_ended = self._self_ended
         self._self_ended = True
         span = cast(Span, self.__wrapped__)
+        if not already_ended:
+            for k, v in self._self_replayed_attributes.items():
+                span.set_attribute(k, v)
         for k, v in reversed(self._self_important_attributes.items()):
             span.set_attribute(k, v)
         if self._self_config.enable_genai_semconv:
