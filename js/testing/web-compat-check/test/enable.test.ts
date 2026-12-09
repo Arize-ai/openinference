@@ -1,3 +1,5 @@
+// Prototype methods are passed to isWrapped to check for patches, never called without a receiver.
+/* oxlint-disable typescript/unbound-method */
 import type { Instrumentation } from "@opentelemetry/instrumentation";
 import { isWrapped, registerInstrumentations } from "@opentelemetry/instrumentation";
 import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
@@ -21,24 +23,29 @@ interface WebInstrumentor {
 }
 
 /**
+ * Instrumentor packages that are not under test, with the reason. Every package
+ * in `js/packages` that depends on `@opentelemetry/instrumentation` must be in
+ * this table or in {@link WEB_INSTRUMENTORS}; the coverage test enforces it.
+ */
+const EXCLUDED_PACKAGES: Record<string, string> = {
+  "@arizeai/openinference-instrumentation-beeai": "BeeAI Framework is a Node.js agent framework",
+  "@arizeai/openinference-instrumentation-bedrock":
+    "the instrumentor copies streaming responses with the Node.js `stream` module",
+  "@arizeai/openinference-instrumentation-claude-agent-sdk":
+    "the SDK starts the Claude Code CLI as a child process",
+};
+
+/**
  * The instrumentors whose SDKs run in a browser bundle, such as a web app or an
  * Electron renderer process.
- *
- * Not listed, because their SDKs need Node.js:
- * - `@arizeai/openinference-instrumentation-beeai` (BeeAI Framework is a Node.js agent framework)
- * - `@arizeai/openinference-instrumentation-claude-agent-sdk` (the SDK starts the Claude Code CLI as a child process)
- *
- * Not listed, because the instrumentor itself needs Node.js:
- * - `@arizeai/openinference-instrumentation-bedrock` (it copies streaming responses with the Node.js `stream` module)
- *
- * Not listed, because they do not extend `InstrumentationBase`:
- * `@arizeai/openinference-vercel` and `@arizeai/openinference-tanstack-ai`.
  */
 const WEB_INSTRUMENTORS: WebInstrumentor[] = [
   {
     name: "anthropic",
     create: async () =>
-      new (await import("@arizeai/openinference-instrumentation-anthropic")).AnthropicInstrumentation(),
+      new (
+        await import("@arizeai/openinference-instrumentation-anthropic")
+      ).AnthropicInstrumentation(),
   },
   {
     name: "bedrock-agent-runtime",
@@ -50,7 +57,9 @@ const WEB_INSTRUMENTORS: WebInstrumentor[] = [
   {
     name: "langchain",
     create: async () =>
-      new (await import("@arizeai/openinference-instrumentation-langchain")).LangChainInstrumentation(),
+      new (
+        await import("@arizeai/openinference-instrumentation-langchain")
+      ).LangChainInstrumentation(),
   },
   {
     name: "langchain-v0",
@@ -79,7 +88,9 @@ const WEB_INSTRUMENTORS: WebInstrumentor[] = [
   {
     name: "typesafe",
     create: async () =>
-      new (await import("@arizeai/openinference-instrumentation-typesafe")).TypeSafeInstrumentation(),
+      new (
+        await import("@arizeai/openinference-instrumentation-typesafe")
+      ).TypeSafeInstrumentation(),
   },
 ];
 
@@ -129,9 +140,8 @@ describe("manuallyInstrument in a browser bundle", () => {
   });
 
   it("typesafe patches and unpatches the TypeSafe SDK", async () => {
-    const { TypeSafeInstrumentation } = await import(
-      "@arizeai/openinference-instrumentation-typesafe"
-    );
+    const { TypeSafeInstrumentation } =
+      await import("@arizeai/openinference-instrumentation-typesafe");
     const TypeSafe = await import("@typesafe-ai/sdk");
     const instrumentation = new TypeSafeInstrumentation();
 
@@ -140,5 +150,37 @@ describe("manuallyInstrument in a browser bundle", () => {
 
     instrumentation.disable();
     expect(isWrapped(TypeSafe.TypeSafeClient.prototype.systemOne)).toBe(false);
+  });
+});
+
+/** The `package.json` fields that the coverage test reads. */
+interface PackageManifest {
+  /** The npm package name. */
+  name: string;
+  /** Runtime dependencies, by package name. */
+  dependencies?: Record<string, string>;
+}
+
+/** Every package manifest in `js/packages`, read when the test is bundled. */
+const PACKAGE_MANIFESTS = import.meta.glob<PackageManifest>("../../../packages/*/package.json", {
+  eager: true,
+  import: "default",
+});
+
+describe("coverage", () => {
+  it("lists every instrumentor package as under test or excluded", () => {
+    const instrumentorPackages = Object.values(PACKAGE_MANIFESTS)
+      .filter((manifest) => manifest.dependencies?.["@opentelemetry/instrumentation"])
+      .map((manifest) => manifest.name)
+      .sort();
+    const listedPackages = [
+      ...WEB_INSTRUMENTORS.map(({ name }) => `@arizeai/openinference-instrumentation-${name}`),
+      ...Object.keys(EXCLUDED_PACKAGES),
+    ].sort();
+
+    expect(
+      listedPackages,
+      "Add each instrumentor package to WEB_INSTRUMENTORS or EXCLUDED_PACKAGES in this file",
+    ).toEqual(instrumentorPackages);
   });
 });

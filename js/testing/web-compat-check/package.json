@@ -1,5 +1,5 @@
 {
-  "name": "@arizeai/openinference-example-web-compat-check",
+  "name": "@arizeai/openinference-web-compat-check",
   "version": "0.0.0",
   "private": true,
   "description": "Checks that the OpenInference JS instrumentors work in browser bundles, such as web apps and Electron renderer processes",
@@ -28,6 +28,7 @@
     "openai": "^7.30.0",
     "playwright": "^1.65.2",
     "typescript": "^7.0.2",
+    "vite": "~8.1.6",
     "vitest": "^4.1.12",
     "zod": "^3.24.3"
   }

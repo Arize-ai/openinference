@@ -176,66 +176,6 @@ importers:
         specifier: ^3.24.3
         version: 3.25.76
 
-  examples/web-compat-check:
-    devDependencies:
-      '@arizeai/openinference-instrumentation-anthropic':
-        specifier: workspace:*
-        version: link:../../packages/openinference-instrumentation-anthropic
-      '@arizeai/openinference-instrumentation-bedrock-agent-runtime':
-        specifier: workspace:*
-        version: link:../../packages/openinference-instrumentation-bedrock-agent-runtime
-      '@arizeai/openinference-instrumentation-langchain':
-        specifier: workspace:*
-        version: link:../../packages/openinference-instrumentation-langchain
-      '@arizeai/openinference-instrumentation-langchain-v0':
-        specifier: workspace:*
-        version: link:../../packages/openinference-instrumentation-langchain-v0
-      '@arizeai/openinference-instrumentation-mcp':
-        specifier: workspace:*
-        version: link:../../packages/openinference-instrumentation-mcp
-      '@arizeai/openinference-instrumentation-openai':
-        specifier: workspace:*
-        version: link:../../packages/openinference-instrumentation-openai
-      '@arizeai/openinference-instrumentation-openai-agents':
-        specifier: workspace:*
-        version: link:../../packages/openinference-instrumentation-openai-agents
-      '@arizeai/openinference-instrumentation-typesafe':
-        specifier: workspace:*
-        version: link:../../packages/openinference-instrumentation-typesafe
-      '@opentelemetry/api':
-        specifier: ^1.9.0
-        version: 1.9.1
-      '@opentelemetry/instrumentation':
-        specifier: ^0.46.0
-        version: 0.46.0(@opentelemetry/api@1.9.1)
-      '@opentelemetry/sdk-trace-base':
-        specifier: ^2.7.1
-        version: 2.12.0(@opentelemetry/api@1.9.1)
-      '@opentelemetry/sdk-trace-web':
-        specifier: ^2.7.1
-        version: 2.12.0(@opentelemetry/api@1.9.1)
-      '@typesafe-ai/sdk':
-        specifier: 0.6.0
-        version: 0.6.0
-      '@vitest/browser-playwright':
-        specifier: ^4.1.12
-        version: 4.1.12(msw@2.12.1(@types/node@24.9.1)(typescript@7.0.2))(playwright@1.65.2)(vite@8.1.7(@types/node@24.9.1)(esbuild@0.27.2)(jiti@2.6.1)(tsx@4.20.6)(yaml@2.9.0))(vitest@4.1.12)
-      openai:
-        specifier: ^7.30.0
-        version: 7.30.0(@aws-sdk/credential-provider-node@3.972.39)(undici@7.30.2)(ws@8.23.1)(zod@3.25.76)
-      playwright:
-        specifier: ^1.65.2
-        version: 1.65.2
-      typescript:
-        specifier: ^7.0.2
-        version: 7.0.2
-      vitest:
-        specifier: ^4.1.12
-        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.9.1)(@vitest/browser-playwright@4.1.12)(msw@2.12.1(@types/node@24.9.1)(typescript@7.0.2))(vite@8.1.7(@types/node@24.9.1)(esbuild@0.27.2)(jiti@2.6.1)(tsx@4.20.6)(yaml@2.9.0))
-      zod:
-        specifier: ^3.24.3
-        version: 3.25.76
-
   packages/openinference-core:
     dependencies:
       '@arizeai/openinference-semantic-conventions':
@@ -1049,6 +989,69 @@ importers:
       vitest:
         specifier: '>=4.1.12 <5.0.0'
         version: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@22.20.0)(@vitest/browser-playwright@4.1.12)(msw@2.12.1(@types/node@22.20.0)(typescript@7.0.2))(vite@8.1.7(@types/node@22.20.0)(esbuild@0.27.2)(jiti@2.6.1)(tsx@4.20.6)(yaml@2.9.0))
+      zod:
+        specifier: ^3.24.3
+        version: 3.25.76
+
+  testing/web-compat-check:
+    devDependencies:
+      '@arizeai/openinference-instrumentation-anthropic':
+        specifier: workspace:*
+        version: link:../../packages/openinference-instrumentation-anthropic
+      '@arizeai/openinference-instrumentation-bedrock-agent-runtime':
+        specifier: workspace:*
+        version: link:../../packages/openinference-instrumentation-bedrock-agent-runtime
+      '@arizeai/openinference-instrumentation-langchain':
+        specifier: workspace:*
+        version: link:../../packages/openinference-instrumentation-langchain
+      '@arizeai/openinference-instrumentation-langchain-v0':
+        specifier: workspace:*
+        version: link:../../packages/openinference-instrumentation-langchain-v0
+      '@arizeai/openinference-instrumentation-mcp':
+        specifier: workspace:*
+        version: link:../../packages/openinference-instrumentation-mcp
+      '@arizeai/openinference-instrumentation-openai':
+        specifier: workspace:*
+        version: link:../../packages/openinference-instrumentation-openai
+      '@arizeai/openinference-instrumentation-openai-agents':
+        specifier: workspace:*
+        version: link:../../packages/openinference-instrumentation-openai-agents
+      '@arizeai/openinference-instrumentation-typesafe':
+        specifier: workspace:*
+        version: link:../../packages/openinference-instrumentation-typesafe
+      '@opentelemetry/api':
+        specifier: ^1.9.0
+        version: 1.9.1
+      '@opentelemetry/instrumentation':
+        specifier: ^0.46.0
+        version: 0.46.0(@opentelemetry/api@1.9.1)
+      '@opentelemetry/sdk-trace-base':
+        specifier: ^2.7.1
+        version: 2.12.0(@opentelemetry/api@1.9.1)
+      '@opentelemetry/sdk-trace-web':
+        specifier: ^2.7.1
+        version: 2.12.0(@opentelemetry/api@1.9.1)
+      '@typesafe-ai/sdk':
+        specifier: 0.6.0
+        version: 0.6.0
+      '@vitest/browser-playwright':
+        specifier: ^4.1.12
+        version: 4.1.12(msw@2.12.1(@types/node@24.9.1)(typescript@7.0.2))(playwright@1.65.2)(vite@8.1.7(@types/node@24.9.1)(esbuild@0.27.2)(jiti@2.6.1)(tsx@4.20.6)(yaml@2.9.0))(vitest@4.1.12)
+      openai:
+        specifier: ^7.30.0
+        version: 7.30.0(@aws-sdk/credential-provider-node@3.972.39)(undici@7.30.2)(ws@8.23.1)(zod@3.25.76)
+      playwright:
+        specifier: ^1.65.2
+        version: 1.65.2
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+      vite:
+        specifier: ~8.1.6
+        version: 8.1.7(@types/node@24.9.1)(esbuild@0.27.2)(jiti@2.6.1)(tsx@4.20.6)(yaml@2.9.0)
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.9.1)(@vitest/browser-playwright@4.1.12)(msw@2.12.1(@types/node@24.9.1)(typescript@7.0.2))(vite@8.1.7(@types/node@24.9.1)(esbuild@0.27.2)(jiti@2.6.1)(tsx@4.20.6)(yaml@2.9.0))
       zod:
         specifier: ^3.24.3
         version: 3.25.76
@@ -9841,7 +9844,7 @@ snapshots:
 
   acorn-walk@8.3.4:
     dependencies:
-      acorn: 8.14.0
+      acorn: 8.16.0
 
   acorn@8.14.0: {}
 
