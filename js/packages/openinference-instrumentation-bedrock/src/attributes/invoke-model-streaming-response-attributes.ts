@@ -9,8 +9,6 @@
  * - Safe stream splitting with original stream preservation
  */
 
-import { PassThrough } from "stream";
-
 import type { MessageStopEvent } from "@aws-sdk/client-bedrock-runtime";
 import type { Span } from "@opentelemetry/api";
 import { diag } from "@opentelemetry/api";
@@ -583,54 +581,102 @@ function setStreamingOutputAttributes({
 }
 
 /**
- * Safely splits an async iterable stream into two streams for parallel consumption
- * Uses Node.js built-in PassThrough streams for reliable stream duplication
- * Creates separate streams for instrumentation and user consumption
+ * Splits an async iterable into two async iterables that each yield every
+ * item of the source, in order.
  *
- * @param originalStream The original stream to split
- * @returns Object with instrumentation and user streams, or just user stream on fallback
+ * The source is read only when one of the branches asks for an item that it
+ * has not buffered yet, so either branch can drive the read. Items that one
+ * branch has read and the other has not are kept in memory until the other
+ * branch reads them. If the source throws, each branch first yields its
+ * buffered items and then throws the same error.
+ *
+ * This uses only language features, so it works in Node.js and in web
+ * browsers.
+ *
+ * @param source - The async iterable to split. It must not be read elsewhere.
+ * @returns Two branches that share one read of the source.
+ */
+function teeAsyncIterable<T>(source: AsyncIterable<T>): [AsyncIterable<T>, AsyncIterable<T>] {
+  const iterator = source[Symbol.asyncIterator]();
+  // Items are wrapped so that a buffered `undefined` item is not mistaken for an empty buffer.
+  const buffers: [{ value: T }[], { value: T }[]] = [[], []];
+  let sourceDone = false;
+  let sourceFailed = false;
+  let sourceError: unknown;
+  let pendingRead: Promise<void> | undefined;
+
+  /**
+   * Reads one item from the source into both buffers. Concurrent callers share
+   * the read that is in progress.
+   */
+  const readFromSource = (): Promise<void> => {
+    pendingRead ??= iterator
+      .next()
+      .then(
+        (result) => {
+          if (result.done) {
+            sourceDone = true;
+            return;
+          }
+          buffers[0].push({ value: result.value });
+          buffers[1].push({ value: result.value });
+        },
+        (error: unknown) => {
+          sourceFailed = true;
+          sourceError = error;
+        },
+      )
+      .finally(() => {
+        pendingRead = undefined;
+      });
+    return pendingRead;
+  };
+
+  /**
+   * Creates the branch that reads from one of the two buffers.
+   *
+   * @param buffer - The items the source has yielded that this branch has not read yet.
+   */
+  const createBranch = (buffer: { value: T }[]): AsyncIterable<T> => ({
+    async *[Symbol.asyncIterator]() {
+      while (true) {
+        const next = buffer.shift();
+        if (next) {
+          yield next.value;
+          continue;
+        }
+        if (sourceFailed) {
+          throw sourceError;
+        }
+        if (sourceDone) {
+          return;
+        }
+        await readFromSource();
+      }
+    },
+  });
+
+  return [createBranch(buffers[0]), createBranch(buffers[1])];
+}
+
+/**
+ * Splits a streaming response so that the instrumentation and the user can
+ * each read every chunk.
+ *
+ * @param params.originalStream - The response stream returned by the SDK.
+ * @returns A stream for the instrumentation and a stream for the user. If the
+ *   stream cannot be split, only the user stream is returned, unchanged.
  */
 export function safelySplitStream({ originalStream }: { originalStream: AsyncIterable<unknown> }): {
   instrumentationStream?: AsyncIterable<unknown>;
   userStream: AsyncIterable<unknown>;
 } {
   try {
-    // Create two PassThrough streams in object mode
-    const instrumentationStream = new PassThrough({ objectMode: true });
-    const userStream = new PassThrough({ objectMode: true });
-
-    // Function to consume the original stream and write to both outputs
-    const consumeAndDuplicate = async () => {
-      try {
-        for await (const chunk of originalStream) {
-          // Write the same chunk to both streams
-          instrumentationStream.write(chunk);
-          userStream.write(chunk);
-        }
-        // End both streams when original is complete
-        instrumentationStream.end();
-        userStream.end();
-      } catch (error) {
-        // Propagate errors to both streams
-        const streamError = error instanceof Error ? error : new Error(String(error));
-        instrumentationStream.destroy(streamError);
-        userStream.destroy(streamError);
-      }
-    };
-
-    // Start consuming in the background (non-blocking)
-    void consumeAndDuplicate();
-
-    return {
-      instrumentationStream,
-      userStream,
-    };
+    const [instrumentationStream, userStream] = teeAsyncIterable(originalStream);
+    return { instrumentationStream, userStream };
   } catch (error) {
-    // Fallback: preserve original stream for user, skip instrumentation
-    diag.warn("Failed to split stream using PassThrough, falling back to user-only stream:", error);
-    return {
-      userStream: originalStream,
-    };
+    diag.warn("Failed to split the response stream; spans will not record it:", error);
+    return { userStream: originalStream };
   }
 }
 
@@ -642,7 +688,7 @@ export function safelySplitStream({ originalStream }: { originalStream: AsyncIte
  * setting appropriate semantic convention attributes on the provided span. It runs in the
  * background without blocking the user's stream consumption.
  *
- * @param stream - The Bedrock response stream (AsyncIterable), typically from splitStream()
+ * @param stream - The Bedrock response stream (AsyncIterable), typically from safelySplitStream()
  * @param span - The OpenTelemetry span to set attributes on
  * @param modelType - The LLM system type to determine parsing strategy
  * @throws {Error} If critical stream processing errors occur
@@ -650,7 +696,7 @@ export function safelySplitStream({ originalStream }: { originalStream: AsyncIte
  * @example
  * ```typescript
  * // Background processing after stream splitting
- * const [instrumentationStream, userStream] = await splitStream(response.body);
+ * const { instrumentationStream, userStream } = safelySplitStream({ originalStream: response.body });
  * consumeBedrockStreamChunks({ stream: instrumentationStream, span, modelType })
  *   .then(() => span.end())
  *   .catch(error => { span.recordException(error); span.end(); });

@@ -368,7 +368,7 @@ function setConverseStreamingOutputAttributes({
  * @example
  * ```typescript
  * // Background processing after stream splitting
- * const { instrumentationStream, userStream } = safelySplitStream(response.stream);
+ * const { instrumentationStream, userStream } = safelySplitStream({ originalStream: response.stream });
  * consumeConverseStreamChunks({ stream: instrumentationStream, span })
  *   .then(() => span.end())
  *   .catch(error => { span.recordException(error); span.end(); });
