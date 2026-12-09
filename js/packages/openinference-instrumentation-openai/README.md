@@ -44,7 +44,13 @@ import { WebTracerProvider } from "@opentelemetry/sdk-trace-web";
 import OpenAI from "openai";
 
 const provider = new WebTracerProvider({
-  spanProcessors: [new BatchSpanProcessor(new OTLPTraceExporter({ url: "/v1/traces" }))],
+  spanProcessors: [
+    new BatchSpanProcessor(
+      // The collector must accept cross-origin requests from your app's origin.
+      // For Phoenix, list the origin in PHOENIX_ALLOWED_ORIGINS.
+      new OTLPTraceExporter({ url: "http://localhost:6006/v1/traces" }),
+    ),
+  ],
 });
 provider.register();
 
@@ -55,7 +61,7 @@ registerInstrumentations({ instrumentations: [instrumentation], tracerProvider: 
 
 Code in an Electron main process runs in Node.js; use the setup in [Usage](#usage) there.
 
-Do not put provider API keys in browser code. Call OpenAI through your own server, or through a proxy that adds the key, and give the browser client a placeholder key with `dangerouslyAllowBrowser: true`. The [PII Shield Chat example](https://github.com/Arize-ai/openinference/tree/main/js/examples/pii-shield-chat) runs this setup with a dev server that adds the keys and forwards traces to Phoenix.
+Browser code is visible to the people who use the app, so you may want to keep provider API keys on a server. The [PII Shield Chat example](https://github.com/Arize-ai/openinference/tree/main/js/examples/pii-shield-chat) shows one way to do this.
 
 ## Supported APIs
 

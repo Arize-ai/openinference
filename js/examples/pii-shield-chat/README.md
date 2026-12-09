@@ -42,7 +42,7 @@ The same setup works in the renderer process of an Electron app, or any other ap
 
 ## API keys
 
-Do not ship provider API keys to the browser, in this app or in your own. The browser never sees an API key here. The Vite dev server proxies `/openai`, `/typesafe` and `/v1/traces` and adds the keys on the server side (`vite.config.ts`). The SDK clients use placeholder keys, which is why they can set `dangerouslyAllowBrowser`.
+This app keeps the API keys out of the browser. The Vite dev server proxies `/openai`, `/typesafe` and `/v1/traces` and adds the keys on the server side (`vite.config.ts`). The SDK clients use placeholder keys, which is why they can set `dangerouslyAllowBrowser`.
 
 ## Run
 
