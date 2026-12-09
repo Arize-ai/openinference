@@ -12,6 +12,22 @@ const safelyParseInt = withSafety({ fn: parseInt });
 type TraceConfigOptionMetadata = BooleanTraceConfigFlag | NumericTraceConfigFlag;
 
 /**
+ * Reads an environment variable from `process.env`.
+ *
+ * Web browsers have no `process` global, so there the result is always
+ * `undefined` and trace config options fall back to their defaults.
+ *
+ * @param key - The name of the environment variable.
+ * @returns The variable's value, or `undefined` if it is not set or there is no `process.env`.
+ */
+function getEnvironmentVariable(key: string): string | undefined {
+  if (typeof process === "undefined") {
+    return undefined;
+  }
+  return process.env?.[key];
+}
+
+/**
  * Parses an option based on its type
  * The order of precedence is: optionValue > envValue > defaultValue
  * @param key - The key of the option.
@@ -42,7 +58,7 @@ function parseOption({
   if (optionValue !== undefined) {
     return optionValue;
   }
-  const envValue = process.env[optionMetadata.envKey];
+  const envValue = getEnvironmentVariable(optionMetadata.envKey);
   if (envValue !== undefined) {
     switch (optionMetadata.type) {
       case "number": {
