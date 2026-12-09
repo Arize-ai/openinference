@@ -588,6 +588,51 @@ async def test_async_interactions_stream_closed_unread_ends_span(
     _assert_one_interactions_span(in_memory_span_exporter, output_text=None)
 
 
+# Usage block of a real gemini-3.1-flash-lite response to a long prompt that hit the
+# implicit cache: total_input_tokens already includes total_cached_tokens.
+_INTERACTION_WITH_CACHED_TOKENS = {
+    "id": "interaction-1",
+    "status": "completed",
+    "object": "interaction",
+    "model": "gemini-3.1-flash-lite",
+    "created": "2026-12-09T00:00:00Z",
+    "updated": "2026-12-09T00:00:01Z",
+    "steps": [{"type": "model_output", "content": [{"type": "text", "text": "500"}]}],
+    "usage": {
+        "total_tokens": 7904,
+        "total_input_tokens": 7901,
+        "input_tokens_by_modality": [{"modality": "text", "tokens": 7901}],
+        "total_cached_tokens": 4080,
+        "total_output_tokens": 3,
+        "total_tool_use_tokens": 0,
+        "total_thought_tokens": 0,
+        "initial_input_tokens": 7901,
+    },
+}
+
+
+def test_interactions_cached_tokens_are_not_added_to_prompt(
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    setup_google_genai_instrumentation: None,
+    mock_gemini_api: Any,
+) -> None:
+    mock_gemini_api.post(r"/v1/interactions.*", Response(200, json=_INTERACTION_WITH_CACHED_TOKENS))
+    client = genai.Client(api_key="fake-key")
+    client.interactions.create(model="gemini-3.1-flash-lite", input="How many lines?")
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(spans[0].attributes or {})
+    token_counts = {key: value for key, value in attributes.items() if "token_count" in key}
+    assert token_counts == {
+        LLM_TOKEN_COUNT_TOTAL: 7904,
+        LLM_TOKEN_COUNT_PROMPT: 7901,
+        LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ: 4080,
+        LLM_TOKEN_COUNT_COMPLETION: 3,
+    }
+
+
 LLM_INPUT_MESSAGES = SpanAttributes.LLM_INPUT_MESSAGES
 LLM_OUTPUT_MESSAGES = SpanAttributes.LLM_OUTPUT_MESSAGES
 MESSAGE_CONTENTS = MessageAttributes.MESSAGE_CONTENTS
@@ -598,6 +643,7 @@ MESSAGE_CONTENT_IMAGE = MessageContentAttributes.MESSAGE_CONTENT_IMAGE
 IMAGE_URL = ImageAttributes.IMAGE_URL
 LLM_TOKEN_COUNT_TOTAL = SpanAttributes.LLM_TOKEN_COUNT_TOTAL
 LLM_TOKEN_COUNT_PROMPT = SpanAttributes.LLM_TOKEN_COUNT_PROMPT
+LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ = SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ
 LLM_TOKEN_COUNT_COMPLETION = SpanAttributes.LLM_TOKEN_COUNT_COMPLETION
 MESSAGE_ROLE = MessageAttributes.MESSAGE_ROLE
 MESSAGE_CONTENT = MessageAttributes.MESSAGE_CONTENT
