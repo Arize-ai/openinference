@@ -269,6 +269,13 @@ function getServerAttributes(clientInstance: unknown): Attributes {
  * @param traceConfig The OpenInference trace configuration. Can be used to mask or redact sensitive information on spans. @see {@link TraceConfigOptions}
  */
 export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
+  /**
+   * Whether the instrumentation is on, as set by {@link OpenAIInstrumentation.enable} and
+   * {@link OpenAIInstrumentation.disable}. Declared without an initializer because
+   * `InstrumentationBase` calls `enable()` from its constructor, before
+   * initializers run.
+   */
+  declare private openInferenceEnabled?: boolean;
   private oiTracer: OITracer;
   private tracerProvider?: TracerProvider;
   private traceConfig?: TraceConfigOptions;
@@ -325,11 +332,13 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
    * In Node.js this runs `InstrumentationBase.enable()`, which patches the SDK
    * when it is loaded with `require`. The browser build of `InstrumentationBase`
    * has no `enable()` and calls this method from its constructor, so in a web
-   * browser this does nothing; patch the SDK there with
+   * browser this only records that the instrumentation is on; patch the SDK
+   * there with
    * {@link OpenAIInstrumentation.manuallyInstrument}.
    */
   enable(): void {
     super.enable?.();
+    this.openInferenceEnabled = true;
   }
 
   /**
@@ -344,9 +353,22 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
   disable(): void {
     // The browser build of InstrumentationBase has no disable().
     super.disable?.();
+    this.openInferenceEnabled = false;
     for (const moduleExports of [...this.patchedModuleExports.values()]) {
       this.unpatch(moduleExports);
     }
+  }
+
+  /**
+   * Reports whether the instrumentation is on. It is on after construction,
+   * unless `instrumentationConfig.enabled` is `false`, and until
+   * {@link OpenAIInstrumentation.disable}. The browser build of `InstrumentationBase` has no
+   * `isEnabled()` of its own, so this tracks the state itself.
+   *
+   * @returns `true` between `enable()` and `disable()`.
+   */
+  isEnabled(): boolean {
+    return this.openInferenceEnabled === true;
   }
 
   get tracer(): Tracer {

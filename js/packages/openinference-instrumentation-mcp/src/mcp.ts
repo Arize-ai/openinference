@@ -48,6 +48,13 @@ export function isPatched(moduleName: keyof typeof patchedModules) {
  * @param instrumentationConfig The config for the instrumentation @see {@link InstrumentationConfig}
  */
 export class MCPInstrumentation extends InstrumentationBase<InstrumentationConfig> {
+  /**
+   * Whether the instrumentation is on, as set by {@link MCPInstrumentation.enable} and
+   * {@link MCPInstrumentation.disable}. Declared without an initializer because
+   * `InstrumentationBase` calls `enable()` from its constructor, before
+   * initializers run.
+   */
+  declare private openInferenceEnabled?: boolean;
   constructor({
     instrumentationConfig,
   }: {
@@ -159,11 +166,13 @@ export class MCPInstrumentation extends InstrumentationBase<InstrumentationConfi
    * In Node.js this runs `InstrumentationBase.enable()`, which patches the SDK
    * when it is loaded with `require`. The browser build of `InstrumentationBase`
    * has no `enable()` and calls this method from its constructor, so in a web
-   * browser this does nothing; patch the SDK there with
+   * browser this only records that the instrumentation is on; patch the SDK
+   * there with
    * {@link MCPInstrumentation.manuallyInstrument}.
    */
   enable(): void {
     super.enable?.();
+    this.openInferenceEnabled = true;
   }
 
   /**
@@ -171,11 +180,24 @@ export class MCPInstrumentation extends InstrumentationBase<InstrumentationConfi
    *
    * In Node.js this runs `InstrumentationBase.disable()`, which unpatches SDK
    * modules that were patched when loaded with `require`. The browser build of
-   * `InstrumentationBase` has no `disable()`, so in a web browser this does
-   * nothing.
+   * `InstrumentationBase` has no `disable()`, so in a web browser this only
+   * records that the instrumentation is off.
    */
   disable(): void {
     super.disable?.();
+    this.openInferenceEnabled = false;
+  }
+
+  /**
+   * Reports whether the instrumentation is on. It is on after construction,
+   * unless `instrumentationConfig.enabled` is `false`, and until
+   * {@link MCPInstrumentation.disable}. The browser build of `InstrumentationBase` has no
+   * `isEnabled()` of its own, so this tracks the state itself.
+   *
+   * @returns `true` between `enable()` and `disable()`.
+   */
+  isEnabled(): boolean {
+    return this.openInferenceEnabled === true;
   }
 
   private _patchClientSSEModule(module: typeof ClientSSEModule, moduleVersion?: string) {

@@ -72,16 +72,17 @@ const safelyRecord = withSafety({
  * @see {@link https://github.com/Arize-ai/openinference/blob/main/spec/attributes/semantic-conventions.md | OpenInference semantic conventions}
  */
 export class TypeSafeInstrumentation extends InstrumentationBase<TypeSafeModule> {
+  /**
+   * Whether the instrumentation is on, as set by {@link TypeSafeInstrumentation.enable} and
+   * {@link TypeSafeInstrumentation.disable}. Declared without an initializer because
+   * `InstrumentationBase` calls `enable()` from its constructor, before
+   * initializers run.
+   */
+  declare private openInferenceEnabled?: boolean;
   private oiTracer: OITracer;
   private readonly traceConfig: TraceConfig;
   private readonly manualModules = new Set<TypeSafeModule>();
   private readonly patchedModules = new Set<TypeSafeModule>();
-  /**
-   * Whether {@link TypeSafeInstrumentation.disable} was called more recently
-   * than {@link TypeSafeInstrumentation.enable}. Only read where
-   * `InstrumentationBase` has no `isEnabled()`, as in its browser build.
-   */
-  private disabledWithoutBase = false;
 
   /**
    * @param options - Optional instrumentor configuration.
@@ -140,24 +141,13 @@ export class TypeSafeInstrumentation extends InstrumentationBase<TypeSafeModule>
    */
   manuallyInstrument(module: TypeSafeModule): void {
     this.manualModules.add(module);
-    if (this.isActive()) this.patch(module);
-  }
-
-  /**
-   * Reports whether the instrumentation is on. The browser build of
-   * `InstrumentationBase` has no `isEnabled()`; there an instrumentor is on
-   * from construction until {@link TypeSafeInstrumentation.disable}.
-   *
-   * @returns `true` if new modules should be patched.
-   */
-  private isActive(): boolean {
-    return this.isEnabled?.() ?? !this.disabledWithoutBase;
+    if (this.isEnabled()) this.patch(module);
   }
 
   enable(): void {
     // The browser build of InstrumentationBase has no enable().
     super.enable?.();
-    this.disabledWithoutBase = false;
+    this.openInferenceEnabled = true;
     // InstrumentationBase calls enable from its constructor, before fields exist.
     if (!this.manualModules) return;
     for (const module of this.manualModules) this.patch(module);
@@ -166,8 +156,20 @@ export class TypeSafeInstrumentation extends InstrumentationBase<TypeSafeModule>
   disable(): void {
     // The browser build of InstrumentationBase has no disable().
     super.disable?.();
-    this.disabledWithoutBase = true;
+    this.openInferenceEnabled = false;
     for (const module of this.patchedModules) this.unpatch(module);
+  }
+
+  /**
+   * Reports whether the instrumentation is on. It is on after construction,
+   * unless `instrumentationConfig.enabled` is `false`, and until
+   * {@link TypeSafeInstrumentation.disable}. The browser build of `InstrumentationBase` has no
+   * `isEnabled()` of its own, so this tracks the state itself.
+   *
+   * @returns `true` between `enable()` and `disable()`.
+   */
+  isEnabled(): boolean {
+    return this.openInferenceEnabled === true;
   }
 
   private patch(module: TypeSafeModule): TypeSafeModule {

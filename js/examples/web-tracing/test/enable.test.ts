@@ -12,8 +12,12 @@ import { WebTracerProvider } from "@opentelemetry/sdk-trace-web";
 interface WebInstrumentor {
   /** The npm package that exports the instrumentor, without the `@arizeai/openinference-instrumentation-` prefix. */
   name: string;
-  /** Imports the package and constructs its instrumentor with default options. */
-  create: () => Promise<Instrumentation>;
+  /**
+   * Imports the package and constructs its instrumentor with default options.
+   * `isEnabled()` is not on the `Instrumentation` interface of
+   * `@opentelemetry/instrumentation` 0.46, but every listed instrumentor has it.
+   */
+  create: () => Promise<Instrumentation & { isEnabled(): boolean }>;
 }
 
 /**
@@ -90,15 +94,20 @@ describe("OpenInference instrumentors in a web browser", () => {
   });
 
   it.each(WEB_INSTRUMENTORS)(
-    "$name can be constructed, enabled and disabled",
+    "$name can be constructed, enabled and disabled, and reports its state",
     async ({ create }) => {
       const instrumentation = await create();
       const unregister = registerInstrumentations({
         instrumentations: [instrumentation],
         tracerProvider: provider,
       });
+      expect(instrumentation.isEnabled()).toBe(true);
+
       instrumentation.disable();
+      expect(instrumentation.isEnabled()).toBe(false);
+
       instrumentation.enable();
+      expect(instrumentation.isEnabled()).toBe(true);
       unregister();
     },
   );
