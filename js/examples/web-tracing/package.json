@@ -12,7 +12,6 @@
   },
   "devDependencies": {
     "@arizeai/openinference-instrumentation-anthropic": "workspace:*",
-    "@arizeai/openinference-instrumentation-bedrock": "workspace:*",
     "@arizeai/openinference-instrumentation-bedrock-agent-runtime": "workspace:*",
     "@arizeai/openinference-instrumentation-langchain": "workspace:*",
     "@arizeai/openinference-instrumentation-langchain-v0": "workspace:*",

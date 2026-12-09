@@ -23,6 +23,9 @@ interface WebInstrumentor {
  * - `@arizeai/openinference-instrumentation-beeai` (BeeAI Framework is a Node.js agent framework)
  * - `@arizeai/openinference-instrumentation-claude-agent-sdk` (the SDK starts the Claude Code CLI as a child process)
  *
+ * Not listed, because the instrumentor itself needs Node.js:
+ * - `@arizeai/openinference-instrumentation-bedrock` (it copies streaming responses with the Node.js `stream` module)
+ *
  * Not listed, because they do not extend `InstrumentationBase`:
  * `@arizeai/openinference-vercel` and `@arizeai/openinference-tanstack-ai`.
  */
@@ -31,11 +34,6 @@ const WEB_INSTRUMENTORS: WebInstrumentor[] = [
     name: "anthropic",
     create: async () =>
       new (await import("@arizeai/openinference-instrumentation-anthropic")).AnthropicInstrumentation(),
-  },
-  {
-    name: "bedrock",
-    create: async () =>
-      new (await import("@arizeai/openinference-instrumentation-bedrock")).BedrockInstrumentation(),
   },
   {
     name: "bedrock-agent-runtime",

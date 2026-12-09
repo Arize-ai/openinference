@@ -130,9 +130,6 @@ importers:
       '@arizeai/openinference-instrumentation-anthropic':
         specifier: workspace:*
         version: link:../../packages/openinference-instrumentation-anthropic
-      '@arizeai/openinference-instrumentation-bedrock':
-        specifier: workspace:*
-        version: link:../../packages/openinference-instrumentation-bedrock
       '@arizeai/openinference-instrumentation-bedrock-agent-runtime':
         specifier: workspace:*
         version: link:../../packages/openinference-instrumentation-bedrock-agent-runtime
