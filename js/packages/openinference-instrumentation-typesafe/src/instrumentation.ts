@@ -76,6 +76,12 @@ export class TypeSafeInstrumentation extends InstrumentationBase<TypeSafeModule>
   private readonly traceConfig: TraceConfig;
   private readonly manualModules = new Set<TypeSafeModule>();
   private readonly patchedModules = new Set<TypeSafeModule>();
+  /**
+   * Whether {@link TypeSafeInstrumentation.disable} was called more recently
+   * than {@link TypeSafeInstrumentation.enable}. Only read where
+   * `InstrumentationBase` has no `isEnabled()`, as in its browser build.
+   */
+  private disabledWithoutBase = false;
 
   /**
    * @param options - Optional instrumentor configuration.
@@ -134,12 +140,24 @@ export class TypeSafeInstrumentation extends InstrumentationBase<TypeSafeModule>
    */
   manuallyInstrument(module: TypeSafeModule): void {
     this.manualModules.add(module);
-    if (this.isEnabled()) this.patch(module);
+    if (this.isActive()) this.patch(module);
+  }
+
+  /**
+   * Reports whether the instrumentation is on. The browser build of
+   * `InstrumentationBase` has no `isEnabled()`; there an instrumentor is on
+   * from construction until {@link TypeSafeInstrumentation.disable}.
+   *
+   * @returns `true` if new modules should be patched.
+   */
+  private isActive(): boolean {
+    return this.isEnabled?.() ?? !this.disabledWithoutBase;
   }
 
   enable(): void {
     // The browser build of InstrumentationBase has no enable().
     super.enable?.();
+    this.disabledWithoutBase = false;
     // InstrumentationBase calls enable from its constructor, before fields exist.
     if (!this.manualModules) return;
     for (const module of this.manualModules) this.patch(module);
@@ -148,6 +166,7 @@ export class TypeSafeInstrumentation extends InstrumentationBase<TypeSafeModule>
   disable(): void {
     // The browser build of InstrumentationBase has no disable().
     super.disable?.();
+    this.disabledWithoutBase = true;
     for (const module of this.patchedModules) this.unpatch(module);
   }
 
