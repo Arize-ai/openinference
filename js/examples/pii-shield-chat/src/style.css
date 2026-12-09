@@ -1,0 +1,93 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+}
+main {
+  max-width: 46rem;
+  margin: 0 auto;
+  padding: 1.5rem;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  box-sizing: border-box;
+}
+header p {
+  margin: 0.25rem 0;
+}
+.stats {
+  font-size: 0.85rem;
+  opacity: 0.7;
+}
+.log {
+  list-style: none;
+  padding: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.log li {
+  padding: 0.6rem 0.9rem;
+  border-radius: 0.75rem;
+  max-width: 85%;
+}
+.user {
+  align-self: flex-end;
+  background: color-mix(in srgb, CanvasText 10%, Canvas);
+}
+.assistant {
+  align-self: flex-start;
+  border: 1px solid color-mix(in srgb, CanvasText 20%, Canvas);
+}
+.tool {
+  align-self: flex-start;
+  font-family: ui-monospace, monospace;
+  font-size: 0.8rem;
+  opacity: 0.7;
+}
+.error {
+  color: #c62828;
+}
+.seg {
+  transition:
+    color 150ms,
+    text-shadow 150ms,
+    background 150ms;
+}
+/* Text is hidden with a blurred shadow rather than a CSS filter, so the label after it stays sharp. */
+/* Not yet checked by Jev: never readable. */
+.seg.pending {
+  color: transparent;
+  text-shadow: 0 0 6px color-mix(in srgb, CanvasText 60%, transparent);
+}
+.seg.hidden {
+  color: transparent;
+  text-shadow: 0 0 8px CanvasText;
+  background: color-mix(in srgb, #e53935 15%, transparent);
+  border-radius: 0.25rem;
+  cursor: pointer;
+}
+.seg.hidden.revealed {
+  color: inherit;
+  text-shadow: none;
+}
+.seg.hidden::after {
+  content: " " attr(data-label) " ";
+  font-size: 0.7rem;
+  color: #e53935;
+  text-shadow: none;
+}
+.composer {
+  display: flex;
+  gap: 0.5rem;
+  position: sticky;
+  bottom: 0;
+  padding: 0.75rem 0;
+  background: Canvas;
+}
+.composer input {
+  flex: 1;
+  padding: 0.6rem;
+  font: inherit;
+}
