@@ -1,4 +1,5 @@
 import { assertUnreachable, withSafety } from "../../utils";
+import { getEnvironmentVariable } from "../../utils/envUtils";
 import { traceConfigMetadata } from "./constants";
 import type {
   BooleanTraceConfigFlag,
@@ -10,23 +11,6 @@ import type {
 const safelyParseInt = withSafety({ fn: parseInt });
 
 type TraceConfigOptionMetadata = BooleanTraceConfigFlag | NumericTraceConfigFlag;
-
-/**
- * Reads an environment variable from `process.env`.
- *
- * Browser bundles, such as web apps and Electron renderer processes, may
- * have no `process` global. There the result is `undefined` and trace config
- * options use their default values.
- *
- * @param key - The name of the environment variable.
- * @returns The variable's value, or `undefined` if it is not set or there is no `process.env`.
- */
-function getEnvironmentVariable(key: string): string | undefined {
-  if (typeof process === "undefined") {
-    return undefined;
-  }
-  return process.env?.[key];
-}
 
 /**
  * Parses an option based on its type
