@@ -179,9 +179,9 @@ function getExecContext(span: Span) {
  */
 export class AnthropicInstrumentation extends InstrumentationBase<typeof Anthropic> {
   /**
-   * Whether the instrumentation is on, as set by {@link AnthropicInstrumentation.enable} and
-   * {@link AnthropicInstrumentation.disable}. Declared without an initializer because
-   * `InstrumentationBase` calls `enable()` from its constructor, before
+   * Whether the instrumentation is on, as set by {@link AnthropicInstrumentation.enable}
+   * and {@link AnthropicInstrumentation.disable}. Declared without an initializer because
+   * `InstrumentationBase` calls `enable()` from its constructor, before field
    * initializers run.
    */
   declare private openInferenceEnabled?: boolean;
@@ -242,10 +242,10 @@ export class AnthropicInstrumentation extends InstrumentationBase<typeof Anthrop
    * Turns the instrumentation on.
    *
    * In Node.js this runs `InstrumentationBase.enable()`, which patches the SDK
-   * when it is loaded with `require`. The browser build of `InstrumentationBase`
-   * has no `enable()` and calls this method from its constructor, so in a web
-   * browser this only records that the instrumentation is on; patch the SDK
-   * there with
+   * when it is loaded with `require`. In browser bundles, such as web apps and
+   * Electron renderer processes, `InstrumentationBase` has no `enable()` and
+   * calls this method from its constructor; there this only records that the
+   * instrumentation is on. In a browser bundle, patch the SDK with
    * {@link AnthropicInstrumentation.manuallyInstrument}.
    */
   enable(): void {
@@ -263,7 +263,7 @@ export class AnthropicInstrumentation extends InstrumentationBase<typeof Anthrop
   }
 
   disable(): void {
-    // The browser build of InstrumentationBase has no disable().
+    // InstrumentationBase has no disable() in browser bundles.
     super.disable?.();
     this.openInferenceEnabled = false;
     for (const moduleExports of [...this.patchedModuleExports.values()]) {
@@ -274,8 +274,9 @@ export class AnthropicInstrumentation extends InstrumentationBase<typeof Anthrop
   /**
    * Reports whether the instrumentation is on. It is on after construction,
    * unless `instrumentationConfig.enabled` is `false`, and until
-   * {@link AnthropicInstrumentation.disable}. The browser build of `InstrumentationBase` has no
-   * `isEnabled()` of its own, so this tracks the state itself.
+   * {@link AnthropicInstrumentation.disable}. In browser bundles, `InstrumentationBase` has
+   * no `isEnabled()`, so the instrumentor tracks the state itself, the same
+   * way on every platform.
    *
    * @returns `true` between `enable()` and `disable()`.
    */

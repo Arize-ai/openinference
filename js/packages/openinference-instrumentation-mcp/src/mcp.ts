@@ -49,9 +49,9 @@ export function isPatched(moduleName: keyof typeof patchedModules) {
  */
 export class MCPInstrumentation extends InstrumentationBase<InstrumentationConfig> {
   /**
-   * Whether the instrumentation is on, as set by {@link MCPInstrumentation.enable} and
-   * {@link MCPInstrumentation.disable}. Declared without an initializer because
-   * `InstrumentationBase` calls `enable()` from its constructor, before
+   * Whether the instrumentation is on, as set by {@link MCPInstrumentation.enable}
+   * and {@link MCPInstrumentation.disable}. Declared without an initializer because
+   * `InstrumentationBase` calls `enable()` from its constructor, before field
    * initializers run.
    */
   declare private openInferenceEnabled?: boolean;
@@ -164,10 +164,10 @@ export class MCPInstrumentation extends InstrumentationBase<InstrumentationConfi
    * Turns the instrumentation on.
    *
    * In Node.js this runs `InstrumentationBase.enable()`, which patches the SDK
-   * when it is loaded with `require`. The browser build of `InstrumentationBase`
-   * has no `enable()` and calls this method from its constructor, so in a web
-   * browser this only records that the instrumentation is on; patch the SDK
-   * there with
+   * when it is loaded with `require`. In browser bundles, such as web apps and
+   * Electron renderer processes, `InstrumentationBase` has no `enable()` and
+   * calls this method from its constructor; there this only records that the
+   * instrumentation is on. In a browser bundle, patch the SDK with
    * {@link MCPInstrumentation.manuallyInstrument}.
    */
   enable(): void {
@@ -179,9 +179,9 @@ export class MCPInstrumentation extends InstrumentationBase<InstrumentationConfi
    * Turns the instrumentation off.
    *
    * In Node.js this runs `InstrumentationBase.disable()`, which unpatches SDK
-   * modules that were patched when loaded with `require`. The browser build of
-   * `InstrumentationBase` has no `disable()`, so in a web browser this only
-   * records that the instrumentation is off.
+   * modules that were patched when loaded with `require`. In browser bundles,
+   * `InstrumentationBase` has no `disable()`; there this only records that
+   * the instrumentation is off.
    */
   disable(): void {
     super.disable?.();
@@ -191,8 +191,9 @@ export class MCPInstrumentation extends InstrumentationBase<InstrumentationConfi
   /**
    * Reports whether the instrumentation is on. It is on after construction,
    * unless `instrumentationConfig.enabled` is `false`, and until
-   * {@link MCPInstrumentation.disable}. The browser build of `InstrumentationBase` has no
-   * `isEnabled()` of its own, so this tracks the state itself.
+   * {@link MCPInstrumentation.disable}. In browser bundles, `InstrumentationBase` has
+   * no `isEnabled()`, so the instrumentor tracks the state itself, the same
+   * way on every platform.
    *
    * @returns `true` between `enable()` and `disable()`.
    */

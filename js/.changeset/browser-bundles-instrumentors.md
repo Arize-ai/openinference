@@ -9,4 +9,4 @@
 "@arizeai/openinference-instrumentation-typesafe": patch
 ---
 
-`isEnabled()` works in web browsers and reports the state set by `enable()` and `disable()`. Before, it threw under the browser build of `@opentelemetry/instrumentation`.
+The instrumentor works in browser bundles, such as web apps and Electron renderer processes. Bundlers give these the browser build of `@opentelemetry/instrumentation`, which has no `enable()`, `disable()` or `isEnabled()`. The instrumentor now defines all three, so it no longer throws `enable is not a function` when it is constructed, and `isEnabled()` reports the same state in Node.js and in a browser bundle. Patch the SDK with `manuallyInstrument`.

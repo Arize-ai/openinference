@@ -14,8 +14,9 @@ type TraceConfigOptionMetadata = BooleanTraceConfigFlag | NumericTraceConfigFlag
 /**
  * Reads an environment variable from `process.env`.
  *
- * Web browsers have no `process` global, so there the result is always
- * `undefined` and trace config options fall back to their defaults.
+ * Browser bundles, such as web apps and Electron renderer processes, may
+ * have no `process` global. There the result is `undefined` and trace config
+ * options use their default values.
  *
  * @param key - The name of the environment variable.
  * @returns The variable's value, or `undefined` if it is not set or there is no `process.env`.

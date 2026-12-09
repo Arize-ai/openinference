@@ -31,9 +31,9 @@ registerInstrumentations({
 });
 ```
 
-## Web browsers
+## Web and Electron apps
 
-The instrumentation also runs in a web browser, under the browser build of `@opentelemetry/instrumentation` that bundlers such as Vite and webpack pick. Bundlers load the SDK as an ES module, so it cannot be patched on `require`: pass the imported module to `manuallyInstrument`.
+The instrumentation also runs in browser bundles: web apps, and the renderer process of an Electron app or a similar desktop framework. Bundlers such as Vite and webpack give this code the browser build of `@opentelemetry/instrumentation`, and load the SDK as an ES module that cannot be patched on `require`. Use a `WebTracerProvider` and pass the imported SDK module to `manuallyInstrument`:
 
 ```typescript
 import { OpenAIInstrumentation } from "@arizeai/openinference-instrumentation-openai";
@@ -52,6 +52,8 @@ const instrumentation = new OpenAIInstrumentation();
 instrumentation.manuallyInstrument(OpenAI);
 registerInstrumentations({ instrumentations: [instrumentation], tracerProvider: provider });
 ```
+
+Code in an Electron main process runs in Node.js; use the setup in [Usage](#usage) there.
 
 Do not put provider API keys in browser code. Call OpenAI through your own server, or through a proxy that adds the key, and give the browser client a placeholder key with `dangerouslyAllowBrowser: true`. The [PII Shield Chat example](https://github.com/Arize-ai/openinference/tree/main/js/examples/pii-shield-chat) runs this setup with a dev server that adds the keys and forwards traces to Phoenix.
 

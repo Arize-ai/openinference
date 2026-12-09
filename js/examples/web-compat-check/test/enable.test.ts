@@ -4,7 +4,7 @@ import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-tr
 import { WebTracerProvider } from "@opentelemetry/sdk-trace-web";
 
 /**
- * An instrumentor that can run in a web app, and a loader that imports it.
+ * An instrumentor that can run in a browser bundle, and a loader that imports it.
  *
  * Each instrumentor is imported on its own, inside its test, so that a package
  * that fails to load in the browser fails only its own test.
@@ -21,7 +21,8 @@ interface WebInstrumentor {
 }
 
 /**
- * The instrumentors whose SDKs run in a browser.
+ * The instrumentors whose SDKs run in a browser bundle, such as a web app or an
+ * Electron renderer process.
  *
  * Not listed, because their SDKs need Node.js:
  * - `@arizeai/openinference-instrumentation-beeai` (BeeAI Framework is a Node.js agent framework)
@@ -82,7 +83,7 @@ const WEB_INSTRUMENTORS: WebInstrumentor[] = [
   },
 ];
 
-describe("OpenInference instrumentors in a web browser", () => {
+describe("OpenInference instrumentors in a browser bundle", () => {
   const provider = new WebTracerProvider({
     spanProcessors: [new SimpleSpanProcessor(new InMemorySpanExporter())],
   });
@@ -113,7 +114,7 @@ describe("OpenInference instrumentors in a web browser", () => {
   );
 });
 
-describe("manuallyInstrument in a web browser", () => {
+describe("manuallyInstrument in a browser bundle", () => {
   it("openai patches and unpatches the OpenAI SDK", async () => {
     const { OpenAIInstrumentation } = await import("@arizeai/openinference-instrumentation-openai");
     const { default: OpenAI } = await import("openai");

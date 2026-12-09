@@ -1,6 +1,6 @@
 # PII Shield Chat
 
-A single-page web app that chats with OpenAI `gpt-6-luna` and uses TypeSafe's Jev decision model to hide personal information as the reply streams in. Both SDKs run in the browser and are traced with the OpenInference OpenAI and TypeSafe instrumentors. Traces go to Phoenix.
+A single-page web app that chats with the OpenAI model `gpt-6-luna` and uses TypeSafe's Jev decision model to hide personal information as the reply streams in. Both SDKs run in the browser and are traced with the OpenInference OpenAI and TypeSafe instrumentors. Traces go to Phoenix.
 
 ![The chat after one turn. Jev has hidden four sentences that name or contact the customer; one sentence about the order is shown.](screenshots/app-hidden-text.png)
 
@@ -8,10 +8,10 @@ The same turn in Phoenix. The `AGENT` span holds both OpenAI calls, the tool cal
 
 ![The Phoenix trace tree for the turn above.](screenshots/phoenix-trace.png)
 
-How it works:
+## How it works
 
-- On load, the app asks luna for a handoff note about customer 4821. luna calls the `lookup_customer` tool, which returns a fictional record full of personal details (`src/customers.ts`).
-- As luna's reply streams in, the app splits it into sentences (`src/sentences.ts`). Each finished sentence goes to Jev with two questions: does it reveal personal information, and what kind (`src/shield.ts`).
+- On load, the app asks the model for a handoff note about customer 4821. The model calls the `lookup_customer` tool, which returns a fictional record full of personal details (`src/customers.ts`).
+- As the reply streams in, the app splits it into sentences (`src/sentences.ts`). Each finished sentence goes to Jev with two questions: does it reveal personal information, and what kind (`src/shield.ts`).
 - Text stays blurred until Jev has checked it. Sentences that Jev flags stay hidden, labelled with the kind and probability; click one to reveal it.
 - Each chat turn is one trace: an `AGENT` span with the OpenAI `LLM` spans, the `TOOL` span and one TypeSafe `DECISION` span per sentence under it. All spans in a page load share a session id.
 
@@ -37,6 +37,8 @@ registerInstrumentations({
 ```
 
 The browser's default context manager does not keep the active span across `await`. To nest the SDK spans under a parent span, the app starts each SDK call inside `context.with(turnContext, ...)` (see `src/main.ts`).
+
+The same setup works in the renderer process of an Electron app, or any other app whose UI code is bundled for the browser.
 
 ## API keys
 

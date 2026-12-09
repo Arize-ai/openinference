@@ -1,7 +1,8 @@
 name: Typescript Web CI
 
-# Enables each web-capable JS instrumentor in headless Chromium, using the
-# browser build of @opentelemetry/instrumentation that web app bundlers pick.
+# Runs each JS instrumentor whose SDK works in a browser bundle (a web app or an
+# Electron renderer process) in headless Chromium, under the browser build of
+# @opentelemetry/instrumentation that bundlers pick.
 # See js/examples/web-compat-check/README.md.
 
 on:
@@ -45,7 +46,7 @@ jobs:
                         - "js/examples/web-compat-check/**"
 
     web:
-        name: Web Instrumentation
+        name: Browser Bundle Instrumentation
         needs: changes
         if: ${{ needs.changes.outputs.diff == 'true' }}
         runs-on: ubuntu-latest

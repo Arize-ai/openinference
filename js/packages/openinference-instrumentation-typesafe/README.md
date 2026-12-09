@@ -6,7 +6,7 @@ This module provides automatic instrumentation for the [TypeSafe AI Node.js SDK]
 
 Each `TypeSafeClient.systemOne` call produces one OpenInference `DECISION` span with JSON `input.value` / `output.value`, the model (`decision.system`, `decision.provider`, `decision.model_name`, `decision.request.model_name`, `decision.response.model_name`), and token usage (`decision.token_count.input`, `decision.token_count.output`). The model and its usage are recorded under `decision.*` rather than `llm.*`, following the [decision span conventions](https://github.com/Arize-ai/openinference/blob/main/spec/spans/decision.md), so decision model usage is not counted as LLM usage. System One is a decision model: it scores or selects among the candidate options in the request (Noul, Choice, Score questions) rather than generating free-form text, which is what the `DECISION` span kind describes. `client.models.list()` is not instrumented. Traces follow the [OpenInference semantic conventions](https://github.com/Arize-ai/openinference/blob/main/spec/attributes/semantic-conventions.md) and can be sent to any OpenTelemetry-compatible backend such as [Arize Phoenix](https://github.com/Arize-ai/phoenix) or [Arize AX](https://arize.com/products/ax?utm_source=docs&utm_medium=web&utm_content=openinference).
 
-Requires Node.js 20+, or a web browser (see [Web browsers](#web-browsers)).
+Requires Node.js 20+, or a browser bundle such as a web or Electron app (see [Web and Electron apps](#web-and-electron-apps)).
 
 ## Installation
 
@@ -59,9 +59,9 @@ console.log(data.answers.category, requestId);
 
 The wrapped return value remains an SDK `APIPromise` (`await`, `withResponse()`, `map()`, etc.).
 
-## Web browsers
+## Web and Electron apps
 
-The instrumentation also runs in a web browser, under the browser build of `@opentelemetry/instrumentation` that bundlers such as Vite and webpack pick. Bundlers load the SDK as an ES module, so it cannot be patched on `require`: pass the imported module to `manuallyInstrument`.
+The instrumentation also runs in browser bundles: web apps, and the renderer process of an Electron app or a similar desktop framework. Bundlers such as Vite and webpack give this code the browser build of `@opentelemetry/instrumentation`, and load the SDK as an ES module that cannot be patched on `require`. Use a `WebTracerProvider` and pass the imported SDK module to `manuallyInstrument`:
 
 ```typescript
 import { TypeSafeInstrumentation } from "@arizeai/openinference-instrumentation-typesafe";
@@ -80,6 +80,8 @@ const instrumentation = new TypeSafeInstrumentation();
 instrumentation.manuallyInstrument(TypeSafe);
 registerInstrumentations({ instrumentations: [instrumentation], tracerProvider: provider });
 ```
+
+Code in an Electron main process runs in Node.js; use the setup in [Usage](#usage) there.
 
 Do not put provider API keys in browser code. Call TypeSafe through your own server, or through a proxy that adds the key, and give the browser `TypeSafeClient` a placeholder key with `dangerouslyAllowBrowser: true`. The [PII Shield Chat example](https://github.com/Arize-ai/openinference/tree/main/js/examples/pii-shield-chat) runs this setup with a dev server that adds the keys and forwards traces to Phoenix.
 

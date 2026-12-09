@@ -1,17 +1,25 @@
-# Web compatibility check
+# Browser bundle compatibility check
 
-This is a CI check, not an example app. For a web app that traces OpenAI and TypeSafe calls in the browser, see [`../pii-shield-chat`](../pii-shield-chat).
+This is a CI check, not an example app. It makes sure the OpenInference JS instrumentors work in browser bundles: web apps, and renderer processes of desktop apps built with Electron and similar frameworks. For an app that traces OpenAI and TypeSafe calls this way, see [`../pii-shield-chat`](../pii-shield-chat).
 
-The check runs each OpenInference JS instrumentor whose SDK runs in a browser under the browser build of `@opentelemetry/instrumentation`, in headless Chromium with a `WebTracerProvider`.
+## Why browser bundles are different
 
-Web app bundlers such as Vite and webpack resolve `@opentelemetry/instrumentation` to its browser build. In that build, `InstrumentationBase` calls `this.enable()` from its constructor but does not define `enable()`, `disable()` or `isEnabled()`; each instrumentor must provide them. Bundled apps also load SDKs as ES modules, so instrumentors cannot patch them on `require` and apps call `manuallyInstrument` instead.
+Bundlers such as Vite and webpack resolve `@opentelemetry/instrumentation` to its browser build when they build for the browser. Electron renderer code is usually built the same way. In that build, `InstrumentationBase` calls `this.enable()` from its constructor but does not define `enable()`, `disable()` or `isEnabled()`, so each instrumentor must define them. Bundled code also loads SDKs as ES modules, which instrumentors cannot patch on `require`; apps call `manuallyInstrument` instead. Node.js-only globals and modules, such as `process` and `stream`, may not exist.
 
-For each instrumentor, the check:
+## What it checks
 
-- constructs it, registers it, then disables and enables it, and checks `isEnabled()` after each step
+The check runs in headless Chromium, the engine of Electron renderers, with a `WebTracerProvider`. For each instrumentor in `WEB_INSTRUMENTORS` in [`test/enable.test.ts`](./test/enable.test.ts), it:
+
+- imports the package, constructs and registers the instrumentor, then disables and enables it, and checks `isEnabled()` after each step
 - for OpenAI and TypeSafe, patches the real SDK with `manuallyInstrument` and checks that `disable()` removes the patch
 
-A missing method or a Node.js-only global (such as `process`) fails the test. The instrumentors under test are listed in `WEB_INSTRUMENTORS` in [`test/enable.test.ts`](./test/enable.test.ts), with the reasons that other packages are not listed. Each instrumentor has its own test case, so the output shows which ones fail.
+Each instrumentor has its own test case, so the output shows which ones fail. The same file lists the packages that are left out, and why.
+
+## If it fails
+
+- `enable is not a function`, `isEnabled is not a function`: the instrumentor relies on a method that only the Node.js build of `InstrumentationBase` has. Define `enable()`, `disable()` and `isEnabled()` the way the other instrumentors do (for example, `OpenAIInstrumentation`).
+- `process is not defined`, or `Module "stream" has been externalized for browser compatibility`: code that runs when the package loads, or when the instrumentor is constructed, uses Node.js-only APIs. Guard the access, or use an API that exists in both environments.
+- If the SDK itself cannot run in a browser bundle, remove the package from `WEB_INSTRUMENTORS` and add it to the list of packages that are left out, with the reason.
 
 ## Run locally
 

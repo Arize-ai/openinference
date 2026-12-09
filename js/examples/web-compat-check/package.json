@@ -2,7 +2,7 @@
   "name": "@arizeai/openinference-example-web-compat-check",
   "version": "0.0.0",
   "private": true,
-  "description": "Checks that the OpenInference JS instrumentors can be enabled in a web browser",
+  "description": "Checks that the OpenInference JS instrumentors work in browser bundles, such as web apps and Electron renderer processes",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {

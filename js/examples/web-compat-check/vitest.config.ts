@@ -3,7 +3,8 @@ import { defineConfig } from "vitest/config";
 
 /**
  * Runs the tests in headless Chromium so that the instrumentors load the
- * browser build of `@opentelemetry/instrumentation`, as a web app bundle would.
+ * browser build of `@opentelemetry/instrumentation`, as they do in a web app or
+ * an Electron renderer process. Chromium is also the engine of Electron renderers.
  */
 export default defineConfig({
   test: {

@@ -73,9 +73,9 @@ const safelyRecord = withSafety({
  */
 export class TypeSafeInstrumentation extends InstrumentationBase<TypeSafeModule> {
   /**
-   * Whether the instrumentation is on, as set by {@link TypeSafeInstrumentation.enable} and
-   * {@link TypeSafeInstrumentation.disable}. Declared without an initializer because
-   * `InstrumentationBase` calls `enable()` from its constructor, before
+   * Whether the instrumentation is on, as set by {@link TypeSafeInstrumentation.enable}
+   * and {@link TypeSafeInstrumentation.disable}. Declared without an initializer because
+   * `InstrumentationBase` calls `enable()` from its constructor, before field
    * initializers run.
    */
   declare private openInferenceEnabled?: boolean;
@@ -145,7 +145,7 @@ export class TypeSafeInstrumentation extends InstrumentationBase<TypeSafeModule>
   }
 
   enable(): void {
-    // The browser build of InstrumentationBase has no enable().
+    // InstrumentationBase has no enable() in browser bundles.
     super.enable?.();
     this.openInferenceEnabled = true;
     // InstrumentationBase calls enable from its constructor, before fields exist.
@@ -154,7 +154,7 @@ export class TypeSafeInstrumentation extends InstrumentationBase<TypeSafeModule>
   }
 
   disable(): void {
-    // The browser build of InstrumentationBase has no disable().
+    // InstrumentationBase has no disable() in browser bundles.
     super.disable?.();
     this.openInferenceEnabled = false;
     for (const module of this.patchedModules) this.unpatch(module);
@@ -163,8 +163,9 @@ export class TypeSafeInstrumentation extends InstrumentationBase<TypeSafeModule>
   /**
    * Reports whether the instrumentation is on. It is on after construction,
    * unless `instrumentationConfig.enabled` is `false`, and until
-   * {@link TypeSafeInstrumentation.disable}. The browser build of `InstrumentationBase` has no
-   * `isEnabled()` of its own, so this tracks the state itself.
+   * {@link TypeSafeInstrumentation.disable}. In browser bundles, `InstrumentationBase` has
+   * no `isEnabled()`, so the instrumentor tracks the state itself, the same
+   * way on every platform.
    *
    * @returns `true` between `enable()` and `disable()`.
    */
