@@ -153,6 +153,31 @@ export class MCPInstrumentation extends InstrumentationBase<InstrumentationConfi
     ];
   }
 
+  /**
+   * Turns the instrumentation on.
+   *
+   * In Node.js this runs `InstrumentationBase.enable()`, which patches the SDK
+   * when it is loaded with `require`. The browser build of `InstrumentationBase`
+   * has no `enable()` and calls this method from its constructor, so in a web
+   * browser this does nothing; patch the SDK there with
+   * {@link MCPInstrumentation.manuallyInstrument}.
+   */
+  enable(): void {
+    super.enable?.();
+  }
+
+  /**
+   * Turns the instrumentation off.
+   *
+   * In Node.js this runs `InstrumentationBase.disable()`, which unpatches SDK
+   * modules that were patched when loaded with `require`. The browser build of
+   * `InstrumentationBase` has no `disable()`, so in a web browser this does
+   * nothing.
+   */
+  disable(): void {
+    super.disable?.();
+  }
+
   private _patchClientSSEModule(module: typeof ClientSSEModule, moduleVersion?: string) {
     return this._patchTransport(
       module,
