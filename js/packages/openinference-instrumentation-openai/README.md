@@ -31,6 +31,30 @@ registerInstrumentations({
 });
 ```
 
+## Web browsers
+
+The instrumentation also runs in a web browser, under the browser build of `@opentelemetry/instrumentation` that bundlers such as Vite and webpack pick. Bundlers load the SDK as an ES module, so it cannot be patched on `require`: pass the imported module to `manuallyInstrument`.
+
+```typescript
+import { OpenAIInstrumentation } from "@arizeai/openinference-instrumentation-openai";
+import { registerInstrumentations } from "@opentelemetry/instrumentation";
+import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
+import { BatchSpanProcessor } from "@opentelemetry/sdk-trace-base";
+import { WebTracerProvider } from "@opentelemetry/sdk-trace-web";
+import OpenAI from "openai";
+
+const provider = new WebTracerProvider({
+  spanProcessors: [new BatchSpanProcessor(new OTLPTraceExporter({ url: "/v1/traces" }))],
+});
+provider.register();
+
+const instrumentation = new OpenAIInstrumentation();
+instrumentation.manuallyInstrument(OpenAI);
+registerInstrumentations({ instrumentations: [instrumentation], tracerProvider: provider });
+```
+
+Do not put provider API keys in browser code. Call OpenAI through your own server, or through a proxy that adds the key, and give the browser client a placeholder key with `dangerouslyAllowBrowser: true`. The [PII Shield Chat example](https://github.com/Arize-ai/openinference/tree/main/js/examples/pii-shield-chat) runs this setup with a dev server that adds the keys and forwards traces to Phoenix.
+
 ## Supported APIs
 
 | OpenAI API                                                    | Span kind   | Span name                 |

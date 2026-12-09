@@ -15,7 +15,32 @@ How it works:
 - Text stays blurred until Jev has checked it. Sentences that Jev flags stay hidden, labelled with the kind and probability; click one to reveal it.
 - Each chat turn is one trace: an `AGENT` span with the OpenAI `LLM` spans, the `TOOL` span and one TypeSafe `DECISION` span per sentence under it. All spans in a page load share a session id.
 
-The browser never sees an API key. The Vite dev server proxies `/openai`, `/typesafe` and `/v1/traces` and adds the keys on the server side (`vite.config.ts`). The SDK clients use placeholder keys, which is why they can set `dangerouslyAllowBrowser`.
+## Tracing in a web app
+
+[`src/tracing.ts`](./src/tracing.ts) is all the OpenInference setup the app needs. It registers a `WebTracerProvider` and passes each imported SDK to its instrumentor's `manuallyInstrument`. Bundlers load SDKs as ES modules, so the instrumentors cannot patch them on `require` the way they do in Node.js.
+
+```typescript
+const provider = new WebTracerProvider({
+  resource: resourceFromAttributes({ [SEMRESATTRS_PROJECT_NAME]: "pii-shield-chat" }),
+  spanProcessors: [new BatchSpanProcessor(new OTLPTraceExporter({ url: "/v1/traces" }))],
+});
+provider.register();
+
+const openaiInstrumentation = new OpenAIInstrumentation();
+openaiInstrumentation.manuallyInstrument(OpenAI);
+const typesafeInstrumentation = new TypeSafeInstrumentation();
+typesafeInstrumentation.manuallyInstrument(TypeSafe);
+registerInstrumentations({
+  instrumentations: [openaiInstrumentation, typesafeInstrumentation],
+  tracerProvider: provider,
+});
+```
+
+The browser's default context manager does not keep the active span across `await`. To nest the SDK spans under a parent span, the app starts each SDK call inside `context.with(turnContext, ...)` (see `src/main.ts`).
+
+## API keys
+
+Do not ship provider API keys to the browser, in this app or in your own. The browser never sees an API key here. The Vite dev server proxies `/openai`, `/typesafe` and `/v1/traces` and adds the keys on the server side (`vite.config.ts`). The SDK clients use placeholder keys, which is why they can set `dangerouslyAllowBrowser`.
 
 ## Run
 
