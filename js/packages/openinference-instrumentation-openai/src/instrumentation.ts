@@ -320,6 +320,19 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
   }
 
   /**
+   * Turns the instrumentation on.
+   *
+   * In Node.js this runs `InstrumentationBase.enable()`, which patches the SDK
+   * when it is loaded with `require`. The browser build of `InstrumentationBase`
+   * has no `enable()` and calls this method from its constructor, so in a web
+   * browser this does nothing; patch the SDK there with
+   * {@link OpenAIInstrumentation.manuallyInstrument}.
+   */
+  enable(): void {
+    super.enable?.();
+  }
+
+  /**
    * Manually instruments the OpenAI module. This is needed when the module is not loaded via require (commonjs)
    * @param {openai} module
    */
@@ -329,7 +342,8 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
   }
 
   disable(): void {
-    super.disable();
+    // The browser build of InstrumentationBase has no disable().
+    super.disable?.();
     for (const moduleExports of [...this.patchedModuleExports.values()]) {
       this.unpatch(moduleExports);
     }
