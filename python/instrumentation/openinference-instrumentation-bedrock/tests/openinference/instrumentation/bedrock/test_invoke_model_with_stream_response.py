@@ -414,3 +414,91 @@ def test_system_message_block_attributes_include_message_prefix() -> None:
         "llm.input_messages.0.message.role": "system",
         "llm.input_messages.0.message.contents.0.message_content.text": "SECRET-SYSTEM",
     }
+
+
+def test_generic_text_model_stream_stays_open_until_consumed(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """Meta/Mistral/Titan/Cohere streams must stay open until consumed (#4558)."""
+    import base64
+    import struct
+    import zlib
+
+    import boto3
+    from botocore.awsrequest import AWSResponse
+    from opentelemetry.trace import StatusCode
+
+    def frame(payload: Dict[str, Any]) -> bytes:
+        def header(name: str, value: str) -> bytes:
+            n, v = name.encode(), value.encode()
+            return struct.pack("B", len(n)) + n + b"\x07" + struct.pack(">H", len(v)) + v
+
+        headers = (
+            header(":event-type", "chunk")
+            + header(":content-type", "application/json")
+            + header(":message-type", "event")
+        )
+        body = json.dumps(
+            {"bytes": base64.b64encode(json.dumps(payload).encode()).decode()}
+        ).encode()
+        prelude = struct.pack(">II", 12 + len(headers) + len(body) + 4, len(headers))
+        prelude += struct.pack(">I", zlib.crc32(prelude))
+        message = prelude + headers + body
+        return message + struct.pack(">I", zlib.crc32(message))
+
+    chunks = [
+        {"generation": "Hello", "prompt_token_count": 3, "generation_token_count": 1, "stop_reason": None},
+        {"generation": " world", "prompt_token_count": None, "generation_token_count": 2, "stop_reason": None},
+        {
+            "generation": "",
+            "prompt_token_count": None,
+            "generation_token_count": 2,
+            "stop_reason": "stop",
+            "amazon-bedrock-invocationMetrics": {"inputTokenCount": 3, "outputTokenCount": 2},
+        },
+    ]
+
+    class Raw:
+        def stream(self, *args: Any, **kwargs: Any) -> Any:
+            yield from [frame(chunk) for chunk in chunks]
+
+        def close(self) -> None:
+            pass
+
+        release_conn = close
+
+    def before_send(request: Any, **_: Any) -> AWSResponse:
+        return AWSResponse(
+            request.url,
+            200,
+            {"content-type": "application/vnd.amazon.eventstream"},
+            Raw(),
+        )
+
+    client = boto3.client(
+        "bedrock-runtime",
+        region_name="us-east-1",
+        aws_access_key_id="x",
+        aws_secret_access_key="x",
+    )
+    client.meta.events.register("before-send.*", before_send)
+    response = client.invoke_model_with_response_stream(
+        modelId="meta.llama3-8b-instruct-v1:0",
+        body=json.dumps({"prompt": "Say hello", "max_gen_len": 16}),
+    )
+
+    assert in_memory_span_exporter.get_finished_spans() == ()
+    text = "".join(
+        json.loads(event["chunk"]["bytes"])["generation"] for event in response["body"]
+    )
+    assert text == "Hello world"
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    assert span.status.status_code == StatusCode.OK
+    attrs = dict(span.attributes or {})
+    assert attrs[LLM_MODEL_NAME] == "meta.llama3-8b-instruct-v1:0"
+    assert attrs[OUTPUT_VALUE] == "Hello world"
+    assert attrs[LLM_TOKEN_COUNT_PROMPT] == 3
+    assert attrs[LLM_TOKEN_COUNT_COMPLETION] == 2
+    assert attrs[LLM_TOKEN_COUNT_TOTAL] == 5
+    assert attrs[LLM_FINISH_REASON] == "stop"
