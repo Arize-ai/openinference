@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "OpenInference OpenAI Agents Instrumentation"
 readme = "README.md"
 license = "Apache-2.0"
-requires-python = ">=3.10, <3.15"
+requires-python = ">=3.10, <3.16"
 authors = [
   { name = "OpenInference Authors", email = "oss@arize.com" },
 ]
@@ -23,13 +23,14 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
 ]
 dependencies = [
   "opentelemetry-api",
   "opentelemetry-instrumentation",
   "opentelemetry-semantic-conventions",
-  "openinference-instrumentation>=0.1.71",
-  "openinference-semantic-conventions>=0.1.41",
+  "openinference-instrumentation>=0.1.84",
+  "openinference-semantic-conventions>=0.1.48",
   "typing-extensions",
   "wrapt",
 ]
@@ -81,6 +82,13 @@ module = [
   "wrapt",
   "agents.*",
 ]
+
+# opentelemetry-instrumentation 0.67b0 ships type information, but BaseInstrumentor.__new__
+# is unannotated, so every instrumentor call becomes no-untyped-call under strict mode.
+# Skipping the module keeps BaseInstrumentor as Any across old and new releases.
+[[tool.mypy.overrides]]
+module = "opentelemetry.instrumentation.*"
+follow_imports = "skip"
 
 # The openai types this file exercises differ across the supported openai range, so the
 # same line needs type: ignore[list-item] against some versions and

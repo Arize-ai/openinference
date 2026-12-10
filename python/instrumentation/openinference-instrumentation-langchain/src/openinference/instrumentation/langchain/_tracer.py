@@ -39,6 +39,7 @@ from langchain_core.messages import BaseMessage
 from langchain_core.messages.ai import UsageMetadata
 from langchain_core.tracers import BaseTracer, LangChainTracer
 from langchain_core.tracers.schemas import Run
+from langsmith.run_helpers import get_current_run_tree
 from opentelemetry import context as context_api
 from opentelemetry import trace as trace_api
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY, get_value
@@ -168,6 +169,27 @@ class OpenInferenceTracer(BaseTracer):
     def get_span(self, run_id: UUID) -> Optional[Span]:
         return self._spans_by_run.get(run_id)
 
+    def _get_parent_span(self, parent_run_id: UUID) -> Optional[Span]:
+        if span := self._spans_by_run.get(parent_run_id):
+            return span
+        # LangSmith @traceable runs (e.g. create_agent middleware) do not emit
+        # LangChain callbacks. Their dotted order still includes the callback
+        # ancestors, even when the tree was reconstructed without parent_run links.
+        try:
+            if (run_tree := get_current_run_tree()) is None:
+                return None
+            ancestor_ids = [UUID(part[-36:]) for part in run_tree.dotted_order.split(".")]
+            if parent_run_id not in ancestor_ids:
+                return None
+            # Only consider ancestors of the requested parent, not descendants
+            # or unrelated runs that happen to be active in the current context.
+            for ancestor_id in reversed(ancestor_ids[: ancestor_ids.index(parent_run_id)]):
+                if span := self._spans_by_run.get(ancestor_id):
+                    return span
+        except Exception:
+            logger.exception("Failed to resolve parent span from LangSmith run tree.")
+        return None
+
     @audit_timing  # type: ignore
     def _start_trace(self, run: Run) -> None:
         self.run_map[str(run.id)] = run
@@ -177,7 +199,7 @@ class OpenInferenceTracer(BaseTracer):
             parent_context = (
                 trace_api.set_span_in_context(parent)
                 if (parent_run_id := run.parent_run_id)
-                and (parent := self._spans_by_run.get(parent_run_id))
+                and (parent := self._get_parent_span(parent_run_id))
                 else (context_api.Context() if self._separate_trace_from_runtime_context else None)
             )
         # We can't use real time because the handler may be
@@ -206,10 +228,11 @@ class OpenInferenceTracer(BaseTracer):
             return
         span = self._spans_by_run.pop(run.id, None)
         if span:
-            try:
-                _update_span(span, run)
-            except Exception:
-                logger.exception("Failed to update span with run data.")
+            if span.is_recording():
+                try:
+                    _update_span(span, run)
+                except Exception:
+                    logger.exception("Failed to update span with run data.")
             # We can't use real time because the handler may be
             # called in a background thread.
             end_time_utc_nano = _as_utc_nano(run.end_time) if run.end_time else None
@@ -493,7 +516,10 @@ class _OpenInferenceJSONEncoder(json.JSONEncoder):
 
         # Handle Pydantic models
         if hasattr(obj, "model_dump") and callable(obj.model_dump):
-            return obj.model_dump()
+            try:
+                return obj.model_dump()
+            except Exception:
+                return str(obj)
 
         # Handle dataclasses
         if dataclasses.is_dataclass(obj):
@@ -529,8 +555,7 @@ class _OpenInferenceJSONEncoder(json.JSONEncoder):
         if isinstance(obj, set):
             return list(obj)
 
-        # Let the base class handle everything else (will raise TypeError for unsupported types)
-        return super().default(obj)
+        return str(obj)
 
 
 def _serialize_langchain_message(message: BaseMessage) -> Any:
@@ -615,17 +640,11 @@ def _json_dumps(obj: Any) -> str:
     Simple JSON serialization using standard library with custom encoder.
 
     This approach is much simpler and more robust than manual recursive processing.
-    It handles most common types while falling back to safe_json_dumps for edge cases.
+    Values the encoder does not recognize are stringified in place.
     """
     if isinstance(obj, dict):
         obj = {str(k): v for k, v in obj.items()}
-
-    try:
-        # Use standard json.dumps with our custom encoder
-        return json.dumps(obj, cls=_OpenInferenceJSONEncoder, ensure_ascii=False)
-    except (TypeError, ValueError, OverflowError):
-        # Fallback to safe_json_dumps for any unsupported types or circular references
-        return safe_json_dumps(obj)
+    return json.dumps(obj, cls=_OpenInferenceJSONEncoder, ensure_ascii=False)
 
 
 @stop_on_exception
@@ -1475,6 +1494,8 @@ def _metadata(run: Run) -> Iterator[Tuple[str, str]]:
 
 @stop_on_exception
 def _as_document(document: Any) -> Iterator[Tuple[str, Any]]:
+    if document_id := getattr(document, "id", None):
+        yield DOCUMENT_ID, str(document_id)
     if page_content := getattr(document, "page_content", None):
         assert isinstance(page_content, str), f"expected str, found {type(page_content)}"
         yield DOCUMENT_CONTENT, page_content
@@ -1541,10 +1562,11 @@ def _get_attributes_from_message_content(
 
 
 def _get_attributes_from_image(
-    image: Mapping[str, Any],
+    image: Union[str, Mapping[str, Any]],
 ) -> Iterator[Tuple[str, AttributeValue]]:
-    image = dict(image)
-    if url := image.pop("url"):
+    # `image_url` is either {"url": ...} or the URL string itself.
+    url = image.get("url") if isinstance(image, Mapping) else image
+    if isinstance(url, str) and url:
         yield f"{IMAGE_URL}", url
 
 
@@ -1637,6 +1659,7 @@ _PROVIDER_TO_SYSTEM = {
     "groq": OpenInferenceLLMSystemValues.OPENAI.value,
     "huggingface": _NA,  # TODO
     "ibm": _NA,  # TODO
+    "mistral": OpenInferenceLLMSystemValues.MISTRALAI.value,
     "mistralai": OpenInferenceLLMSystemValues.MISTRALAI.value,
     "ollama": OpenInferenceLLMSystemValues.OPENAI.value,
     "openai": OpenInferenceLLMSystemValues.OPENAI.value,
@@ -1649,7 +1672,10 @@ _PROVIDER_TO_SYSTEM = {
 
 # Map LangChain provider names to OpenInference provider values
 _LANGCHAIN_PROVIDER_MAP = {
+    "amazon_bedrock": OpenInferenceLLMProviderValues.AWS.value,
     "anthropic": OpenInferenceLLMProviderValues.ANTHROPIC.value,
+    "anthropic-bedrock": OpenInferenceLLMProviderValues.AWS.value,
+    "anthropic-mantle": OpenInferenceLLMProviderValues.AWS.value,
     "azure": OpenInferenceLLMProviderValues.AZURE.value,
     "azure_ai": OpenInferenceLLMProviderValues.AZURE.value,
     "azure_openai": OpenInferenceLLMProviderValues.AZURE.value,
@@ -1665,10 +1691,12 @@ _LANGCHAIN_PROVIDER_MAP = {
     "groq": "groq",
     "huggingface": "huggingface",
     "ibm": "ibm",
+    "mistral": OpenInferenceLLMProviderValues.MISTRALAI.value,
     "mistralai": OpenInferenceLLMProviderValues.MISTRALAI.value,
     "nvidia": "nvidia",
     "ollama": "ollama",
     "openai": OpenInferenceLLMProviderValues.OPENAI.value,
+    "openai-mantle": OpenInferenceLLMProviderValues.AWS.value,
     "perplexity": "perplexity",
     "together": "together",
     "vertex": OpenInferenceLLMProviderValues.GOOGLE.value,

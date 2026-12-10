@@ -1,10 +1,11 @@
+import asyncio
 import gc
 import json
-from typing import Any, Dict, Iterable, Iterator, List
+from typing import Any, AsyncGenerator, AsyncIterator, Dict, Generator, Iterable, Iterator, List
 
 import pytest
 import respx
-from httpx import Response
+from httpx import AsyncByteStream, Response
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
@@ -51,7 +52,7 @@ _TOOLS: List[ToolsParam] = [
 
 
 def test_oitracer() -> None:
-    assert isinstance(TogetherInstrumentor()._tracer, OITracer)
+    assert isinstance(TogetherInstrumentor()._tracer, OITracer)  # type: ignore[no-untyped-call, unused-ignore]
 
 
 def test_entrypoint_for_opentelemetry_instrument() -> None:
@@ -248,8 +249,8 @@ def test_chat_stream_explicit_close(
     in_memory_span_exporter: InMemorySpanExporter,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    with respx.mock(base_url="https://api.together.ai", assert_all_called=True) as respx_mock:
-        respx_mock.post("/v1/chat/completions").mock(return_value=_streaming_response())
+    with respx.mock(assert_all_called=True) as respx_mock:
+        respx_mock.post(path="/v1/chat/completions").mock(return_value=_streaming_response())
         stream = Together().chat.completions.create(
             model=_MODEL,
             messages=[{"role": "user", "content": "Count from one to five."}],
@@ -278,8 +279,8 @@ def test_chat_stream_explicit_close(
 def test_chat_stream_abandoned_after_partial_iteration(
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
-    with respx.mock(base_url="https://api.together.ai", assert_all_called=True) as respx_mock:
-        respx_mock.post("/v1/chat/completions").mock(return_value=_streaming_response())
+    with respx.mock(assert_all_called=True) as respx_mock:
+        respx_mock.post(path="/v1/chat/completions").mock(return_value=_streaming_response())
         stream = Together().chat.completions.create(
             model=_MODEL,
             messages=[{"role": "user", "content": "Count from one to five."}],
@@ -304,8 +305,8 @@ async def test_async_chat_stream_explicit_close(
     in_memory_span_exporter: InMemorySpanExporter,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    with respx.mock(base_url="https://api.together.ai", assert_all_called=True) as respx_mock:
-        respx_mock.post("/v1/chat/completions").mock(return_value=_streaming_response())
+    with respx.mock(assert_all_called=True) as respx_mock:
+        respx_mock.post(path="/v1/chat/completions").mock(return_value=_streaming_response())
         stream = await AsyncTogether().chat.completions.create(
             model=_MODEL,
             messages=[{"role": "user", "content": "Count from one to five."}],
@@ -332,8 +333,8 @@ async def test_async_chat_stream_explicit_close(
 async def test_async_chat_stream_abandoned_after_partial_iteration(
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
-    with respx.mock(base_url="https://api.together.ai", assert_all_called=True) as respx_mock:
-        respx_mock.post("/v1/chat/completions").mock(return_value=_streaming_response())
+    with respx.mock(assert_all_called=True) as respx_mock:
+        respx_mock.post(path="/v1/chat/completions").mock(return_value=_streaming_response())
         stream = await AsyncTogether().chat.completions.create(
             model=_MODEL,
             messages=[{"role": "user", "content": "Count from one to five."}],
@@ -361,8 +362,8 @@ def test_chat_stream_context_manager_exit_raises(
     def _failing_close() -> None:
         raise RuntimeError("close failed")
 
-    with respx.mock(base_url="https://api.together.ai", assert_all_called=True) as respx_mock:
-        respx_mock.post("/v1/chat/completions").mock(return_value=_streaming_response())
+    with respx.mock(assert_all_called=True) as respx_mock:
+        respx_mock.post(path="/v1/chat/completions").mock(return_value=_streaming_response())
         stream = Together().chat.completions.create(
             model=_MODEL,
             messages=[{"role": "user", "content": "Count from one to five."}],
@@ -427,7 +428,7 @@ def test_trace_config_hide_inputs(
     tracer_provider: TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
-    instrumentor = TogetherInstrumentor()
+    instrumentor = TogetherInstrumentor()  # type: ignore[no-untyped-call, unused-ignore]
     instrumentor.uninstrument()
     instrumentor.instrument(tracer_provider=tracer_provider, config=TraceConfig(hide_inputs=True))
     client = Together()
@@ -466,10 +467,9 @@ def test_finish_reason_values(
     in_memory_span_exporter.clear()
 
     with respx.mock(
-        base_url="https://api.together.ai",
         assert_all_called=True,
     ) as respx_mock:
-        respx_mock.post("/v1/chat/completions").mock(
+        respx_mock.post(path="/v1/chat/completions").mock(
             return_value=Response(
                 status_code=200,
                 json={
@@ -513,10 +513,9 @@ def test_chat_with_multimodal_input(in_memory_span_exporter: InMemorySpanExporte
     in_memory_span_exporter.clear()
 
     with respx.mock(
-        base_url="https://api.together.ai",
         assert_all_called=True,
     ) as respx_mock:
-        respx_mock.post("/v1/chat/completions").mock(
+        respx_mock.post(path="/v1/chat/completions").mock(
             return_value=Response(
                 status_code=200,
                 json={
@@ -680,8 +679,8 @@ def test_chat_with_generator_content(
     )
     content: Iterator[Any] = (part for part in parts)
 
-    with respx.mock(base_url="https://api.together.ai", assert_all_called=True) as respx_mock:
-        route = respx_mock.post("/v1/chat/completions").mock(
+    with respx.mock(assert_all_called=True) as respx_mock:
+        route = respx_mock.post(path="/v1/chat/completions").mock(
             return_value=Response(
                 status_code=200,
                 json={
@@ -761,7 +760,7 @@ async def test_chat_with_raising_generator(
         if generator_location == "content"
         else failing_generator()
     )
-    with respx.mock(base_url="https://api.together.ai") as respx_mock:
+    with respx.mock() as respx_mock:
         with pytest.raises(RuntimeError) as exc_info:
             if is_async:
                 async with AsyncTogether() as client:
@@ -786,3 +785,180 @@ async def test_chat_with_raising_generator(
     event_attrs = dict(event.attributes or {})
     assert event_attrs["exception.type"] == "RuntimeError"
     assert event_attrs["exception.message"] == "generator failed"
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+async def test_chat_stream_context_body_error_sets_error(
+    is_async: bool,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    error = RuntimeError("body failed")
+    with respx.mock(assert_all_called=True) as respx_mock:
+        respx_mock.post(path="/v1/chat/completions").mock(return_value=_streaming_response())
+        with pytest.raises(RuntimeError) as exc_info:
+            if is_async:
+                stream = await AsyncTogether().chat.completions.create(
+                    model=_MODEL, messages=[{"role": "user", "content": "Hello"}], stream=True
+                )
+                async with stream:
+                    raise error
+            else:
+                sync_stream = Together().chat.completions.create(
+                    model=_MODEL, messages=[{"role": "user", "content": "Hello"}], stream=True
+                )
+                with sync_stream:
+                    raise error
+        assert exc_info.value is error
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.description == "RuntimeError: body failed"
+    assert len(span.events) == 1
+    event = span.events[0]
+    assert event.name == "exception"
+    attrs = dict(event.attributes or {})
+    assert attrs["exception.type"] == "RuntimeError"
+    assert attrs["exception.message"] == "body failed"
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+async def test_chat_stream_generator_close_is_not_error(
+    is_async: bool,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    def chunks() -> Generator[Any, None, None]:
+        with Together().chat.completions.create(
+            model=_MODEL, messages=[{"role": "user", "content": "Hello"}], stream=True
+        ) as stream:
+            for chunk in stream:
+                yield chunk
+
+    async def async_chunks() -> AsyncGenerator[Any, None]:
+        stream = await AsyncTogether().chat.completions.create(
+            model=_MODEL, messages=[{"role": "user", "content": "Hello"}], stream=True
+        )
+        async with stream:
+            async for chunk in stream:
+                yield chunk
+
+    with respx.mock(assert_all_called=True) as respx_mock:
+        respx_mock.post(path="/v1/chat/completions").mock(return_value=_streaming_response())
+        if is_async:
+            async_generator = async_chunks()
+            await async_generator.__anext__()
+            await async_generator.aclose()
+        else:
+            generator = chunks()
+            next(generator)
+            generator.close()
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    assert spans[0].status.status_code == StatusCode.UNSET
+    assert not spans[0].events
+
+
+async def test_async_chat_stream_cancelled_iteration_sets_error(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    error = asyncio.CancelledError("stream cancelled")
+
+    class CancelledStream(AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield f"data: {json.dumps(_chunk('Hello'))}\n\n".encode()
+            raise error
+
+    with respx.mock(assert_all_called=True) as respx_mock:
+        respx_mock.post(path="/v1/chat/completions").mock(
+            return_value=Response(
+                200, headers={"content-type": "text/event-stream"}, stream=CancelledStream()
+            )
+        )
+        stream = await AsyncTogether().chat.completions.create(
+            model=_MODEL, messages=[{"role": "user", "content": "Hello"}], stream=True
+        )
+        chunks = []
+        with pytest.raises(asyncio.CancelledError) as exc_info:
+            async for chunk in stream:
+                chunks.append(chunk)
+        assert exc_info.value is error
+        assert len(chunks) == 1
+        await stream.close()
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.description == "CancelledError: stream cancelled"
+    assert len(span.events) == 1
+    event = span.events[0]
+    assert event.name == "exception"
+    attrs = dict(event.attributes or {})
+    assert attrs["exception.type"] == "asyncio.exceptions.CancelledError"
+    assert attrs["exception.message"] == "stream cancelled"
+
+
+def test_non_stream_keyboard_interrupt_ends_span_error(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """Ctrl-C during a non-stream call must not leak the span."""
+    error = KeyboardInterrupt("interrupted")
+
+    def handler(_request: Any) -> Any:
+        raise error
+
+    with respx.mock(assert_all_called=False) as respx_mock:
+        respx_mock.post(path="/v1/chat/completions").mock(side_effect=handler)
+        with Together(max_retries=0) as client:
+            with pytest.raises(KeyboardInterrupt) as exc_info:
+                client.chat.completions.create(
+                    model=_MODEL, messages=[{"role": "user", "content": "hi"}]
+                )
+        assert exc_info.value is error
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.name == "Completions"
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.description == "KeyboardInterrupt: interrupted"
+    assert len(span.events) == 1
+    event = span.events[0]
+    assert event.name == "exception"
+    event_attrs = dict(event.attributes or {})
+    assert event_attrs["exception.type"] == "KeyboardInterrupt"
+    assert event_attrs["exception.message"] == "interrupted"
+
+
+async def test_async_non_stream_cancellation_ends_span_error(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """CancelledError during a non-stream call must not leak the span."""
+    error = asyncio.CancelledError("cancelled")
+
+    async def handler(_request: Any) -> Any:
+        raise error
+
+    with respx.mock(assert_all_called=False) as respx_mock:
+        respx_mock.post(path="/v1/chat/completions").mock(side_effect=handler)
+        async with AsyncTogether(max_retries=0) as client:
+            with pytest.raises(asyncio.CancelledError) as exc_info:
+                await client.chat.completions.create(
+                    model=_MODEL, messages=[{"role": "user", "content": "hi"}]
+                )
+        assert exc_info.value is error
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.name == "AsyncCompletions"
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.description == "CancelledError: cancelled"
+    assert len(span.events) == 1
+    event = span.events[0]
+    assert event.name == "exception"
+    event_attrs = dict(event.attributes or {})
+    assert event_attrs["exception.type"] == "asyncio.exceptions.CancelledError"
+    assert event_attrs["exception.message"] == "cancelled"

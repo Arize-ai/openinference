@@ -109,9 +109,9 @@ def tracer_provider(in_memory_span_exporter: InMemorySpanExporter) -> TracerProv
 
 @pytest.fixture(autouse=True)
 def instrument(tracer_provider: TracerProvider) -> Iterator[None]:
-    CohereInstrumentor().instrument(tracer_provider=tracer_provider)
+    CohereInstrumentor().instrument(tracer_provider=tracer_provider)  # type: ignore[no-untyped-call,unused-ignore]
     yield
-    CohereInstrumentor().uninstrument()
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
 
 
 def _client() -> "cohere.ClientV2":
@@ -168,7 +168,7 @@ def _raw_async_stream(events: "List[Any]") -> Any:
 
 
 def test_oitracer() -> None:
-    assert isinstance(CohereInstrumentor()._tracer, OITracer)
+    assert isinstance(CohereInstrumentor()._tracer, OITracer)  # type: ignore[no-untyped-call,unused-ignore]
 
 
 def test_entrypoint_for_opentelemetry_instrument() -> None:
@@ -426,8 +426,8 @@ def test_trace_config_masking(
     monkeypatch.setattr(
         RawV2Client, "chat", lambda self, **k: SimpleNamespace(data=_text_response())
     )
-    CohereInstrumentor().uninstrument()
-    CohereInstrumentor().instrument(
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    CohereInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
         tracer_provider=tracer_provider,
         config=TraceConfig(hide_inputs=True, hide_outputs=True),
     )
@@ -462,8 +462,8 @@ def test_rerank_trace_config_masking(
         "rerank",
         lambda self, **kwargs: SimpleNamespace(data=_rerank_response()),
     )
-    CohereInstrumentor().uninstrument()
-    CohereInstrumentor().instrument(
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    CohereInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
         tracer_provider=tracer_provider,
         config=TraceConfig(hide_inputs=True, hide_outputs=True),
     )
@@ -719,6 +719,48 @@ def test_chat_stream(
     assert attrs[SpanAttributes.LLM_TOKEN_COUNT_TOTAL] == 38
 
 
+def _cached_usage() -> Usage:
+    # cohere reports prompt tokens served from its inference cache as a float.
+    return Usage(tokens=UsageTokens(input_tokens=26, output_tokens=12), cached_tokens=16.0)
+
+
+def test_chat_records_cached_prompt_tokens(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = _text_response()
+    response.usage = _cached_usage()
+    monkeypatch.setattr(RawV2Client, "chat", lambda self, **k: SimpleNamespace(data=response))
+
+    _client().chat(model="command-a-03-2025", messages=[_user_message("Why is the sky blue?")])
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 26
+    assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] == 16
+    assert isinstance(attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ], int)
+
+
+def test_chat_stream_records_cached_prompt_tokens(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events = _stream_events()
+    events[-1].delta.usage = _cached_usage()
+    monkeypatch.setattr(RawV2Client, "chat_stream", _raw_stream(events))
+
+    list(
+        _client().chat_stream(
+            model="command-a-03-2025", messages=[_user_message("Why is the sky blue?")]
+        )
+    )
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 26
+    assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] == 16
+
+
 def test_chat_stream_span_is_open_until_consumed(
     in_memory_span_exporter: InMemorySpanExporter,
     monkeypatch: pytest.MonkeyPatch,
@@ -941,6 +983,78 @@ def test_chat_stream_error_ends_span(
     assert span.status.status_code == StatusCode.ERROR
 
 
+def test_chat_stream_keyboard_interrupt_ends_span_error(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancellation and Ctrl-C are BaseException, not Exception."""
+
+    @contextmanager
+    def _interrupting_stream(self: Any, **kwargs: Any) -> Iterator[Any]:
+        def _data() -> Iterator[Any]:
+            yield _stream_events()[0]
+            raise KeyboardInterrupt()
+
+        yield SimpleNamespace(data=_data())
+
+    monkeypatch.setattr(RawV2Client, "chat_stream", _interrupting_stream)
+
+    stream = _client().chat_stream(
+        model="command-a-03-2025",
+        messages=[_user_message("Why is the sky blue?")],
+    )
+    with pytest.raises(KeyboardInterrupt):
+        list(stream)
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.description is not None
+    assert span.status.description.startswith("KeyboardInterrupt")
+    assert any(
+        event.name == "exception"
+        and (event.attributes or {}).get("exception.type") == "KeyboardInterrupt"
+        for event in span.events
+    )
+
+
+async def test_async_chat_stream_cancellation_ends_span_error(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    @asynccontextmanager
+    async def _cancelling_stream(self: Any, **kwargs: Any) -> Any:
+        async def _data() -> Any:
+            yield _stream_events()[0]
+            raise asyncio.CancelledError()
+
+        yield SimpleNamespace(data=_data())
+
+    monkeypatch.setattr(AsyncRawV2Client, "chat_stream", _cancelling_stream)
+
+    client = cohere.AsyncClientV2(api_key="fake-key")
+    stream = client.chat_stream(
+        model="command-a-03-2025",
+        messages=[_user_message("Why is the sky blue?")],
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await stream.__anext__()
+        await stream.__anext__()
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.description is not None
+    assert span.status.description.startswith("CancelledError")
+    assert any(
+        event.name == "exception"
+        and (event.attributes or {}).get("exception.type") == "asyncio.exceptions.CancelledError"
+        for event in span.events
+    )
+
+
 async def test_async_chat_stream(
     in_memory_span_exporter: InMemorySpanExporter,
     monkeypatch: pytest.MonkeyPatch,
@@ -997,7 +1111,7 @@ def test_embed(
         id="emb-0",
         embeddings=EmbedByTypeResponseEmbeddings(float_=[[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]]),
         texts=["Hello world", "Goodbye world"],
-        meta=ApiMeta(tokens=ApiMetaTokens(input_tokens=5)),
+        meta=ApiMeta(tokens=ApiMetaTokens(input_tokens=5), cached_tokens=3.0),
     )
 
     monkeypatch.setattr(RawV2Client, "embed", lambda self, **k: SimpleNamespace(data=fake_response))
@@ -1048,6 +1162,7 @@ def test_embed(
     ) == [0.4, 0.5, 0.6]
     assert attrs.pop(SpanAttributes.LLM_TOKEN_COUNT_PROMPT) == 5
     assert attrs.pop(SpanAttributes.LLM_TOKEN_COUNT_TOTAL) == 5
+    assert attrs.pop(SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ) == 3
     assert not attrs
 
 
@@ -1170,8 +1285,8 @@ def test_embed_trace_config_masks_text_and_vectors(
         embeddings=EmbedByTypeResponseEmbeddings(float_=[[0.1, 0.2, 0.3]]),
     )
     monkeypatch.setattr(RawV2Client, "embed", lambda self, **k: SimpleNamespace(data=fake_response))
-    CohereInstrumentor().uninstrument()
-    CohereInstrumentor().instrument(
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    CohereInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
         tracer_provider=tracer_provider,
         config=TraceConfig(hide_embeddings_vectors=True, hide_embeddings_text=True),
     )
@@ -1228,6 +1343,10 @@ def test_embed_error_span_keeps_model_name(
         attrs[SpanAttributes.OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.EMBEDDING.value
     )
     assert attrs[SpanAttributes.EMBEDDING_MODEL_NAME] == "embed-v4.0"
+    assert (
+        attrs[f"{SpanAttributes.EMBEDDING_EMBEDDINGS}.0.{EmbeddingAttributes.EMBEDDING_TEXT}"]
+        == "Hello world"
+    )
     assert SpanAttributes.LLM_PROVIDER not in attrs
     assert SpanAttributes.LLM_SYSTEM not in attrs
     assert span.status.status_code == StatusCode.ERROR
@@ -1471,6 +1590,252 @@ def test_rerank_keeps_core_attributes_when_documents_exceed_span_limit(
     assert attrs[RerankerAttributes.RERANKER_MODEL_NAME] == "rerank-v3.5"
     assert attrs[RerankerAttributes.RERANKER_TOP_K] == len(documents)
     assert attrs[SpanAttributes.SESSION_ID] == "rerank-many-documents"
+    # Nothing was left to the SDK to drop; what gave way is the documents, lowest-ranked first.
+    assert span.dropped_attributes == 0
+    output_document = f"{RerankerAttributes.RERANKER_OUTPUT_DOCUMENTS}.0"
+    assert attrs[f"{output_document}.{DocumentAttributes.DOCUMENT_CONTENT}"] == "Document 149"
+    assert (
+        f"{RerankerAttributes.RERANKER_OUTPUT_DOCUMENTS}.149.{DocumentAttributes.DOCUMENT_CONTENT}"
+        not in attrs
+    )
+
+
+def test_chat_keeps_core_attributes_when_messages_exceed_span_limit(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Each message flattens to a role and a content attribute, so 100 messages
+    # alone exceed the default span attribute limit of 128.
+    message_count = 100
+    messages = [_user_message(f"Message {index}") for index in range(message_count)]
+    monkeypatch.setattr(
+        RawV2Client, "chat", lambda self, **k: SimpleNamespace(data=_text_response())
+    )
+
+    with using_attributes(session_id="chat-many-messages"):
+        _client().chat(model="command-a-03-2025", messages=messages)
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert attrs[SpanAttributes.OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.LLM.value
+    assert attrs[SpanAttributes.LLM_MODEL_NAME] == "command-a-03-2025"
+    assert attrs[SpanAttributes.SESSION_ID] == "chat-many-messages"
+    assert "Rayleigh" in str(
+        attrs[f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"]
+    )
+    assert attrs[SpanAttributes.LLM_TOKEN_COUNT_TOTAL] == 38
+    # Nothing was left to the SDK to drop; what gave way is input messages.
+    assert span.dropped_attributes == 0
+    kept_messages = [
+        key for key in attrs if key.startswith(f"{SpanAttributes.LLM_INPUT_MESSAGES}.")
+    ]
+    assert len(kept_messages) < 2 * message_count
+    # The latest messages are kept and the oldest ones left out.
+    last_message = f"{SpanAttributes.LLM_INPUT_MESSAGES}.{message_count - 1}"
+    assert attrs[f"{last_message}.{MessageAttributes.MESSAGE_CONTENT}"] == "Message 99"
+    assert f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}" not in attrs
+
+
+def test_chat_keeps_core_attributes_with_genai_semconv_when_messages_exceed_span_limit(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The GenAI bridge adds its gen_ai.* keys in OpenInferenceSpan.end(), after the
+    # span is full of input messages. They must not push out the core attributes
+    # (oldest-first eviction) nor be dropped themselves (newest-dropped policy).
+    monkeypatch.setattr(
+        RawV2Client, "chat", lambda self, **k: SimpleNamespace(data=_text_response())
+    )
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    CohereInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
+        tracer_provider=tracer_provider,
+        config=TraceConfig(enable_genai_semconv=True),
+    )
+    messages = [_user_message(f"Message {index}") for index in range(100)]
+
+    with using_attributes(session_id="chat-many-messages"):
+        _client().chat(model="command-a-03-2025", messages=messages)
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert span.dropped_attributes == 0
+    assert attrs[SpanAttributes.OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.LLM.value
+    assert attrs[SpanAttributes.LLM_MODEL_NAME] == "command-a-03-2025"
+    assert attrs[SpanAttributes.SESSION_ID] == "chat-many-messages"
+    assert SpanAttributes.INPUT_VALUE in attrs
+    assert SpanAttributes.OUTPUT_VALUE in attrs
+    assert attrs["gen_ai.request.model"] == "command-a-03-2025"
+
+
+def test_chat_keeps_invocation_parameters_when_tools_exceed_span_limit(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Each tool flattens to one attribute, so 150 tools alone exceed the default
+    # span attribute limit of 128.
+    tool_count = 150
+    tools = [
+        ToolV2(
+            type="function",
+            function=ToolV2Function(
+                name=f"tool_{index}",
+                description=f"Tool number {index}",
+                parameters={"type": "object", "properties": {}},
+            ),
+        )
+        for index in range(tool_count)
+    ]
+    monkeypatch.setattr(
+        RawV2Client, "chat", lambda self, **k: SimpleNamespace(data=_text_response())
+    )
+
+    _client().chat(
+        model="command-a-03-2025",
+        messages=[_user_message("Which tool should I use?")],
+        tools=tools,
+        temperature=0.5,
+    )
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert attrs[SpanAttributes.OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.LLM.value
+    assert attrs[SpanAttributes.LLM_MODEL_NAME] == "command-a-03-2025"
+    assert json.loads(str(attrs[SpanAttributes.LLM_INVOCATION_PARAMETERS])) == {"temperature": 0.5}
+    # Nothing was left to the SDK to drop; what gave way is the tool schemas.
+    assert span.dropped_attributes == 0
+    kept_tools = [key for key in attrs if key.startswith(f"{SpanAttributes.LLM_TOOLS}.")]
+    assert 0 < len(kept_tools) < tool_count
+
+
+def _many_texts_embed_response(texts: List[str]) -> EmbedByTypeResponse:
+    return EmbedByTypeResponse(
+        id="emb-many-texts",
+        embeddings=EmbedByTypeResponseEmbeddings(float_=[[0.1, 0.2] for _ in texts]),
+        texts=texts,
+        meta=ApiMeta(tokens=ApiMetaTokens(input_tokens=5)),
+    )
+
+
+def test_embed_keeps_core_attributes_when_texts_exceed_span_limit(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Each text flattens to a text and a vector attribute, so 150 texts alone
+    # exceed the default span attribute limit of 128.
+    texts = [f"Text {index}" for index in range(150)]
+    response = _many_texts_embed_response(texts)
+    monkeypatch.setattr(RawV2Client, "embed", lambda self, **k: SimpleNamespace(data=response))
+
+    with using_attributes(session_id="embed-many-texts"):
+        _client().embed(
+            model="embed-v4.0",
+            texts=texts,
+            input_type="search_document",
+            embedding_types=["float"],
+        )
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert (
+        attrs[SpanAttributes.OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.EMBEDDING.value
+    )
+    assert attrs[SpanAttributes.EMBEDDING_MODEL_NAME] == "embed-v4.0"
+    assert SpanAttributes.EMBEDDING_INVOCATION_PARAMETERS in attrs
+    assert SpanAttributes.INPUT_VALUE in attrs
+    assert SpanAttributes.OUTPUT_VALUE in attrs
+    assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 5
+    assert attrs[SpanAttributes.SESSION_ID] == "embed-many-texts"
+    # Nothing was left to the SDK to drop; what gave way is the per-text attributes.
+    assert span.dropped_attributes == 0
+
+
+@pytest.mark.parametrize(
+    "session_id, user_id",
+    [
+        pytest.param("", "", id="no-context"),
+        pytest.param("s", "", id="session"),
+        pytest.param("s", "u", id="session-and-user"),
+    ],
+)
+def test_embed_keeps_text_and_vector_pairs_when_texts_exceed_span_limit(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+    session_id: str,
+    user_id: str,
+) -> None:
+    # 96 texts is the most a single Cohere embed call accepts. Their 192 per-text
+    # attributes cannot all fit, so some must give way, and whatever is kept
+    # should be whole text and vector pairs from index 0 up. The context
+    # attributes vary the room left for the pairs, so that both an even and an odd
+    # number of free slots are covered.
+    texts = [f"Text {index}" for index in range(96)]
+    response = _many_texts_embed_response(texts)
+    monkeypatch.setattr(RawV2Client, "embed", lambda self, **k: SimpleNamespace(data=response))
+
+    with using_attributes(session_id=session_id, user_id=user_id):
+        _client().embed(
+            model="embed-v4.0",
+            texts=texts,
+            input_type="search_document",
+            embedding_types=["float"],
+        )
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    prefix = f"{SpanAttributes.EMBEDDING_EMBEDDINGS}."
+    text_suffix = f".{EmbeddingAttributes.EMBEDDING_TEXT}"
+    vector_suffix = f".{EmbeddingAttributes.EMBEDDING_VECTOR}"
+    kept_texts = sorted(
+        int(key[len(prefix) : -len(text_suffix)])
+        for key in attrs
+        if key.startswith(prefix) and key.endswith(text_suffix)
+    )
+    kept_vectors = sorted(
+        int(key[len(prefix) : -len(vector_suffix)])
+        for key in attrs
+        if key.startswith(prefix) and key.endswith(vector_suffix)
+    )
+    assert kept_texts, "no embedding was kept"
+    assert kept_texts == kept_vectors
+    assert kept_texts == list(range(len(kept_texts)))
+    assert span.dropped_attributes == 0
+
+
+def test_embed_keeps_core_attributes_with_genai_semconv_when_texts_exceed_span_limit(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    texts = [f"Text {index}" for index in range(150)]
+    response = _many_texts_embed_response(texts)
+    monkeypatch.setattr(RawV2Client, "embed", lambda self, **k: SimpleNamespace(data=response))
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    CohereInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
+        tracer_provider=tracer_provider,
+        config=TraceConfig(enable_genai_semconv=True),
+    )
+
+    with using_attributes(session_id="embed-many-texts"):
+        _client().embed(
+            model="embed-v4.0",
+            texts=texts,
+            input_type="search_document",
+            embedding_types=["float"],
+        )
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert span.dropped_attributes == 0
+    assert (
+        attrs[SpanAttributes.OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.EMBEDDING.value
+    )
+    assert attrs[SpanAttributes.EMBEDDING_MODEL_NAME] == "embed-v4.0"
+    assert attrs[SpanAttributes.SESSION_ID] == "embed-many-texts"
+    assert SpanAttributes.INPUT_VALUE in attrs
+    assert SpanAttributes.OUTPUT_VALUE in attrs
+    assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 5
+    assert attrs["gen_ai.request.model"] == "embed-v4.0"
 
 
 def test_rerank_error_span_keeps_request_attributes(
