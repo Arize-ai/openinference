@@ -1,11 +1,11 @@
 """Regression test for the OTel 128-attribute limit on response spans.
 
 ``ResponseSpanData`` spans carry per-message input attributes as well as response
-attributes (tools, token counts, output, model name). The SDK's attribute store keeps
-only the 128 most recently set attributes and evicts the oldest ones, so the order in
-which the processor sets them decides which half of the data survives once a
-conversation grows long enough. Response-side attributes must be set last: they are
-small in number but are the ones consumers depend on for token accounting.
+attributes (tools, token counts, output, model name). The SDK keeps at most 128
+attributes per span -- older releases evict the oldest, newer ones drop the newest -- so
+once a conversation grows long enough the processor must decide which half of the data
+survives. The response-side attributes must: they are small in number but are the ones
+consumers depend on for token accounting.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from openai.types.responses import (
 )
 from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails
 from opentelemetry.sdk import trace as trace_sdk
-from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.sdk.trace import ReadableSpan, SpanLimits
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
@@ -124,11 +124,12 @@ def test_response_attributes_survive_attribute_limit(message_count: int) -> None
     span = _run_response_span(message_count)
     attrs = dict(span.attributes or {})
 
-    # Each message yields two attributes, so the SDK's 128-attribute limit is exceeded
-    # and the oldest input messages are evicted.
-    assert span.dropped_attributes > 0
+    # Each message yields two attributes, so the SDK's 128-attribute limit is reached
+    # and the oldest input messages are left out.
+    assert len(attrs) == SpanLimits().max_span_attributes
+    assert "llm.input_messages.1.message.content" not in attrs
 
-    # The response-side attributes, set last, must survive the eviction.
+    # The response-side attributes must survive.
     assert attrs["llm.token_count.prompt"] == 123
     assert attrs["llm.token_count.completion"] == 45
     assert attrs["llm.token_count.total"] == 168
@@ -136,7 +137,7 @@ def test_response_attributes_survive_attribute_limit(message_count: int) -> None
     assert "output.value" in attrs
     assert "Done." in str(attrs["output.value"])
 
-    # The most recent input message, set after its predecessors, must survive too.
+    # The most recent input message must survive too.
     assert attrs[f"llm.input_messages.{message_count}.message.content"] == (
         f"final message {message_count}"
     )
@@ -149,7 +150,7 @@ def test_output_value_survives_long_tool_list() -> None:
     span = _run_response_span(5, tool_count=130)
     attrs = dict(span.attributes or {})
 
-    assert span.dropped_attributes > 0
+    assert len(attrs) == SpanLimits().max_span_attributes
     assert attrs["output.mime_type"] == "application/json"
     assert "Done." in str(attrs["output.value"])
     assert attrs["llm.token_count.total"] == 168
