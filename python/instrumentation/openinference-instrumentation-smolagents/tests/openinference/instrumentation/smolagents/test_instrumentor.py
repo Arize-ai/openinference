@@ -891,7 +891,7 @@ final_answer("Test result from CodeAgent")
         assert main_span_stream_attributes.get("smolagents.max_steps") == 3
 
         output_value = main_span_stream_attributes.get(SpanAttributes.OUTPUT_VALUE)
-        assert output_value is not None
+        assert output_value == "Test result from CodeAgent"
 
         step_spans_stream = [
             span
@@ -927,6 +927,44 @@ final_answer("Test result from CodeAgent")
 
         assert main_span_non_stream.status.status_code == trace_api.StatusCode.OK
         assert main_span_stream.status.status_code == trace_api.StatusCode.OK
+
+    def test_streamed_run_fallback_on_error_before_final_answer(
+        self, in_memory_span_exporter: InMemorySpanExporter
+    ) -> None:
+        class FakeModel:
+            model_id = "fake-model"
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def generate(
+                self,
+                messages: list[dict[str, Any]],
+                stop_sequences: Optional[list[str]] = None,
+                **kwargs: Any,
+            ) -> Any:
+                self.calls += 1
+                if self.calls == 1:
+                    return ChatMessage(
+                        role="assistant",
+                        content="Thought: step 1.\n<code>\nx = 1 + 1\n</code>",
+                    )
+                raise RuntimeError("model failure")
+
+            __call__ = generate
+
+        agent = CodeAgent(tools=[], model=FakeModel(), max_steps=3, verbosity_level=-1)
+        stream_iter = agent.run("Compute 1 + 1", stream=True)
+        events = []
+        with pytest.raises(Exception, match="model failure"):
+            for event in stream_iter:
+                events.append(event)
+
+        assert len(events) > 0
+        spans = in_memory_span_exporter.get_finished_spans()
+        (run_span,) = [s for s in spans if s.name == "CodeAgent.run"]
+        attributes = dict(run_span.attributes or {})
+        assert attributes.get(SpanAttributes.OUTPUT_VALUE) == "".join(str(e) for e in events)
 
     def test_multiagents(self) -> None:
         class FakeModelMultiagentsManagerAgent:

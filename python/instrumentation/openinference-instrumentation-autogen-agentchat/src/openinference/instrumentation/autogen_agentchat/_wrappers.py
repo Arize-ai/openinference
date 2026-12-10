@@ -387,6 +387,8 @@ class _AssistantAgentExecuteToolCallWrapper(_WithTracer):
         attributes = dict(get_attributes_from_context())
         attributes[SpanAttributes.OPENINFERENCE_SPAN_KIND] = OpenInferenceSpanKindValues.TOOL.value
         attributes[SpanAttributes.TOOL_NAME] = tool_call.name
+        if tool_call_id := getattr(tool_call, "id", None):
+            attributes[SpanAttributes.TOOL_ID] = tool_call_id
 
         # Add tool description if available
         if tool and hasattr(tool, "description"):
