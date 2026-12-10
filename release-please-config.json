@@ -3,6 +3,21 @@
     "separate-pull-requests": false,
     "sequential-calls": true,
     "packages": {
+        "semantic-conventions": {
+            "package-name": "semantic-conventions",
+            "release-type": "simple",
+            "initial-version": "0.0.1",
+            "extra-files": [
+                {
+                    "type": "generic",
+                    "path": "/semantic-conventions/model/manifest.yaml"
+                },
+                {
+                    "type": "generic",
+                    "path": "/semantic-conventions/tests/consumer/manifest.yaml"
+                }
+            ]
+        },
         "python/openinference-semantic-conventions": {
             "package-name": "python-openinference-semantic-conventions",
             "release-type": "python"
@@ -80,6 +95,10 @@
         },
         "python/instrumentation/openinference-instrumentation-together": {
             "package-name": "python-openinference-instrumentation-together",
+            "release-type": "python"
+        },
+        "python/instrumentation/openinference-instrumentation-typesafe": {
+            "package-name": "python-openinference-instrumentation-typesafe",
             "release-type": "python"
         },
         "python/instrumentation/openinference-instrumentation-ollama": {
@@ -221,6 +240,17 @@
                 {
                     "type": "generic",
                     "path": "java/instrumentation/openinference-instrumentation-adk-java/gradle.properties"
+                }
+            ]
+        },
+        "java/instrumentation/openinference-instrumentation-embabel": {
+            "package-name": "java-openinference-instrumentation-embabel",
+            "release-type": "simple",
+            "version-file": "java/instrumentation/openinference-instrumentation-embabel/gradle.properties",
+            "extra-files": [
+                {
+                    "type": "generic",
+                    "path": "java/instrumentation/openinference-instrumentation-embabel/gradle.properties"
                 }
             ]
         },

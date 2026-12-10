@@ -1,3 +1,4 @@
+import copy
 import inspect
 import os
 from dataclasses import dataclass, field, fields
@@ -6,21 +7,29 @@ from typing import (
     Any,
     Callable,
     Dict,
+    FrozenSet,
     Optional,
     Type,
     Union,
+    cast,
     get_args,
 )
 
 from opentelemetry.context import (
     _SUPPRESS_INSTRUMENTATION_KEY,
+    Context,
     attach,
+    create_key,
     detach,
+    get_current,
+    get_value,
     set_value,
 )
 from opentelemetry.util.types import AttributeValue
+from typing_extensions import TypeGuard
 
 from openinference.semconv.trace import (
+    DocumentAttributes,
     EmbeddingAttributes,
     ImageAttributes,
     MessageAttributes,
@@ -35,6 +44,7 @@ from ._blob_upload import (
     is_valid_reference_uri,
     load_blob_uploader,
 )
+from .context_attributes import _UsingAttributesContextManager
 from .logging import logger
 
 
@@ -81,9 +91,9 @@ OPENINFERENCE_HIDE_LLM_INVOCATION_PARAMETERS = "OPENINFERENCE_HIDE_LLM_INVOCATIO
 OPENINFERENCE_HIDE_LLM_TOOLS = "OPENINFERENCE_HIDE_LLM_TOOLS"
 # Hides the tool definitions advertised to the LLM
 OPENINFERENCE_HIDE_INPUTS = "OPENINFERENCE_HIDE_INPUTS"
-# Hides input value, input images & messages
+# Hides input value, input images, input documents & messages
 OPENINFERENCE_HIDE_OUTPUTS = "OPENINFERENCE_HIDE_OUTPUTS"
-# Hides output value, output images & messages
+# Hides output value, output images, output documents & messages
 OPENINFERENCE_HIDE_INPUT_MESSAGES = "OPENINFERENCE_HIDE_INPUT_MESSAGES"
 # Hides all input messages
 OPENINFERENCE_HIDE_OUTPUT_MESSAGES = "OPENINFERENCE_HIDE_OUTPUT_MESSAGES"
@@ -91,9 +101,9 @@ OPENINFERENCE_HIDE_OUTPUT_MESSAGES = "OPENINFERENCE_HIDE_OUTPUT_MESSAGES"
 OPENINFERENCE_HIDE_INPUT_IMAGES = "OPENINFERENCE_HIDE_INPUT_IMAGES"
 # Hides images from input messages and the span-level input.images
 OPENINFERENCE_HIDE_INPUT_TEXT = "OPENINFERENCE_HIDE_INPUT_TEXT"
-# Hides text from input messages
+# Hides text from input messages, including message document content
 OPENINFERENCE_HIDE_OUTPUT_TEXT = "OPENINFERENCE_HIDE_OUTPUT_TEXT"
-# Hides text from output messages
+# Hides text from output messages, including message document content
 OPENINFERENCE_HIDE_EMBEDDING_VECTORS = "OPENINFERENCE_HIDE_EMBEDDING_VECTORS"
 # Deprecated: use OPENINFERENCE_HIDE_EMBEDDINGS_VECTORS instead
 OPENINFERENCE_HIDE_EMBEDDINGS_VECTORS = "OPENINFERENCE_HIDE_EMBEDDINGS_VECTORS"
@@ -101,16 +111,18 @@ OPENINFERENCE_HIDE_EMBEDDINGS_VECTORS = "OPENINFERENCE_HIDE_EMBEDDINGS_VECTORS"
 OPENINFERENCE_HIDE_EMBEDDINGS_TEXT = "OPENINFERENCE_HIDE_EMBEDDINGS_TEXT"
 # Hides embedding text
 OPENINFERENCE_BASE64_IMAGE_MAX_LENGTH = "OPENINFERENCE_BASE64_IMAGE_MAX_LENGTH"
-# Limits characters of a base64 encoding of an image
+# Limits characters of a base64 data URI in an image or document url
 OPENINFERENCE_BLOB_UPLOADER = "OPENINFERENCE_BLOB_UPLOADER"
 # Names a BlobUploader registered under the
-# "openinference_blob_uploader" entry-point group; base64 images exceeding
+# "openinference_blob_uploader" entry-point group; base64 images and documents exceeding
 # base64_image_max_length are handed to it and the attribute records the
 # returned URI
 OPENINFERENCE_HIDE_PROMPTS = "OPENINFERENCE_HIDE_PROMPTS"
 # Hides LLM prompts (completions API)
 OPENINFERENCE_HIDE_CHOICES = "OPENINFERENCE_HIDE_CHOICES"
 # Hides LLM choices (completions API outputs)
+OPENINFERENCE_HIDE_RETRIEVAL_DOCUMENTS = "OPENINFERENCE_HIDE_RETRIEVAL_DOCUMENTS"
+# Hides the content (and metadata) of documents returned on RETRIEVER spans
 OPENINFERENCE_ENABLE_GENAI_SEMCONV = "OPENINFERENCE_ENABLE_GENAI_SEMCONV"
 # Emits OTel GenAI semantic conventions alongside OpenInference attributes
 REDACTED_VALUE = "__REDACTED__"
@@ -120,6 +132,7 @@ DEFAULT_HIDE_LLM_INVOCATION_PARAMETERS = False
 DEFAULT_HIDE_LLM_TOOLS = False
 DEFAULT_HIDE_PROMPTS = False
 DEFAULT_HIDE_CHOICES = False
+DEFAULT_HIDE_RETRIEVAL_DOCUMENTS = False
 DEFAULT_ENABLE_GENAI_SEMCONV = False
 DEFAULT_HIDE_INPUTS = False
 DEFAULT_HIDE_OUTPUTS = False
@@ -172,7 +185,7 @@ class TraceConfig:
             "default_value": DEFAULT_HIDE_INPUTS,
         },
     )
-    """Hides input value, input images & messages"""
+    """Hides input value, input images, input documents & messages"""
     hide_outputs: Optional[bool] = field(
         default=None,
         metadata={
@@ -180,7 +193,7 @@ class TraceConfig:
             "default_value": DEFAULT_HIDE_OUTPUTS,
         },
     )
-    """Hides output value, output images & messages"""
+    """Hides output value, output images, output documents & messages"""
     hide_input_messages: Optional[bool] = field(
         default=None,
         metadata={
@@ -212,7 +225,7 @@ class TraceConfig:
             "default_value": DEFAULT_HIDE_INPUT_TEXT,
         },
     )
-    """Hides text from input messages"""
+    """Hides text from input messages, including message document content"""
     hide_output_text: Optional[bool] = field(
         default=None,
         metadata={
@@ -220,7 +233,7 @@ class TraceConfig:
             "default_value": DEFAULT_HIDE_OUTPUT_TEXT,
         },
     )
-    """Hides text from output messages"""
+    """Hides text from output messages, including message document content"""
     hide_embedding_vectors: Optional[bool] = field(
         default=None,
         metadata={
@@ -261,6 +274,17 @@ class TraceConfig:
         },
     )
     """Hides LLM choices (completions API outputs)"""
+    hide_retrieval_documents: Optional[bool] = field(
+        default=None,
+        metadata={
+            "env_var": OPENINFERENCE_HIDE_RETRIEVAL_DOCUMENTS,
+            "default_value": DEFAULT_HIDE_RETRIEVAL_DOCUMENTS,
+        },
+    )
+    """Redacts the content and metadata of documents on RETRIEVER spans
+    (``retrieval.documents.*.document.content`` /
+    ``retrieval.documents.*.document.metadata``). ``hide_outputs`` implies
+    this, mirroring how it already redacts ``reranker.output_documents.*``."""
     enable_genai_semconv: Optional[bool] = field(
         default=None,
         metadata={
@@ -276,12 +300,12 @@ class TraceConfig:
             "default_value": DEFAULT_BASE64_IMAGE_MAX_LENGTH,
         },
     )
-    """Limits characters of a base64 encoding of an image"""
+    """Limits characters of a base64 data URI in an image or document url"""
     blob_uploader: Optional[BlobUploader] = field(
         default=None,
         metadata={"env_var": None, "default_value": None},
     )
-    """Uploads base64 images exceeding base64_image_max_length
+    """Uploads base64 images and documents exceeding base64_image_max_length
     to external storage and records the destination URI in the span attribute
     instead of redacting. OpenInference ships no implementation — pass any
     object satisfying the BlobUploader protocol, or set the
@@ -362,6 +386,10 @@ class TraceConfig:
         elif self.hide_outputs and _is_within(key, RerankerAttributes.RERANKER_OUTPUT_DOCUMENTS):
             return None
         elif (
+            self.hide_retrieval_documents or self.hide_outputs
+        ) and _is_retrieval_document_content(key):
+            value = REDACTED_VALUE
+        elif (
             self.hide_inputs or self.hide_input_messages
         ) and SpanAttributes.LLM_INPUT_MESSAGES in key:
             return None
@@ -390,13 +418,19 @@ class TraceConfig:
         elif (
             self.hide_input_text
             and SpanAttributes.LLM_INPUT_MESSAGES in key
-            and MessageContentAttributes.MESSAGE_CONTENT_TEXT in key
+            and (
+                MessageContentAttributes.MESSAGE_CONTENT_TEXT in key
+                or _is_message_document_content(key)
+            )
         ):
             value = REDACTED_VALUE
         elif (
             self.hide_output_text
             and SpanAttributes.LLM_OUTPUT_MESSAGES in key
-            and MessageContentAttributes.MESSAGE_CONTENT_TEXT in key
+            and (
+                MessageContentAttributes.MESSAGE_CONTENT_TEXT in key
+                or _is_message_document_content(key)
+            )
         ):
             value = REDACTED_VALUE
         # The hide checks must precede the size/externalize branch below so a
@@ -408,16 +442,21 @@ class TraceConfig:
         elif _is_image_url(key):
             # Resolve lazy values before the size check so an oversized image
             # cannot bypass the budget by arriving as a callable.
-            value = value() if callable(value) else value
+            value = _resolve_lazy_value(value)
             if (
-                is_base64_url(value)  # type:ignore
-                and len(value) > self.base64_image_max_length  # type:ignore
+                is_base64_url(value) and len(value) > self.base64_image_max_length  # type:ignore
             ):
-                value = (
-                    self._externalize_or_redact(key, value)  # type:ignore
-                    if externalize
-                    else REDACTED_VALUE
-                )
+                value = self._externalize_or_redact(key, value) if externalize else REDACTED_VALUE  # type:ignore
+        elif self.hide_inputs and _is_within(key, SpanAttributes.INPUT_DOCUMENTS):
+            return None
+        elif self.hide_outputs and _is_within(key, SpanAttributes.OUTPUT_DOCUMENTS):
+            return None
+        elif _is_document_url(key):
+            value = _resolve_lazy_value(value)
+            if (
+                _is_base64_data_uri(value) and len(value) > self.base64_image_max_length  # type: ignore[operator]
+            ):
+                value = self._externalize_or_redact(key, value) if externalize else REDACTED_VALUE
         elif (
             (self.hide_embedding_vectors or self.hide_embeddings_vectors)
             and SpanAttributes.EMBEDDING_EMBEDDINGS in key
@@ -430,7 +469,7 @@ class TraceConfig:
             and EmbeddingAttributes.EMBEDDING_TEXT in key
         ):
             value = REDACTED_VALUE
-        return value() if callable(value) else value
+        return _resolve_lazy_value(value)
 
     def _externalize_or_redact(self, key: str, value: str) -> AttributeValue:
         """
@@ -520,6 +559,17 @@ def _mask_supports_externalize(config_type: Type[TraceConfig]) -> bool:
     return _MASK_EXTERNALIZE_SUPPORT[config_type]
 
 
+def _resolve_lazy_value(
+    value: Union[AttributeValue, Callable[[], AttributeValue]],
+) -> AttributeValue:
+    """Evaluates a lazy (callable) attribute value. A ``str`` is never treated as lazy,
+    even when it is callable: LangChain's ``message.text`` returns a callable ``str``
+    subclass whose call is deprecated."""
+    if callable(value) and not isinstance(value, str):
+        return value()
+    return value
+
+
 def mask_without_externalization(
     config: TraceConfig,
     key: str,
@@ -538,6 +588,16 @@ def mask_without_externalization(
 def _is_within(key: str, namespace: str) -> bool:
     """True for the namespace itself and anything indexed under it."""
     return key == namespace or key.startswith(f"{namespace}.")
+
+
+def _is_retrieval_document_content(key: str) -> bool:
+    """True for the content or metadata leaf of a retrieval document, e.g.
+    ``retrieval.documents.0.document.content`` /
+    ``retrieval.documents.0.document.metadata``."""
+    return _is_within(key, SpanAttributes.RETRIEVAL_DOCUMENTS) and (
+        key.endswith(DocumentAttributes.DOCUMENT_CONTENT)
+        or key.endswith(DocumentAttributes.DOCUMENT_METADATA)
+    )
 
 
 def _is_input_image(key: str) -> bool:
@@ -566,7 +626,110 @@ def _is_image_url(key: str) -> bool:
     )
 
 
+def _is_message_document_leaf(key: str, leaf: str) -> bool:
+    """True for a leaf of a message content document in input or output messages, e.g.
+    ``llm.input_messages.0.message.contents.1.message_content.document.document.url``."""
+    return (
+        _is_within(key, SpanAttributes.LLM_INPUT_MESSAGES)
+        or _is_within(key, SpanAttributes.LLM_OUTPUT_MESSAGES)
+    ) and key.endswith(f".{MessageContentAttributes.MESSAGE_CONTENT_DOCUMENT}.{leaf}")
+
+
+def _is_message_document_content(key: str) -> bool:
+    return _is_message_document_leaf(key, DocumentAttributes.DOCUMENT_CONTENT)
+
+
+def _is_document_url(key: str) -> bool:
+    """True for the document.url leaf of a message content document, or of a span-level
+    input.documents / output.documents entry."""
+    if _is_message_document_leaf(key, DocumentAttributes.DOCUMENT_URL):
+        return True
+    return (
+        _is_within(key, SpanAttributes.INPUT_DOCUMENTS)
+        or _is_within(key, SpanAttributes.OUTPUT_DOCUMENTS)
+    ) and key.endswith(f".{DocumentAttributes.DOCUMENT_URL}")
+
+
+def _is_base64_data_uri(value: Any) -> TypeGuard[str]:
+    """True for a data URI whose header, before the first comma, ends in ;base64."""
+    if not isinstance(value, str) or not value.startswith("data:"):
+        return False
+    header, sep, _ = value.partition(",")
+    return bool(sep) and header.endswith(";base64")
+
+
 def is_base64_url(url: str) -> bool:
     if not isinstance(url, str):
         return False
     return url.startswith("data:image/") and "base64" in url
+
+
+_HIDDEN_FIELDS_KEY = create_key("openinference-trace-config-hidden-fields")
+_HIDE_FIELDS = frozenset(f.name for f in fields(TraceConfig) if f.name.startswith("hide_"))
+
+
+class using_trace_config(_UsingAttributesContextManager):
+    """
+    Context manager (or decorator) that hides more content for spans started within
+    its scope. It accepts only ``hide_*`` fields set to ``True``: a scope can add
+    masking on top of the instrumentor's config but never remove it. Nested blocks
+    combine their hidden fields.
+
+    The config is resolved when a span starts and kept for that span's lifetime, so
+    spans that end after the block exits (e.g. streamed responses) still use it.
+
+    The override lives in the OpenTelemetry context, which is not propagated to
+    threads started inside the block (e.g. ``ThreadPoolExecutor`` workers). Spans
+    created there use the instrumentor's config unless the context is propagated.
+
+    Examples:
+        with using_trace_config(hide_inputs=True, hide_outputs=True):
+            client.chat.completions.create(...)
+
+        @using_trace_config(hide_inputs=True)
+        def call_fn(*args, **kwargs):
+            ...
+    """
+
+    def __init__(self, **hidden: bool) -> None:
+        super().__init__()
+        _validate_hidden_fields(hidden)
+        self._hidden = frozenset(hidden)
+
+    def _context_with_attributes(self) -> Context:
+        ctx = get_current()
+        outer = cast(Optional[FrozenSet[str]], get_value(_HIDDEN_FIELDS_KEY, ctx))
+        return set_value(_HIDDEN_FIELDS_KEY, (outer or frozenset()) | self._hidden, ctx)
+
+
+def get_current_trace_config(default: TraceConfig) -> TraceConfig:
+    """
+    Return ``default`` with every field hidden by the active ``using_trace_config``
+    scopes set to ``True``, or ``default`` itself when no scope is active.
+
+    Instrumentors call this when a span starts and use the result for everything
+    they record on that span.
+    """
+    hidden = cast(Optional[FrozenSet[str]], get_value(_HIDDEN_FIELDS_KEY))
+    if not hidden:
+        return default
+    # Copy instead of dataclasses.replace so __post_init__ does not re-read the
+    # environment or reload the blob uploader.
+    merged = copy.copy(default)
+    for name in hidden:
+        object.__setattr__(merged, name, True)
+    return merged
+
+
+def _validate_hidden_fields(hidden: Dict[str, Any]) -> None:
+    for name, value in hidden.items():
+        if name not in _HIDE_FIELDS:
+            raise TypeError(
+                f"using_trace_config() got an unexpected field {name!r}; "
+                "only hide_* fields can be set"
+            )
+        if value is not True:
+            raise TypeError(
+                f"using_trace_config() only accepts {name}=True; "
+                "a scope can hide more content but cannot reveal it"
+            )

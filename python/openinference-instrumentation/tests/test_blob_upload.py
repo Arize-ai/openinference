@@ -241,6 +241,43 @@ def test_parse_and_decode_base64_data_uri() -> None:
 
 
 @pytest.mark.parametrize(
+    "data_uri",
+    [
+        pytest.param(
+            "data:image/png;base64," + base64.encodebytes(PNG_BYTES).decode(),
+            id="line-wrapped-payload",
+        ),
+        pytest.param(
+            "data:image/png;name=chart.png;base64," + base64.b64encode(PNG_BYTES).decode(),
+            id="media-type-parameter",
+        ),
+    ],
+)
+def test_decode_base64_data_uri_variants(data_uri: str) -> None:
+    parsed = parse_base64_data_uri(data_uri)
+    assert parsed is not None and parsed[0] == "image/png"
+    blob = decode_base64_data_uri_to_blob(data_uri)
+    assert blob is not None
+    assert blob.data == PNG_BYTES
+    assert blob.mime_type == "image/png"
+
+
+def test_decode_base64_data_uri_rejects_other_characters_in_wrapped_payload() -> None:
+    wrapped = base64.encodebytes(PNG_BYTES).decode()
+    assert decode_base64_data_uri_to_blob("data:image/png;base64," + wrapped + "%") is None
+    assert parse_base64_data_uri("data:image/png;base64;name=chart.png," + wrapped) is None
+
+
+def test_mask_uploads_oversized_image_with_line_wrapped_payload() -> None:
+    uploader = InMemoryUploader()
+    config = TraceConfig(blob_uploader=uploader, base64_image_max_length=100)
+    data_uri = "data:image/png;base64," + base64.encodebytes(PNG_BYTES).decode()
+    masked = config.mask(INPUT_IMAGE_URL_KEY, data_uri)
+    assert isinstance(masked, str) and masked.startswith("memory://")
+    assert uploader.store[masked] == PNG_BYTES
+
+
+@pytest.mark.parametrize(
     "uri,valid",
     [
         ("https://bucket.example.com/a.png", True),
@@ -250,6 +287,13 @@ def test_parse_and_decode_base64_data_uri() -> None:
         ("memory://abc123", True),
         ("internal_docs/blob_store/a.png", False),  # bare file path — no scheme
         ("/tmp/a.png", False),
+        (r"C:\blob_store\a.png", False),  # bare file path — drive letter is not a scheme
+        ("c:/blob_store/a.png", False),  # bare file path — drive letter is not a scheme
+        ("C://blob_store/a.png", False),  # Windows accepts doubled slashes after the drive
+        ("localhost:8080", False),  # host:port — parsed as scheme "localhost"
+        ("a.png:stream", False),  # NTFS alternate data stream — parsed as scheme "a.png"
+        ("urn:uuid:9f1c2e4a", False),  # opaque URI — no // authority
+        ("s3://", False),  # scheme only
         ("", False),
         ("https://example.com/a b.png", False),  # whitespace
     ],
@@ -266,6 +310,15 @@ def test_mask_redacts_when_uploader_returns_invalid_uri() -> None:
             return "blob_store/not-a-uri.png"  # bare relative path
 
     config = TraceConfig(blob_uploader=PathReturningUploader(), base64_image_max_length=100)
+    assert config.mask(INPUT_IMAGE_URL_KEY, PNG_DATA_URI) == REDACTED_VALUE
+
+
+def test_mask_redacts_when_uploader_returns_a_windows_path() -> None:
+    class DrivePathReturningUploader(InMemoryUploader):
+        def upload(self, blob: Blob) -> Optional[str]:
+            return r"C:\blob_store\not-a-uri.png"  # bare absolute path, not a URI
+
+    config = TraceConfig(blob_uploader=DrivePathReturningUploader(), base64_image_max_length=100)
     assert config.mask(INPUT_IMAGE_URL_KEY, PNG_DATA_URI) == REDACTED_VALUE
 
 

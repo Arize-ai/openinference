@@ -8,7 +8,14 @@ from opentelemetry import trace as trace_api
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
 from opentelemetry.util._importlib_metadata import entry_points
-from smolagents import LiteLLMModel, OpenAIServerModel, Tool, tool
+from smolagents import (
+    AzureOpenAIModel,
+    LiteLLMModel,
+    LiteLLMRouterModel,
+    OpenAIServerModel,
+    Tool,
+    tool,
+)
 from smolagents.agents import (  # type: ignore[import-untyped]
     CodeAgent,
     ToolCallingAgent,
@@ -132,7 +139,18 @@ class TestInstrumentor:
 
     # Ensure we're using the common OITracer from common openinference-instrumentation pkg
     def test_oitracer(self) -> None:
-        assert isinstance(SmolagentsInstrumentor()._tracer, OITracer)
+        assert isinstance(
+            SmolagentsInstrumentor()._tracer,  # type: ignore[no-untyped-call,unused-ignore]
+            OITracer,
+        )
+
+    def test_uninstrument_restores_generate_on_models_that_inherit_it(self) -> None:
+        SmolagentsInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+        # These models inherit `generate` instead of defining their own, so once
+        # uninstrumented they must resolve to their parent's original method again
+        # rather than keep a wrapper that still creates LLM spans.
+        assert AzureOpenAIModel.generate is OpenAIServerModel.generate
+        assert LiteLLMRouterModel.generate is LiteLLMModel.generate
 
 
 class TestModels:
@@ -683,6 +701,61 @@ class TestAgents:
 
 
 class TestRuns:
+    @pytest.mark.parametrize("agent_type", [ToolCallingAgent, CodeAgent])
+    @pytest.mark.parametrize("stream", [True, False], ids=["streaming", "non_streaming"])
+    def test_run_planning_error_has_error_status(
+        self,
+        agent_type: type[ToolCallingAgent | CodeAgent],
+        stream: bool,
+        in_memory_span_exporter: InMemorySpanExporter,
+    ) -> None:
+        model = MagicMock()
+        model.model_id = "test-model"
+        agent = agent_type(
+            tools=[],
+            model=model,
+            max_steps=1,
+            planning_interval=1,
+            verbosity_level=-1,
+        )
+        # The SDK cannot render this custom planning prompt before its first model call.
+        agent.prompt_templates["planning"]["initial_plan"] = (
+            "Plan how to solve: {{ task }}. Customer details: {{ customer_context }}."
+        )
+        expected_error = "UndefinedError: 'customer_context' is undefined"
+        original_span = trace_api.get_current_span()
+
+        with pytest.raises(Exception, match=expected_error) as exc_info:
+            output = agent.run("Summarize the customer request.", stream=stream)
+            if stream:
+                list(output)
+
+        assert trace_api.get_current_span() is original_span
+        model.generate.assert_not_called()
+        model.generate_stream.assert_not_called()
+
+        if stream:
+            # Further iteration/close must not export the run a second time.
+            assert list(output) == []
+            output.close()
+
+        spans = in_memory_span_exporter.get_finished_spans()
+        assert len(spans) == 1
+        span = spans[0]
+        assert span.name == f"{agent_type.__name__}.run"
+        assert span.status.status_code == trace_api.StatusCode.ERROR
+        assert span.parent is None
+        assert span.end_time is not None
+        attributes = dict(span.attributes or {})
+        assert attributes[OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.AGENT.value
+
+        assert len(span.events) == 1
+        event = span.events[0]
+        assert event.name == "exception"
+        assert event.attributes is not None
+        assert event.attributes["exception.type"] == type(exc_info.value).__name__
+        assert event.attributes["exception.message"] == str(exc_info.value)
+
     def test_streaming_and_non_streaming_code_agent_runs(
         self, in_memory_span_exporter: InMemorySpanExporter
     ) -> None:

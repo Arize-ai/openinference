@@ -1,5 +1,148 @@
 # Changelog
 
+## [0.1.72](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.71...python-openinference-instrumentation-bedrock-v0.1.72) (2026-12-03)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.83 ([#4429](https://github.com/Arize-ai/openinference/issues/4429)) ([1d6cf21](https://github.com/Arize-ai/openinference/commit/1d6cf21550b91f8d136db94d4bf81a50fbdc5c16))
+* use inspect.iscoroutinefunction instead of the deprecated asyncio one ([#4490](https://github.com/Arize-ai/openinference/issues/4490)) ([4d16fc5](https://github.com/Arize-ai/openinference/commit/4d16fc577a0198cf2f9d89e2e20e7fc74f8558d2))
+
+## [0.1.71](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.70...python-openinference-instrumentation-bedrock-v0.1.71) (2026-11-21)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.82 ([#4413](https://github.com/Arize-ai/openinference/issues/4413)) ([6f8332e](https://github.com/Arize-ai/openinference/commit/6f8332ebba39e401193f599c5e8b87b8a1707ff6))
+
+## [0.1.70](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.69...python-openinference-instrumentation-bedrock-v0.1.70) (2026-11-20)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.81 ([#4379](https://github.com/Arize-ai/openinference/issues/4379)) ([b9bd21e](https://github.com/Arize-ai/openinference/commit/b9bd21e3f07985a4d1d8ef195c2c536998e93bd0))
+
+## [0.1.69](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.68...python-openinference-instrumentation-bedrock-v0.1.69) (2026-11-19)
+
+
+### Bug Fixes
+
+* **bedrock:** include cache tokens in Nova prompt token count ([#4059](https://github.com/Arize-ai/openinference/issues/4059)) ([2b1a5a5](https://github.com/Arize-ai/openinference/commit/2b1a5a5c8e11af7f57539f28cecdfc5cc0a36b31))
+
+## [0.1.68](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.67...python-openinference-instrumentation-bedrock-v0.1.68) (2026-11-19)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.79 ([#4335](https://github.com/Arize-ai/openinference/issues/4335)) ([e03fde3](https://github.com/Arize-ai/openinference/commit/e03fde31a743fedd77fa3e2ab043bfa9b95b7058))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.46 ([#4334](https://github.com/Arize-ai/openinference/issues/4334)) ([70ce76a](https://github.com/Arize-ai/openinference/commit/70ce76aefaf3daa99292bf3d456e496ff75742bd))
+
+## [0.1.67](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.66...python-openinference-instrumentation-bedrock-v0.1.67) (2026-11-12)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.77 ([#4293](https://github.com/Arize-ai/openinference/issues/4293)) ([c251fe0](https://github.com/Arize-ai/openinference/commit/c251fe0f334fe5b8ac37c5c37a1e51daafc3a008))
+
+## [0.1.66](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.65...python-openinference-instrumentation-bedrock-v0.1.66) (2026-11-12)
+
+
+### Bug Fixes
+
+* bump openinference-semantic-conventions minimum to &gt;=0.1.44 ([#4279](https://github.com/Arize-ai/openinference/issues/4279)) ([99212dc](https://github.com/Arize-ai/openinference/commit/99212dca730bf28822af57f11ad6e04bbf8683e9))
+
+## [0.1.65](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.64...python-openinference-instrumentation-bedrock-v0.1.65) (2026-11-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.76 ([#4280](https://github.com/Arize-ai/openinference/issues/4280)) ([0d9d7e7](https://github.com/Arize-ai/openinference/commit/0d9d7e73b5f354ed76a6d1cdcedd03de8eeb8f28))
+
+## [0.1.64](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.63...python-openinference-instrumentation-bedrock-v0.1.64) (2026-11-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.75 ([#4203](https://github.com/Arize-ai/openinference/issues/4203)) ([c82a026](https://github.com/Arize-ai/openinference/commit/c82a026681c331351d32eea22b4bfe3cca246c8b))
+
+## [0.1.63](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.62...python-openinference-instrumentation-bedrock-v0.1.63) (2026-11-04)
+
+
+### Bug Fixes
+
+* **bedrock:** import and proxy without wrapt's C extension ([#4193](https://github.com/Arize-ai/openinference/issues/4193)) ([c2c1176](https://github.com/Arize-ai/openinference/commit/c2c1176bac058e5b629c8a06c6d0545c82d729d8))
+* bump openinference-instrumentation minimum to &gt;=0.1.74 ([6534b18](https://github.com/Arize-ai/openinference/commit/6534b18bf6c82129351f891c27da96f006c4befb))
+
+## [0.1.62](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.61...python-openinference-instrumentation-bedrock-v0.1.62) (2026-10-29)
+
+
+### Bug Fixes
+
+* bump openinference-semantic-conventions minimum to &gt;=0.1.42 ([#4135](https://github.com/Arize-ai/openinference/issues/4135)) ([dc343d0](https://github.com/Arize-ai/openinference/commit/dc343d0ea719229bc110266ebd004e05d12045e4))
+
+## [0.1.61](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.60...python-openinference-instrumentation-bedrock-v0.1.61) (2026-10-23)
+
+
+### Bug Fixes
+
+* **bedrock:** end stream spans when the stream is closed or abandoned ([#4056](https://github.com/Arize-ai/openinference/issues/4056)) ([abce72c](https://github.com/Arize-ai/openinference/commit/abce72cd58d0fd226616ebec57feaaf2605dcd82))
+* **bedrock:** record Converse model request fields in invocation parameters ([#3984](https://github.com/Arize-ai/openinference/issues/3984)) ([94f907a](https://github.com/Arize-ai/openinference/commit/94f907a57022f97d1153ae206ae7e3b2229ed854))
+* **bedrock:** record the system prompt and tools for Anthropic invoke_model ([#4014](https://github.com/Arize-ai/openinference/issues/4014)) ([d7dbb9c](https://github.com/Arize-ai/openinference/commit/d7dbb9c8383a252ebf91b17777979de5d8a43db4))
+* **bedrock:** redact Anthropic system prompt fields ([#3950](https://github.com/Arize-ai/openinference/issues/3950)) ([7da3360](https://github.com/Arize-ai/openinference/commit/7da3360c377afd8d23830b05b21c3164703705c1))
+* **bedrock:** support file-like invoke_model body ([#3983](https://github.com/Arize-ai/openinference/issues/3983)) ([2df25f9](https://github.com/Arize-ai/openinference/commit/2df25f9bad4e60a4d9d1555bb58c99df2a273fa9))
+
+## [0.1.60](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.59...python-openinference-instrumentation-bedrock-v0.1.60) (2026-10-10)
+
+
+### Bug Fixes
+
+* **bedrock:** include cache tokens in Converse prompt token count ([#3855](https://github.com/Arize-ai/openinference/issues/3855)) ([279c238](https://github.com/Arize-ai/openinference/commit/279c2385f46f29f7e823d77a4c0a2ecb34344d94))
+
+## [0.1.59](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.58...python-openinference-instrumentation-bedrock-v0.1.59) (2026-10-09)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.71 ([#3975](https://github.com/Arize-ai/openinference/issues/3975)) ([3fbad7d](https://github.com/Arize-ai/openinference/commit/3fbad7d4859ad663b4ded076fbb9e5b60d51f4bf))
+
+## [0.1.58](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.57...python-openinference-instrumentation-bedrock-v0.1.58) (2026-10-08)
+
+
+### Bug Fixes
+
+* **bedrock:** record every toolResult block of a Converse message ([#3787](https://github.com/Arize-ai/openinference/issues/3787)) ([be777f6](https://github.com/Arize-ai/openinference/commit/be777f681f6a6216e1db40e19918d3ac14af7d30))
+
+## [0.1.57](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.56...python-openinference-instrumentation-bedrock-v0.1.57) (2026-10-07)
+
+
+### Bug Fixes
+
+* **bedrock:** record input and output for OpenAI models (GPT-6, GPT-5.x, gpt-oss) on InvokeModel ([#3833](https://github.com/Arize-ai/openinference/issues/3833)) ([f4908d6](https://github.com/Arize-ai/openinference/commit/f4908d6d113255849e7774e62c752cba4db33577))
+* **bedrock:** restore instrumented clients on uninstrument ([#3970](https://github.com/Arize-ai/openinference/issues/3970)) ([641a073](https://github.com/Arize-ai/openinference/commit/641a0737f13cc2e9aae19bc871049dd044aec223))
+
+## [0.1.56](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.55...python-openinference-instrumentation-bedrock-v0.1.56) (2026-10-01)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.69 ([#3911](https://github.com/Arize-ai/openinference/issues/3911)) ([ac30a8f](https://github.com/Arize-ai/openinference/commit/ac30a8f3df9da1c0fb00f923a5281ad5cec94674))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.41 ([#3907](https://github.com/Arize-ai/openinference/issues/3907)) ([04fe33f](https://github.com/Arize-ai/openinference/commit/04fe33f2b10147ec4481983f725d89a9ca42fc5f))
+
+## [0.1.55](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.54...python-openinference-instrumentation-bedrock-v0.1.55) (2026-10-01)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.66 ([#3837](https://github.com/Arize-ai/openinference/issues/3837)) ([6ec4270](https://github.com/Arize-ai/openinference/commit/6ec4270e758e3c1309e2c830cf1b4979eae43301))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.39 ([#3836](https://github.com/Arize-ai/openinference/issues/3836)) ([90c1e28](https://github.com/Arize-ai/openinference/commit/90c1e28701ff03ab90f0158adf16b670ed323e36))
+
+## [0.1.54](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.53...python-openinference-instrumentation-bedrock-v0.1.54) (2026-09-29)
+
+
+### Bug Fixes
+
+* **bedrock:** use local AttributeValue alias for opentelemetry-api 1.45.0 mypy compatibility ([#3867](https://github.com/Arize-ai/openinference/issues/3867)) ([780bb90](https://github.com/Arize-ai/openinference/commit/780bb90e3956e46a04683850a39b5d62c9b488b9))
+
 ## [0.1.53](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.52...python-openinference-instrumentation-bedrock-v0.1.53) (2026-09-10)
 
 

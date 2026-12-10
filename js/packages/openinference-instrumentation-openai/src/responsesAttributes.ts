@@ -11,6 +11,9 @@ import type { Stream } from "openai/streaming";
 import { safelyJSONStringify } from "@arizeai/openinference-core";
 import { SemanticConventions } from "@arizeai/openinference-semantic-conventions";
 
+import { getImageDataURL } from "./imageAttributes";
+import { getNumberProperty } from "./typeUtils";
+
 /**
  * Get attributes for responses api Items that are not typical messages with role
  * @param item - The item to get attributes for
@@ -18,7 +21,7 @@ import { SemanticConventions } from "@arizeai/openinference-semantic-conventions
  * @returns The attributes for the item
  */
 function getResponseItemAttributes(
-  item: Exclude<ResponseInputItem | ResponseOutputItem, { role: string }>,
+  item: Exclude<ResponseInputItem | ResponseOutputItem, { role: string; content: unknown }>,
   prefix = "",
 ): Attributes {
   const attributes: Attributes = {};
@@ -38,13 +41,14 @@ function getResponseItemAttributes(
     }
     case "function_call_output": {
       attributes[`${prefix}${SemanticConventions.MESSAGE_ROLE}`] = "tool";
-      attributes[`${prefix}${SemanticConventions.MESSAGE_TOOL_CALL_ID}`] = item.call_id;
+      attributes[`${prefix}${SemanticConventions.MESSAGE_TOOL_CALL_ID}`] =
+        item.call_id ?? undefined;
       if (typeof item.output === "string") {
         attributes[`${prefix}${SemanticConventions.MESSAGE_CONTENT}`] = item.output;
       } else {
         // TODO(2410): figure out how to serialize the list of tools
         attributes[`${prefix}${SemanticConventions.MESSAGE_CONTENT}`] =
-          safelyJSONStringify(item.output) || undefined;
+          safelyJSONStringify(item.output) ?? undefined;
       }
 
       break;
@@ -129,7 +133,9 @@ function getResponseItemMessageAttributes(
     typeof itemMessage === "string"
       ? ({ content: itemMessage, role: "user" } satisfies ResponseInputItem)
       : itemMessage;
-  if (!("role" in message)) {
+  // Items such as `additional_tools` carry a role but no content, and are
+  // handled with the other non-message items.
+  if (!("role" in message) || !("content" in message)) {
     return getResponseItemAttributes(message, prefix);
   }
   const role = message.role;
@@ -217,6 +223,10 @@ export function getResponsesUsageAttributes(response: ResponseType): Attributes 
       [SemanticConventions.LLM_TOKEN_COUNT_TOTAL]: response.usage.total_tokens,
       [SemanticConventions.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ]:
         response.usage.input_tokens_details?.cached_tokens,
+      [SemanticConventions.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE]: getNumberProperty(
+        response.usage.input_tokens_details,
+        "cache_write_tokens",
+      ),
       [SemanticConventions.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING]:
         response.usage.output_tokens_details?.reasoning_tokens,
       // no audio tokens for response inputs or outputs
@@ -239,6 +249,70 @@ export function getResponsesOutputMessagesAttributes(response: ResponseType): At
   return attributes;
 }
 
+function getImageGenerationOutputFormat(body: ResponseCreateParamsBase): string | undefined {
+  const imageGenerationTool = body.tools?.find((tool) => tool.type === "image_generation");
+  return imageGenerationTool?.output_format;
+}
+
+export function getResponsesOutputImageAttributes({
+  response,
+  body,
+}: {
+  response: ResponseType;
+  body: ResponseCreateParamsBase;
+}): Attributes {
+  const attributes: Attributes = {};
+  const imageFormat = getImageGenerationOutputFormat(body);
+  let imageIndex = 0;
+  for (const item of response.output) {
+    if (item.type !== "image_generation_call" || !item.result) continue;
+    attributes[
+      `${SemanticConventions.OUTPUT_IMAGES}.${imageIndex}.${SemanticConventions.IMAGE_URL}`
+    ] = getImageDataURL({
+      base64: item.result,
+      imageFormat: item.output_format ?? imageFormat,
+    });
+    imageIndex++;
+  }
+  return attributes;
+}
+
+/**
+ * Drops the base64 `result` from the image_generation_call items of a list of
+ * Responses items. Other items are returned as they are.
+ */
+function withoutGeneratedImageResults(
+  items: ReadonlyArray<ResponseInputItem | ResponseOutputItem>,
+): unknown[] {
+  return items.map((item) => {
+    if (item.type !== "image_generation_call") return item;
+    const { result: _result, ...imageGenerationCall } = item;
+    return imageGenerationCall;
+  });
+}
+
+/**
+ * Serializes a Responses response for output.value without the base64 images of its
+ * image_generation_call items. They are recorded on output.images.*, where
+ * base64ImageMaxLength applies to them.
+ */
+export function stringifyResponse(response: ResponseType): string {
+  return JSON.stringify({
+    ...response,
+    output: response.output ? withoutGeneratedImageResults(response.output) : response.output,
+  });
+}
+
+/**
+ * Serializes a Responses request body for input.value without the base64 images of the
+ * image_generation_call items it replays from an earlier turn's output. The image was
+ * already recorded on the output.images.* of the span that generated it.
+ */
+export function stringifyResponseCreateParams(body: ResponseCreateParamsBase): string {
+  if (!Array.isArray(body.input)) return JSON.stringify(body);
+  return JSON.stringify({ ...body, input: withoutGeneratedImageResults(body.input) });
+}
+
 export async function consumeResponseStreamEvents(
   stream: Stream<ResponseStreamEvent>,
 ): Promise<ResponseType | undefined> {
@@ -246,7 +320,11 @@ export async function consumeResponseStreamEvents(
 
   for await (const event of stream) {
     switch (event.type) {
-      case "response.completed": {
+      // A stream can end on any of these; the incomplete and failed ones still carry the
+      // partial output and the usage.
+      case "response.completed":
+      case "response.incomplete":
+      case "response.failed": {
         response = event.response;
         break;
       }

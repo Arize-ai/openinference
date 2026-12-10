@@ -19,6 +19,8 @@ import type { BedrockMessage } from "../types/bedrock-types";
 import { isTextContent, isToolUseContent } from "../types/bedrock-types";
 import { setSpanAttribute } from "./attribute-helpers";
 import {
+  extractFinishReason,
+  getPromptTokenCount,
   isSimpleTextResponse,
   normalizeResponseContentBlocks,
   normalizeUsageAttributes,
@@ -158,9 +160,8 @@ function extractUsageAttributes({
   }
 
   // Token counts - only set if defined
-  if (usage.input_tokens !== undefined) {
-    setSpanAttribute(span, SemanticConventions.LLM_TOKEN_COUNT_PROMPT, usage.input_tokens);
-  }
+  // input_tokens excludes cache reads and writes; fold them into the prompt count.
+  setSpanAttribute(span, SemanticConventions.LLM_TOKEN_COUNT_PROMPT, getPromptTokenCount(usage));
   if (usage.output_tokens !== undefined) {
     setSpanAttribute(span, SemanticConventions.LLM_TOKEN_COUNT_COMPLETION, usage.output_tokens);
   }
@@ -221,6 +222,11 @@ export const extractInvokeModelResponseAttributes = withSafety({
     const outputValue = JSON.stringify(responseBody);
     setSpanAttribute(span, SemanticConventions.OUTPUT_VALUE, outputValue);
     setSpanAttribute(span, SemanticConventions.OUTPUT_MIME_TYPE, "application/json");
+    setSpanAttribute(
+      span,
+      SemanticConventions.LLM_FINISH_REASON,
+      extractFinishReason({ responseBody }),
+    );
 
     // Normalize the response body to a standard BedrockMessage format
     const normalizedMessage = normalizeResponseContentBlocks(responseBody, modelType);

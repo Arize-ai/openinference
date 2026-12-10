@@ -1,4 +1,4 @@
-import type { SemanticConventions } from "@arizeai/openinference-semantic-conventions";
+import type { LLMSystem, SemanticConventions } from "@arizeai/openinference-semantic-conventions";
 
 type LLMMessageToolCall = {
   [SemanticConventions.TOOL_CALL_FUNCTION_NAME]?: string;
@@ -14,10 +14,19 @@ export type LLMMessageFunctionCall = {
   [SemanticConventions.MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON]?: string;
 };
 
+export type LLMMessageContent = {
+  [SemanticConventions.MESSAGE_CONTENT_TYPE]?: string;
+  [SemanticConventions.MESSAGE_CONTENT_TEXT]?: string;
+  [SemanticConventions.MESSAGE_CONTENT_IMAGE]?: {
+    [SemanticConventions.IMAGE_URL]?: string;
+  };
+};
+
 export type LLMMessage = LLMMessageToolCalls &
   LLMMessageFunctionCall & {
     [SemanticConventions.MESSAGE_ROLE]?: string;
     [SemanticConventions.MESSAGE_CONTENT]?: string;
+    [SemanticConventions.MESSAGE_CONTENTS]?: LLMMessageContent[];
   };
 
 export type LLMMessagesAttributes =
@@ -33,8 +42,16 @@ export type RetrievalDocument = {
   [SemanticConventions.DOCUMENT_METADATA]?: string;
 };
 
+export type ModelNameAttributes = {
+  [SemanticConventions.LLM_MODEL_NAME]: string;
+};
+
+export type LLMProviderAttributes = {
+  [SemanticConventions.LLM_PROVIDER]: string;
+  [SemanticConventions.LLM_SYSTEM]?: LLMSystem;
+};
+
 export type LLMParameterAttributes = {
-  [SemanticConventions.LLM_MODEL_NAME]?: string;
   [SemanticConventions.LLM_INVOCATION_PARAMETERS]?: string;
   [key: `${typeof SemanticConventions.LLM_TOOLS}.${number}.${typeof SemanticConventions.TOOL_JSON_SCHEMA}`]: string;
 };

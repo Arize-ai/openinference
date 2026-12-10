@@ -11,7 +11,7 @@ from opentelemetry import trace as trace_api
 from opentelemetry.trace import INVALID_SPAN
 from opentelemetry.util.types import AttributeValue
 
-from groq import NOT_GIVEN
+from groq import NOT_GIVEN, APIResponse, AsyncAPIResponse, NotGiven
 from openinference.instrumentation import get_attributes_from_context, safe_json_dumps
 from openinference.instrumentation.groq._request_attributes_extractor import (
     _RequestAttributesExtractor,
@@ -19,7 +19,15 @@ from openinference.instrumentation.groq._request_attributes_extractor import (
 from openinference.instrumentation.groq._response_attributes_extractor import (
     _ResponseAttributesExtractor,
 )
-from openinference.instrumentation.groq._utils import _finish_tracing
+from openinference.instrumentation.groq._stream import (
+    _AsyncStream,
+    _ChatCompletionAccumulator,
+    _Stream,
+)
+from openinference.instrumentation.groq._utils import (
+    _finish_tracing,
+    _materialize_content_iterables,
+)
 from openinference.instrumentation.groq._with_span import _WithSpan
 from openinference.semconv.trace import (
     EmbeddingAttributes,
@@ -92,9 +100,15 @@ def _parse_args(
     *args: Tuple[Any],
     **kwargs: Mapping[str, Any],
 ) -> Dict[str, Any]:
-    bound_signature = signature.bind(*args, **kwargs)
-    bound_signature.apply_defaults()
-    bound_arguments = bound_signature.arguments  # Defaults empty to NOT_GIVEN
+    """
+    Map the call's arguments to parameter names, keeping only values the caller set.
+
+    Applying signature defaults would add every optional parameter the caller left
+    out, and the SDK marks those with a sentinel (``Omit`` on groq >= 1.0, the
+    ``NOT_GIVEN`` singleton before that) that is not caller input: on groq 1.0.0 a
+    two-argument call ends up recording 34 parameters.
+    """
+    bound_arguments = signature.bind(*args, **kwargs).arguments
     request_data: Dict[str, Any] = {}
     for key, value in bound_arguments.items():
         try:
@@ -131,6 +145,8 @@ class _CompletionsWrapper(_WithTracer):
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return wrapped(*args, **kwargs)
 
+        kwargs = _materialize_content_iterables(kwargs)
+
         # Prepare invocation parameters by merging args and kwargs
         invocation_parameters = {}
         for arg in args:
@@ -157,13 +173,33 @@ class _CompletionsWrapper(_WithTracer):
                 )
                 span.finish_tracing(status=status)
                 raise
+            if request_parameters.get("stream") is True and (
+                hasattr(response, "__iter__") or hasattr(response, "__aiter__")
+            ):
+                # Nothing has arrived yet: the span is finished from the stream
+                # wrapper once the caller consumes, closes, or drops it.
+                return _Stream(
+                    stream=response,
+                    with_span=span,
+                    accumulator=_ChatCompletionAccumulator(
+                        request_parameters=request_parameters,
+                        response_extractor=self._response_extractor,
+                    ),
+                )
+            if _is_api_response(response) and not _is_parseable(response, request_parameters):
+                # The body is unread or parsing would run caller code: the outcome is unknown
+                span.finish_tracing()
+                return response
             try:
+                # with_raw_response returns the HTTP response, so parse it for the completion.
+                # The parsed completion is cached for the caller's own parse().
+                completion = response.parse() if _is_api_response(response) else response
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                     with_span=span,
-                    attributes=self._response_extractor.get_attributes(response=response),
+                    attributes=self._response_extractor.get_attributes(response=completion),
                     extra_attributes=self._response_extractor.get_extra_attributes(
-                        response=response, request_parameters=request_parameters
+                        response=completion, request_parameters=request_parameters
                     ),
                 )
             except Exception:
@@ -193,6 +229,8 @@ class _AsyncCompletionsWrapper(_WithTracer):
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return await wrapped(*args, **kwargs)
 
+        kwargs = _materialize_content_iterables(kwargs)
+
         # Prepare invocation parameters by merging args and kwargs
         invocation_parameters = {}
         for arg in args:
@@ -220,19 +258,59 @@ class _AsyncCompletionsWrapper(_WithTracer):
                 )
                 span.finish_tracing(status=status)
                 raise
+            if request_parameters.get("stream") is True and (
+                hasattr(response, "__iter__") or hasattr(response, "__aiter__")
+            ):
+                # Nothing has arrived yet: the span is finished from the stream
+                # wrapper once the caller consumes, closes, or drops it.
+                return _AsyncStream(
+                    stream=response,
+                    with_span=span,
+                    accumulator=_ChatCompletionAccumulator(
+                        request_parameters=request_parameters,
+                        response_extractor=self._response_extractor,
+                    ),
+                )
+            if _is_api_response(response) and not _is_parseable(response, request_parameters):
+                # The body is unread or parsing would run caller code: the outcome is unknown
+                span.finish_tracing()
+                return response
             try:
+                # with_raw_response returns the HTTP response, so parse it for the completion.
+                # The parsed completion is cached for the caller's own parse().
+                completion = await response.parse() if _is_api_response(response) else response
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                     with_span=span,
-                    attributes=self._response_extractor.get_attributes(response=response),
+                    attributes=self._response_extractor.get_attributes(response=completion),
                     extra_attributes=self._response_extractor.get_extra_attributes(
-                        response=response, request_parameters=request_parameters
+                        response=completion, request_parameters=request_parameters
                     ),
                 )
             except Exception:
                 logger.exception(f"Failed to finalize response of type {type(response)}")
                 span.finish_tracing()
         return response
+
+
+def _is_api_response(response: Any) -> bool:
+    """
+    with_raw_response and with_streaming_response return the HTTP response, wrapped in an
+    APIResponse, instead of the chat completion.
+    """
+    return isinstance(response, (APIResponse, AsyncAPIResponse))
+
+
+def _is_parseable(response: Any, request_parameters: Mapping[str, Any]) -> bool:
+    """
+    A raw response is parsed only if its body has been read and isn't a stream. A post_parser is
+    caller code, so it must only run when the caller parses the response itself.
+    """
+    return (
+        request_parameters.get("stream") is not True
+        and response.is_closed
+        and isinstance(getattr(getattr(response, "_options", None), "post_parser", None), NotGiven)
+    )
 
 
 CHAIN = OpenInferenceSpanKindValues.CHAIN

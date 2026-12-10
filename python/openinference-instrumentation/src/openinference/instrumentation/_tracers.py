@@ -1,6 +1,7 @@
 import asyncio
 import collections
 import inspect
+import sys
 import warnings
 from contextlib import contextmanager
 from datetime import datetime
@@ -52,7 +53,6 @@ from openinference.semconv.trace import (
 
 from ._attributes import (
     get_input_attributes,
-    get_llm_attributes,
     get_span_kind_attributes,
     get_tool_attributes,
 )
@@ -60,6 +60,7 @@ from ._capture import _capture_span_context
 from ._spans import OpenInferenceSpan
 from .config import (
     TraceConfig,
+    get_current_trace_config,
     mask_without_externalization,
 )
 from .context_attributes import get_attributes_from_context
@@ -75,6 +76,15 @@ try:
     import pydantic  # try to import without adding a dependency
 except ImportError:
     pydantic = None
+
+
+def _iscoroutinefunction(func: Any) -> bool:
+    # asyncio.iscoroutinefunction is deprecated from Python 3.14. Before 3.12 it is also the
+    # only check that honors asyncio's legacy `_is_coroutine` marker, which asgiref's
+    # `sync_to_async` and `markcoroutinefunction` set there, so keep it on older Pythons.
+    if sys.version_info >= (3, 14):
+        return inspect.iscoroutinefunction(func)
+    return asyncio.iscoroutinefunction(func)
 
 
 class _IdGenerator(IdGenerator):
@@ -155,6 +165,8 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
         openinference_span_kind: Optional["OpenInferenceSpanKind"] = None,
     ) -> OpenInferenceSpan:
         otel_span: Span
+        # Resolve once at span start; the span keeps this config until it ends.
+        config = get_current_trace_config(self._self_config)
         # Apply masking to attributes before passing to sampler to ensure
         # samplers don't see sensitive data that should be masked
         user_attributes = dict(attributes) if attributes else {}
@@ -165,11 +177,12 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
         )
         context_attributes = dict(get_attributes_from_context())
         combined_attributes = self._get_masked_attributes_for_sampling(
+            config,
             {
                 **context_attributes,
                 **user_attributes,
                 **span_kind_attributes,
-            }
+            },
         )
 
         if get_value(_SUPPRESS_INSTRUMENTATION_KEY):
@@ -188,7 +201,7 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
                 set_status_on_exception=set_status_on_exception,
             )
 
-        openinference_span = OpenInferenceSpan(otel_span, config=self._self_config)
+        openinference_span = OpenInferenceSpan(otel_span, config=config)
 
         # Use OpenInferenceSpan wrapper's attribute handling
         if user_attributes:
@@ -203,7 +216,7 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
         return openinference_span
 
     def _get_masked_attributes_for_sampling(
-        self, attributes: Dict[str, AttributeValue]
+        self, config: TraceConfig, attributes: Dict[str, AttributeValue]
     ) -> Dict[str, AttributeValue]:
         """Apply masking to attributes before passing to samplers.
 
@@ -218,9 +231,9 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
         (the real, uploader-enabled masking happens exactly once in
         ``OpenInferenceSpan.set_attribute`` after the span exists).
         """
-        masked_attributes = {}
+        masked_attributes: Dict[str, Any] = {}
         for key, value in attributes.items():
-            masked_value = mask_without_externalization(self._self_config, key, value)
+            masked_value = mask_without_externalization(config, key, value)
             if masked_value is not None:
                 masked_attributes[key] = masked_value
         return masked_attributes
@@ -463,10 +476,10 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
                 return output
 
         if wrapped_function is not None:
-            if asyncio.iscoroutinefunction(wrapped_function):
+            if _iscoroutinefunction(wrapped_function):
                 return async_wrapper(wrapped_function)  # type: ignore[no-any-return,unused-ignore]
             return sync_wrapper(wrapped_function)  # type: ignore[no-any-return,unused-ignore]
-        return lambda f: async_wrapper(f) if asyncio.iscoroutinefunction(f) else sync_wrapper(f)  # type: ignore[return-value,unused-ignore]
+        return lambda f: async_wrapper(f) if _iscoroutinefunction(f) else sync_wrapper(f)  # type: ignore[return-value,unused-ignore]
 
     @overload  # for @tracer.tool usage (no parameters)
     def tool(
@@ -547,10 +560,10 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
                 return output
 
         if wrapped_function is not None:
-            if asyncio.iscoroutinefunction(wrapped_function):
+            if _iscoroutinefunction(wrapped_function):
                 return async_wrapper(wrapped_function)  # type: ignore[no-any-return,unused-ignore]
             return sync_wrapper(wrapped_function)  # type: ignore[no-any-return,unused-ignore]
-        return lambda f: async_wrapper(f) if asyncio.iscoroutinefunction(f) else sync_wrapper(f)  # type: ignore[return-value,unused-ignore]
+        return lambda f: async_wrapper(f) if _iscoroutinefunction(f) else sync_wrapper(f)  # type: ignore[return-value,unused-ignore]
 
     @overload  # @tracer.llm usage with no explicit application of the decorator
     def llm(
@@ -589,6 +602,85 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
         Callable[ParametersType, ReturnType],
         Callable[[Callable[ParametersType, ReturnType]], Callable[ParametersType, ReturnType]],
     ]:
+        return self._model_call(
+            wrapped_function,
+            kind=OpenInferenceSpanKindValues.LLM,
+            name=name,
+            process_input=process_input,
+            process_output=process_output,
+        )
+
+    @overload  # @tracer.decision usage with no explicit application of the decorator
+    def decision(
+        self,
+        wrapped_function: Callable[ParametersType, ReturnType],
+        /,
+        *,
+        name: None = None,
+        process_input: None = None,
+        process_output: None = None,
+    ) -> Callable[ParametersType, ReturnType]: ...
+
+    @overload  # @tracer.decision(...) usage with explicit application of the decorator
+    def decision(
+        self,
+        wrapped_function: None = None,
+        /,
+        *,
+        name: Optional[str] = None,
+        process_input: Optional[Callable[ParametersType, "Mapping[str, AttributeValue]"]] = None,
+        process_output: Optional[Callable[..., "Mapping[str, AttributeValue]"]] = None,
+    ) -> Callable[
+        [Callable[ParametersType, ReturnType]],
+        Callable[ParametersType, ReturnType],
+    ]: ...
+
+    def decision(
+        self,
+        wrapped_function: Optional[Callable[ParametersType, ReturnType]] = None,
+        /,
+        *,
+        name: Optional[str] = None,
+        process_input: Optional[Callable[ParametersType, "Mapping[str, AttributeValue]"]] = None,
+        process_output: Optional[Callable[..., "Mapping[str, AttributeValue]"]] = None,
+    ) -> Union[
+        Callable[ParametersType, ReturnType],
+        Callable[[Callable[ParametersType, ReturnType]], Callable[ParametersType, ReturnType]],
+    ]:
+        """Trace a decision model call as a DECISION span.
+
+        A decision model scores or selects among candidate options supplied in the
+        request rather than generating text. The decorator behaves exactly like
+        :meth:`llm`: it captures the arguments as ``input.value`` and the return
+        value as ``output.value`` unless ``process_input`` / ``process_output`` are
+        given, and supports sync, async, generator and async generator functions.
+        Use :func:`get_decision_attributes` in those callbacks to record the
+        ``decision.*`` model identification and token counts.
+        """
+        return self._model_call(
+            wrapped_function,
+            kind=OpenInferenceSpanKindValues.DECISION,
+            name=name,
+            process_input=process_input,
+            process_output=process_output,
+        )
+
+    def _model_call(
+        self,
+        wrapped_function: Optional[Callable[ParametersType, ReturnType]] = None,
+        /,
+        *,
+        kind: OpenInferenceSpanKindValues,
+        name: Optional[str] = None,
+        process_input: Optional[Callable[ParametersType, "Mapping[str, AttributeValue]"]] = None,
+        process_output: Optional[Callable[..., "Mapping[str, AttributeValue]"]] = None,
+    ) -> Union[
+        Callable[ParametersType, ReturnType],
+        Callable[[Callable[ParametersType, ReturnType]], Callable[ParametersType, ReturnType]],
+    ]:
+        # LLM and DECISION spans differ only in span kind: both wrap a model call
+        # whose input and output are captured as-is unless custom processors are
+        # given.
         @wrapt.decorator  # type: ignore[misc,attr-defined,unused-ignore]
         def sync_function_wrapper(
             wrapped: Callable[ParametersType, ReturnType],
@@ -597,8 +689,9 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
             kwargs: Dict[str, Any],
         ) -> ReturnType:
             tracer = self
-            with _llm_context(
+            with _model_call_context(
                 tracer=tracer,
+                kind=kind,
                 name=name,
                 process_input=process_input,
                 process_output=process_output,
@@ -606,9 +699,9 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
                 instance=instance,
                 args=args,
                 kwargs=kwargs,
-            ) as llm_context:
+            ) as model_call_context:
                 output = wrapped(*args, **kwargs)
-                llm_context.process_output(output)
+                model_call_context.process_output(output)
                 return output
 
         @wrapt.decorator  # type: ignore[misc,attr-defined,unused-ignore]
@@ -619,8 +712,9 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
             kwargs: Dict[str, Any],
         ) -> ReturnType:
             tracer = self
-            with _llm_context(
+            with _model_call_context(
                 tracer=tracer,
+                kind=kind,
                 name=name,
                 process_input=process_input,
                 process_output=process_output,
@@ -628,9 +722,9 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
                 instance=instance,
                 args=args,
                 kwargs=kwargs,
-            ) as llm_context:
+            ) as model_call_context:
                 output = await wrapped(*args, **kwargs)
-                llm_context.process_output(output)
+                model_call_context.process_output(output)
                 return output
 
         @wrapt.decorator  # type: ignore[misc,attr-defined,unused-ignore]
@@ -641,8 +735,9 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
             kwargs: Dict[str, Any],
         ) -> Generator[ReturnType, None, None]:
             tracer = self
-            with _llm_context(
+            with _model_call_context(
                 tracer=tracer,
+                kind=kind,
                 name=name,
                 process_input=process_input,
                 process_output=process_output,
@@ -650,7 +745,7 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
                 instance=instance,
                 args=args,
                 kwargs=kwargs,
-            ) as llm_context:
+            ) as model_call_context:
                 outputs: list[ReturnType] = []
                 generator = wrapped(*args, **kwargs)
                 while True:
@@ -659,11 +754,11 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
                     except StopIteration:
                         break
                     except Exception:
-                        llm_context.process_output(outputs)
+                        model_call_context.process_output(outputs)
                         raise
                     outputs.append(output)
                     yield output
-                llm_context.process_output(outputs)
+                model_call_context.process_output(outputs)
 
         @wrapt.decorator  # type: ignore[misc,attr-defined,unused-ignore]
         async def async_generator_function_wrapper(
@@ -673,8 +768,9 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
             kwargs: Dict[str, Any],
         ) -> AsyncGenerator[ReturnType, None]:
             tracer = self
-            with _llm_context(
+            with _model_call_context(
                 tracer=tracer,
+                kind=kind,
                 name=name,
                 process_input=process_input,
                 process_output=process_output,
@@ -682,7 +778,7 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
                 instance=instance,
                 args=args,
                 kwargs=kwargs,
-            ) as llm_context:
+            ) as model_call_context:
                 outputs: list[ReturnType] = []
                 generator = wrapped(*args, **kwargs)
                 while True:
@@ -691,11 +787,11 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
                     except StopAsyncIteration:
                         break
                     except Exception:
-                        llm_context.process_output(outputs)
+                        model_call_context.process_output(outputs)
                         raise
                     outputs.append(output)
                     yield output
-                llm_context.process_output(outputs)
+                model_call_context.process_output(outputs)
 
         def select_wrapper(
             wrapped: Any,
@@ -704,7 +800,7 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
                 return sync_generator_function_wrapper(wrapped)
             elif inspect.isasyncgenfunction(wrapped):
                 return async_generator_function_wrapper(wrapped)
-            elif asyncio.iscoroutinefunction(wrapped):
+            elif _iscoroutinefunction(wrapped):
                 return async_function_wrapper(wrapped)
             return sync_function_wrapper(wrapped)
 
@@ -756,7 +852,7 @@ def _chain_context(
         span.set_status(Status(StatusCode.OK))
 
 
-class _LLMContext:
+class _ModelCallContext:
     def __init__(
         self,
         span: "OpenInferenceSpan",
@@ -781,9 +877,10 @@ class _LLMContext:
 
 
 @contextmanager
-def _llm_context(
+def _model_call_context(
     *,
     tracer: "OITracer",
+    kind: OpenInferenceSpanKindValues,
     name: Optional[str],
     process_input: Optional[Callable[ParametersType, "Mapping[str, AttributeValue]"]],
     process_output: Optional[Callable[[ReturnType], "Mapping[str, AttributeValue]"]],
@@ -791,8 +888,8 @@ def _llm_context(
     instance: Any,
     args: Tuple[Any, ...],
     kwargs: Dict[str, Any],
-) -> Iterator[_LLMContext]:
-    llm_span_name = name or _infer_span_name(instance=instance, callable=wrapped)
+) -> Iterator[_ModelCallContext]:
+    span_name = name or _infer_span_name(instance=instance, callable=wrapped)
     bound_args = inspect.signature(wrapped).bind(*args, **kwargs)
     bound_args.apply_defaults()
     arguments = bound_args.arguments
@@ -804,16 +901,12 @@ def _llm_context(
             warnings.warn(f"Failed to get attributes from inputs: {error}")
     else:
         input_attributes = get_input_attributes(arguments)
-    llm_attributes = get_llm_attributes()
     with tracer.start_as_current_span(
-        llm_span_name,
-        openinference_span_kind=OpenInferenceSpanKindValues.LLM,
-        attributes={
-            **input_attributes,
-            **llm_attributes,
-        },
+        span_name,
+        openinference_span_kind=kind,
+        attributes=input_attributes,
     ) as span:
-        context = _LLMContext(
+        context = _ModelCallContext(
             span=span,
             process_output=process_output,
         )
@@ -1025,6 +1118,8 @@ def _get_jsonschema_type(annotation_type: type) -> Dict[str, Any]:
         and isinstance(annotation_type, type)
         and issubclass(annotation_type, pydantic.BaseModel)
     ):
+        if hasattr(annotation_type, "model_json_schema"):
+            return annotation_type.model_json_schema()  # type: ignore[no-any-return]
         return annotation_type.schema()  # type: ignore[no-any-return,attr-defined]
     return {}
 

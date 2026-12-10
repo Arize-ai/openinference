@@ -1,6 +1,6 @@
 import json
 from datetime import datetime
-from typing import Any, Dict, Optional, Sequence, Union
+from typing import Any, Callable, Dict, Optional, Sequence, Union
 from unittest.mock import MagicMock
 
 import pytest
@@ -23,6 +23,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 from opentelemetry.util._importlib_metadata import entry_points
+from pydantic import BaseModel
 from typing_extensions import TypeGuard
 
 from openinference.instrumentation import OITracer, suppress_tracing, using_attributes
@@ -56,6 +57,13 @@ except ImportError:
     pass
 
 _ASYNC_PIPELINE_NAME = AsyncPipeline.__name__
+
+
+def _span_attributes(span: Any) -> Dict[str, Any]:
+    # opentelemetry-api 1.45 types these values as AnyValue, which mypy will not
+    # iterate or compare. Tests only need the runtime mapping.
+    return dict(span.attributes or {})
+
 
 # The non-chat `OpenAIGenerator` was removed from haystack-ai in 3.0.0 (only chat generators
 # remain). Guard the import so the pinned env (haystack-ai < 3.0) still exercises these tests
@@ -97,7 +105,7 @@ class TestInstrumentor:
 
     # Ensure we're using the common OITracer from common openinference-instrumentation pkg
     def test_oitracer(self, setup_haystack_instrumentation: Any) -> None:
-        assert isinstance(HaystackInstrumentor()._tracer, OITracer)
+        assert isinstance(HaystackInstrumentor()._tracer, OITracer)  # type: ignore[no-untyped-call,unused-ignore]
 
 
 @pytest.mark.vcr
@@ -132,7 +140,7 @@ async def test_async_pipeline_with_chat_prompt_builder_and_chat_generator_produc
     assert span.status.is_ok
     assert not span.events
     assert span.name == "ChatPromptBuilder.run"
-    attributes = dict(span.attributes or {})
+    attributes = _span_attributes(span)
     assert attributes.pop(OPENINFERENCE_SPAN_KIND) == CHAIN
     assert attributes.pop(INPUT_MIME_TYPE) == JSON
     assert isinstance(attributes.pop(INPUT_VALUE), str)
@@ -144,7 +152,7 @@ async def test_async_pipeline_with_chat_prompt_builder_and_chat_generator_produc
     assert span.status.is_ok
     assert not span.events
     assert span.name == "OpenAIChatGenerator.run_async"
-    attributes = dict(span.attributes or {})
+    attributes = _span_attributes(span)
     assert attributes.pop(OPENINFERENCE_SPAN_KIND) == LLM
     assert attributes.pop(INPUT_MIME_TYPE) == JSON
     assert isinstance(attributes.pop(INPUT_VALUE), str)
@@ -180,7 +188,7 @@ async def test_async_pipeline_with_chat_prompt_builder_and_chat_generator_produc
     assert span.status.is_ok
     assert not span.events
     assert span.name == f"{_ASYNC_PIPELINE_NAME}.run_async_generator"
-    attributes = dict(span.attributes or {})
+    attributes = _span_attributes(span)
     assert attributes.pop(OPENINFERENCE_SPAN_KIND) == CHAIN
     assert attributes.pop(INPUT_MIME_TYPE) == JSON
     assert isinstance(attributes.pop(INPUT_VALUE), str)
@@ -191,7 +199,7 @@ async def test_async_pipeline_with_chat_prompt_builder_and_chat_generator_produc
     assert span.status.is_ok
     assert not span.events
     assert span.name == f"{_ASYNC_PIPELINE_NAME}.run_async"
-    attributes = dict(span.attributes or {})
+    attributes = _span_attributes(span)
     assert attributes.pop(OPENINFERENCE_SPAN_KIND) == CHAIN
     assert attributes.pop(INPUT_MIME_TYPE) == JSON
     assert isinstance(attributes.pop(INPUT_VALUE), str)
@@ -232,7 +240,7 @@ def test_pipeline_with_chat_prompt_builder_and_chat_generator_produces_expected_
     assert span.status.is_ok
     assert not span.events
     assert span.name == "ChatPromptBuilder.run"
-    attributes = dict(span.attributes or {})
+    attributes = _span_attributes(span)
     assert attributes.pop(OPENINFERENCE_SPAN_KIND) == CHAIN
     assert attributes.pop(INPUT_MIME_TYPE) == JSON
     assert isinstance(attributes.pop(INPUT_VALUE), str)
@@ -244,7 +252,7 @@ def test_pipeline_with_chat_prompt_builder_and_chat_generator_produces_expected_
     assert span.status.is_ok
     assert not span.events
     assert span.name == "OpenAIChatGenerator.run"
-    attributes = dict(span.attributes or {})
+    attributes = _span_attributes(span)
     assert attributes.pop(OPENINFERENCE_SPAN_KIND) == LLM
     assert attributes.pop(INPUT_MIME_TYPE) == JSON
     assert isinstance(attributes.pop(INPUT_VALUE), str)
@@ -280,7 +288,7 @@ def test_pipeline_with_chat_prompt_builder_and_chat_generator_produces_expected_
     assert span.status.is_ok
     assert not span.events
     assert span.name == "Pipeline.run"
-    attributes = dict(span.attributes or {})
+    attributes = _span_attributes(span)
     assert attributes.pop(OPENINFERENCE_SPAN_KIND) == CHAIN
     assert attributes.pop(INPUT_MIME_TYPE) == JSON
     assert isinstance(attributes.pop(INPUT_VALUE), str)
@@ -442,7 +450,7 @@ def test_tool_calling_llm_span_has_expected_attributes(
     assert span.name == "OpenAIChatGenerator.run"
     assert span.status.is_ok
     assert not span.events
-    attributes = dict(span.attributes or {})
+    attributes = _span_attributes(span)
     assert attributes.pop(OPENINFERENCE_SPAN_KIND) == "LLM"
     assert isinstance(llm_model_name := attributes.pop(LLM_MODEL_NAME), str)
     assert "gpt-4o" in llm_model_name
@@ -472,6 +480,7 @@ def test_tool_calling_llm_span_has_expected_attributes(
     )
     assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
     assert json.loads(tool_call_arguments) == {"location": "Berlin"}
+    assert LLM_INVOCATION_PARAMETERS not in attributes
     assert isinstance(prompt_tokens := attributes.pop(LLM_TOKEN_COUNT_PROMPT), int)
     assert isinstance(completion_tokens := attributes.pop(LLM_TOKEN_COUNT_COMPLETION), int)
     assert isinstance(total_tokens := attributes.pop(LLM_TOKEN_COUNT_TOTAL), int)
@@ -546,7 +555,7 @@ def test_async_pipeline_tool_calling_llm_span_has_expected_attributes(
     assert span.name == generator_span_name
     assert span.status.is_ok
     assert not span.events
-    attributes = dict(span.attributes or {})
+    attributes = _span_attributes(span)
     assert attributes.pop(OPENINFERENCE_SPAN_KIND) == "LLM"
     assert isinstance(llm_model_name := attributes.pop(LLM_MODEL_NAME), str)
     assert "gpt-4o" in llm_model_name
@@ -576,6 +585,7 @@ def test_async_pipeline_tool_calling_llm_span_has_expected_attributes(
     )
     assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
     assert json.loads(tool_call_arguments) == {"location": "Berlin, Germany"}
+    assert LLM_INVOCATION_PARAMETERS not in attributes
     assert isinstance(prompt_tokens := attributes.pop(LLM_TOKEN_COUNT_PROMPT), int)
     assert isinstance(completion_tokens := attributes.pop(LLM_TOKEN_COUNT_COMPLETION), int)
     assert isinstance(total_tokens := attributes.pop(LLM_TOKEN_COUNT_TOTAL), int)
@@ -586,7 +596,7 @@ def test_async_pipeline_tool_calling_llm_span_has_expected_attributes(
 def test_instrument_and_uninstrument_methods_wrap_and_unwrap_expected_methods(
     tracer_provider: TracerProvider,
 ) -> None:
-    HaystackInstrumentor().instrument(tracer_provider=tracer_provider)
+    HaystackInstrumentor().instrument(tracer_provider=tracer_provider)  # type: ignore[no-untyped-call,unused-ignore]
 
     assert hasattr(Pipeline.run, "__wrapped__")
     assert hasattr(Pipeline._run_component, "__wrapped__")
@@ -595,7 +605,7 @@ def test_instrument_and_uninstrument_methods_wrap_and_unwrap_expected_methods(
     assert hasattr(AsyncPipeline.run_async_generator, "__wrapped__")
     assert hasattr(AsyncPipeline._run_component_async, "__wrapped__")
 
-    HaystackInstrumentor().uninstrument()
+    HaystackInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
 
     assert not hasattr(Pipeline.run, "__wrapped__")
     assert not hasattr(Pipeline._run_component, "__wrapped__")
@@ -632,7 +642,7 @@ def test_openai_chat_generator_llm_span_has_expected_attributes(
     assert span.status.is_ok
     assert not span.events
     assert span.name == "OpenAIChatGenerator.run"
-    attributes = dict(span.attributes or {})
+    attributes = _span_attributes(span)
     assert attributes.pop(OPENINFERENCE_SPAN_KIND) == "LLM"
     assert (
         attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_CONTENT}")
@@ -706,7 +716,7 @@ async def test_async_pipeline_openai_chat_generator_llm_span_has_expected_attrib
     assert span.status.is_ok
     assert not span.events
     assert span.name == "OpenAIChatGenerator.run_async"
-    attributes = dict(span.attributes or {})
+    attributes = _span_attributes(span)
     assert attributes.pop(OPENINFERENCE_SPAN_KIND) == "LLM"
     assert (
         attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_CONTENT}")
@@ -770,7 +780,7 @@ def test_openai_generator_llm_span_has_expected_attributes(
     assert span.name == "OpenAIGenerator.run"
     assert span.status.is_ok
     assert not span.events
-    attributes = dict(span.attributes or {})
+    attributes = _span_attributes(span)
     assert attributes.pop(OPENINFERENCE_SPAN_KIND) == "LLM"
     assert attributes.pop(INPUT_MIME_TYPE) == JSON
     assert isinstance(input_value := attributes.pop(INPUT_VALUE), str)
@@ -859,7 +869,7 @@ def test_prompt_builder_llm_span_has_expected_attributes(
     assert span.name == "PromptBuilder.run"
     assert span.status.is_ok
     assert not span.events
-    attributes = dict(span.attributes or {})
+    attributes = _span_attributes(span)
     assert attributes.pop(OPENINFERENCE_SPAN_KIND) == "LLM"
     assert attributes.pop(INPUT_MIME_TYPE) == JSON
     assert isinstance(attributes.pop(INPUT_VALUE), str)
@@ -915,7 +925,7 @@ def test_cohere_reranker_span_has_expected_attributes(
     assert span.name == "CohereRanker.run"
     assert span.status.is_ok
     assert not span.events
-    attributes = dict(span.attributes or {})
+    attributes = _span_attributes(span)
     assert attributes.pop(OPENINFERENCE_SPAN_KIND) == RERANKER
     assert attributes.pop(INPUT_MIME_TYPE) == JSON
     assert isinstance(attributes.pop(INPUT_VALUE), str)
@@ -981,7 +991,7 @@ def test_serperdev_websearch_retriever_span_has_expected_attributes(
     assert span.name == "SerperDevWebSearch.run"
     assert span.status.is_ok
     assert not span.events
-    attributes = dict(span.attributes or {})
+    attributes = _span_attributes(span)
     assert attributes.pop(OPENINFERENCE_SPAN_KIND) == RETRIEVER
     assert attributes.pop(INPUT_MIME_TYPE) == JSON
     assert isinstance(input_value := attributes.pop(INPUT_VALUE), str)
@@ -1043,7 +1053,7 @@ def test_openai_document_embedder_embedding_span_has_expected_attributes(
     assert span.name == "CreateEmbeddings"
     assert span.status.is_ok
     assert not span.events
-    attributes = dict(span.attributes or {})
+    attributes = _span_attributes(span)
     assert attributes.pop(OPENINFERENCE_SPAN_KIND) == "EMBEDDING"
     assert attributes.pop(INPUT_MIME_TYPE) == JSON
     assert isinstance(input_value := attributes.pop(INPUT_VALUE), str)
@@ -1127,7 +1137,7 @@ def test_error_status_code_and_exception_events_with_invalid_api_key(
         assert len(span.events) == 1
         event = span.events[0]
         assert event.name == "exception"
-        event_attributes = dict(event.attributes or {})
+        event_attributes = _span_attributes(event)
         assert isinstance(exception_message := event_attributes["exception.message"], str)
         assert "401" in exception_message
         assert "api key" in exception_message.lower()
@@ -1163,7 +1173,7 @@ def test_pipeline_and_component_spans_contain_context_attributes(
     spans = in_memory_span_exporter.get_finished_spans()
     assert len(spans) == 2
     for span in spans:
-        attributes = dict(span.attributes or {})
+        attributes = _span_attributes(span)
         assert attributes.get(SESSION_ID, "session-id")
         assert attributes.get(USER_ID, "user-id")
         assert attributes.get(METADATA, '{"metadata-key": "metadata-value"}')
@@ -1230,7 +1240,7 @@ async def test_agent_run_component_spans(
     openai_span = spans[0]
     assert openai_span.name == f"OpenAIChatGenerator.{run_method}"
     assert openai_span.status.is_ok
-    attributes = dict(openai_span.attributes or {})
+    attributes = _span_attributes(openai_span)
     assert attributes.pop(OPENINFERENCE_SPAN_KIND) == "LLM"
     assert attributes.pop(INPUT_MIME_TYPE) == JSON
     assert isinstance(attributes.pop(INPUT_VALUE), str)
@@ -1263,7 +1273,7 @@ async def test_agent_run_component_spans(
         tool_invoker_span = spans[1]
         assert tool_invoker_span.name == f"ToolInvoker.{run_method}"
         assert tool_invoker_span.status.is_ok
-        attributes = dict(tool_invoker_span.attributes or {})
+        attributes = _span_attributes(tool_invoker_span)
         assert attributes.pop(OPENINFERENCE_SPAN_KIND) == "CHAIN"
         assert attributes.pop(INPUT_MIME_TYPE) == JSON
         assert isinstance(attributes.pop(INPUT_VALUE), str)
@@ -1273,7 +1283,7 @@ async def test_agent_run_component_spans(
     openai_span = spans[second_llm_index]
     assert openai_span.name == f"OpenAIChatGenerator.{run_method}"
     assert openai_span.status.is_ok
-    attributes = dict(openai_span.attributes or {})
+    attributes = _span_attributes(openai_span)
     assert attributes.pop(OPENINFERENCE_SPAN_KIND) == "LLM"
     assert attributes.pop(INPUT_MIME_TYPE) == JSON
     assert isinstance(attributes.pop(INPUT_VALUE), str)
@@ -1301,7 +1311,7 @@ async def test_agent_run_component_spans(
     agent_run_span = spans[agent_index]  # root span
     assert agent_run_span.name == f"Agent.{run_method}"
     assert agent_run_span.status.is_ok
-    attributes = dict(agent_run_span.attributes or {})
+    attributes = _span_attributes(agent_run_span)
     assert attributes.pop(OPENINFERENCE_SPAN_KIND) == "CHAIN"
     assert attributes.pop(INPUT_MIME_TYPE) == JSON
     assert isinstance(attributes.pop(INPUT_VALUE), str)
@@ -1334,18 +1344,22 @@ def test_individual_component_without_child_components(
     retriever = InMemoryBM25Retriever(document_store=document_store)
     results = retriever.run(query="How many languages are spoken around the world today?")
     assert results.get("documents") is not None
-    assert len(results["documents"]) == 3
+    # Haystack >= 3.0 drops documents whose BM25 score is exactly zero (no query term
+    # overlap), so the number of retrieved documents depends on the haystack-ai version.
+    assert 1 <= len(results["documents"]) <= len(documents)
+    written_contents = {document.content for document in documents}
     for document in results["documents"]:
         assert isinstance(document, Document)
         assert document.id is not None
         assert document.content_type == "text"
         assert isinstance(document.content, str)
+        assert document.content in written_contents
     spans = in_memory_span_exporter.get_finished_spans()
     assert len(spans) == 1
     retriever_span = spans[0]
     assert retriever_span.name == "InMemoryBM25Retriever.run"
     assert retriever_span.status.is_ok
-    attributes = dict(retriever_span.attributes or {})
+    attributes = _span_attributes(retriever_span)
     assert attributes.pop(OPENINFERENCE_SPAN_KIND) == "RETRIEVER"
     assert attributes.pop(INPUT_MIME_TYPE) == JSON
     assert isinstance(attributes.pop(INPUT_VALUE), str)
@@ -1389,18 +1403,22 @@ async def test_individual_component_run_async_without_child_components(
         query="How many languages are spoken around the world today?"
     )
     assert results.get("documents") is not None
-    assert len(results["documents"]) == 3
+    # Haystack >= 3.0 drops documents whose BM25 score is exactly zero (no query term
+    # overlap), so the number of retrieved documents depends on the haystack-ai version.
+    assert 1 <= len(results["documents"]) <= len(documents)
+    written_contents = {document.content for document in documents}
     for document in results["documents"]:
         assert isinstance(document, Document)
         assert document.id is not None
         assert document.content_type == "text"
         assert isinstance(document.content, str)
+        assert document.content in written_contents
     spans = in_memory_span_exporter.get_finished_spans()
     assert len(spans) == 1
     retriever_span = spans[0]
     assert retriever_span.name == "InMemoryBM25Retriever.run_async"
     assert retriever_span.status.is_ok
-    attributes = dict(retriever_span.attributes or {})
+    attributes = _span_attributes(retriever_span)
     assert attributes.pop(OPENINFERENCE_SPAN_KIND) == "RETRIEVER"
     assert attributes.pop(INPUT_MIME_TYPE) == JSON
     assert isinstance(attributes.pop(INPUT_VALUE), str)
@@ -1593,3 +1611,176 @@ TOOL_CALL_FUNCTION_NAME = ToolCallAttributes.TOOL_CALL_FUNCTION_NAME
 LLM_PROMPT_TEMPLATE = SpanAttributes.LLM_PROMPT_TEMPLATE
 LLM_PROMPT_TEMPLATE_VARIABLES = SpanAttributes.LLM_PROMPT_TEMPLATE_VARIABLES
 USER_ID = SpanAttributes.USER_ID
+
+
+from typing import List  # noqa: E402
+
+from haystack import component  # noqa: E402
+from haystack.dataclasses import ToolCall  # noqa: E402
+
+
+@component
+class FakeChatGenerator:
+    def __init__(self, generation_kwargs: Optional[Dict[str, Any]] = None) -> None:
+        self.generation_kwargs = generation_kwargs
+
+    @component.output_types(replies=List[ChatMessage])
+    def run(
+        self,
+        messages: List[ChatMessage],
+        generation_kwargs: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        # A reply that pairs text with a tool call, and one whose meta carries no
+        # finish_reason (haystack's own streaming conversion leaves it None when no
+        # chunk reports one).
+        tool_reply = ChatMessage.from_assistant(
+            text="Let me check that for you.",
+            tool_calls=[
+                ToolCall(tool_name="get_weather", arguments={"city": "Paris"}, id="call_1")
+            ],
+            meta={"model": "fake-model", "finish_reason": "tool_calls"},
+        )
+        plain_reply = ChatMessage.from_assistant(
+            text="streamed answer",
+            meta={"model": "fake-model"},
+        )
+        return {"replies": [tool_reply, plain_reply]}
+
+
+@component
+class FakeTextGenerator:
+    @component.output_types(replies=List[str])
+    def run(self, prompt: str) -> Dict[str, Any]:
+        return {"replies": ["answer one", "answer two"]}
+
+
+def test_output_messages_keep_content_without_finish_reason(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_haystack_instrumentation: Any,
+) -> None:
+    pipe = Pipeline()
+    pipe.add_component(
+        "chat_llm",
+        FakeChatGenerator(generation_kwargs={"temperature": 0.9, "top_p": 0.5, "max_tokens": 1}),
+    )
+    pipe.add_component("text_llm", FakeTextGenerator())
+    pipe.run(
+        {
+            "chat_llm": {
+                "messages": [ChatMessage.from_user("hi")],
+                "generation_kwargs": {"temperature": 0.0, "max_tokens": 50},
+            },
+            "text_llm": {"prompt": "hi"},
+        }
+    )
+
+    spans = {span.name: span for span in in_memory_span_exporter.get_finished_spans()}
+    chat_attributes = dict(spans["FakeChatGenerator.run"].attributes or {})
+    assert chat_attributes.pop(OPENINFERENCE_SPAN_KIND) == "LLM"
+    assert chat_attributes.pop(LLM_MODEL_NAME) == "fake-model"
+    assert chat_attributes.pop(INPUT_MIME_TYPE) == JSON
+    assert isinstance(chat_attributes.pop(INPUT_VALUE), str)
+    assert chat_attributes.pop(OUTPUT_MIME_TYPE) == JSON
+    assert isinstance(chat_attributes.pop(OUTPUT_VALUE), str)
+    assert chat_attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_CONTENT}") == "hi"
+    assert chat_attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "user"
+    assert chat_attributes.pop(LLM_INVOCATION_PARAMETERS) == (
+        '{"temperature": 0.0, "top_p": 0.5, "max_tokens": 50}'
+    )
+    assert (
+        chat_attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}")
+        == "Let me check that for you."
+    )
+    assert (
+        chat_attributes.pop(
+            f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_TOOL_CALLS}.0.{TOOL_CALL_FUNCTION_NAME}"
+        )
+        == "get_weather"
+    )
+    assert isinstance(
+        tool_call_arguments := chat_attributes.pop(
+            f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_TOOL_CALLS}.0.{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}"
+        ),
+        str,
+    )
+    assert json.loads(tool_call_arguments) == {"city": "Paris"}
+    assert chat_attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
+    assert chat_attributes.pop(f"{LLM_OUTPUT_MESSAGES}.1.{MESSAGE_CONTENT}") == "streamed answer"
+    assert chat_attributes.pop(f"{LLM_OUTPUT_MESSAGES}.1.{MESSAGE_ROLE}") == "assistant"
+    assert not chat_attributes
+
+    text_attributes = dict(spans["FakeTextGenerator.run"].attributes or {})
+    assert text_attributes.pop(OPENINFERENCE_SPAN_KIND) == "LLM"
+    assert text_attributes.pop(INPUT_MIME_TYPE) == JSON
+    assert isinstance(text_attributes.pop(INPUT_VALUE), str)
+    assert text_attributes.pop(OUTPUT_MIME_TYPE) == JSON
+    assert isinstance(text_attributes.pop(OUTPUT_VALUE), str)
+    assert text_attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_CONTENT}") == "hi"
+    assert text_attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "user"
+    assert text_attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}") == "answer one"
+    assert text_attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
+    assert text_attributes.pop(f"{LLM_OUTPUT_MESSAGES}.1.{MESSAGE_CONTENT}") == "answer two"
+    assert text_attributes.pop(f"{LLM_OUTPUT_MESSAGES}.1.{MESSAGE_ROLE}") == "assistant"
+    assert not text_attributes
+
+
+@component
+class FakeChatGeneratorWithoutDefaults:
+    # No generation_kwargs attribute: only per-run kwargs reach the span.
+    @component.output_types(replies=List[ChatMessage])
+    def run(
+        self,
+        messages: List[ChatMessage],
+        generation_kwargs: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        return {"replies": [ChatMessage.from_assistant("ok", meta={"model": "fake-model"})]}
+
+
+class City(BaseModel):
+    name: str
+
+
+class CityWithCallable(BaseModel):
+    # pydantic cannot build a JSON schema for a Callable field.
+    name: str
+    formatter: Callable[[str], str]
+
+
+@pytest.mark.parametrize(
+    "generation_kwargs, expected",
+    [
+        pytest.param(
+            {"temperature": 0.0, "response_format": City, "tools": [{"type": "function"}]},
+            {"temperature": 0.0, "response_format": City.model_json_schema()},
+            id="pydantic-response-format-and-tools",
+        ),
+        pytest.param(
+            {"response_format": CityWithCallable},
+            {"response_format": "CityWithCallable"},
+            id="response-format-without-json-schema",
+        ),
+    ],
+)
+def test_llm_invocation_parameters_from_run_kwargs_only(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_haystack_instrumentation: Any,
+    generation_kwargs: Dict[str, Any],
+    expected: Dict[str, Any],
+) -> None:
+    pipe = Pipeline()
+    pipe.add_component("chat_llm", FakeChatGeneratorWithoutDefaults())
+    pipe.run(
+        {
+            "chat_llm": {
+                "messages": [ChatMessage.from_user("hi")],
+                "generation_kwargs": generation_kwargs,
+            }
+        }
+    )
+
+    spans = {span.name: span for span in in_memory_span_exporter.get_finished_spans()}
+    attributes = dict(spans["FakeChatGeneratorWithoutDefaults.run"].attributes or {})
+    assert isinstance(invocation_parameters := attributes.get(LLM_INVOCATION_PARAMETERS), str)
+    assert json.loads(invocation_parameters) == expected

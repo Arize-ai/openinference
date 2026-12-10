@@ -8,7 +8,9 @@ from types import SimpleNamespace
 from typing import Any, AsyncGenerator, cast
 
 import pytest
-from google.adk import Agent, __version__
+from google.adk import Agent
+from google.adk.agents import LlmAgent
+from google.adk.apps import App
 from google.adk.code_executors.built_in_code_executor import BuiltInCodeExecutor
 from google.adk.events import Event, EventActions
 from google.adk.models.base_llm import BaseLlm
@@ -19,6 +21,7 @@ from google.adk.runners import InMemoryRunner
 from google.adk.tools.agent_tool import AgentTool
 from google.adk.tools.load_artifacts_tool import load_artifacts_tool as load_artifacts
 from google.adk.tools.tool_context import ToolContext
+from google.adk.workflow import START, Workflow
 from google.genai import types
 from opentelemetry import trace as trace_api
 from opentelemetry.sdk.trace import ReadableSpan
@@ -40,7 +43,21 @@ from openinference.instrumentation.google_adk._wrappers import (
 )
 from openinference.semconv.trace import MessageAttributes, SpanAttributes, ToolCallAttributes
 
-_VERSION = cast(tuple[int, int, int], tuple(int(x) for x in __version__.split(".")[:3]))
+_ADK_NATIVE_PREFIXES = ("gen_ai.", "gcp.vertex.agent.")
+
+
+def _openinference_attributes(span: ReadableSpan) -> dict[str, Any]:
+    """Returns the span's attributes minus the ones ADK's own telemetry writes.
+
+    ADK's `gen_ai.*` and `gcp.vertex.agent.*` keys follow ADK's telemetry schema,
+    which changes between releases, so exhaustive checks cover only OpenInference keys.
+    """
+    return {
+        key: value
+        for key, value in (span.attributes or {}).items()
+        if not key.startswith(_ADK_NATIVE_PREFIXES)
+    }
+
 
 _WEATHER_QUESTION = "What is the weather in New York?"
 _CODE_EXECUTION_QUESTION = (
@@ -64,10 +81,8 @@ def _pop_tool_span_id(attributes: dict[str, Any]) -> None:
 def _assert_transcript_content(
     attributes: dict[str, Any], key: str, prefix: str, payload: str
 ) -> None:
-    # google-adk 2.x wraps quoted agent-transcript payloads between
-    # <<<BEGIN_QUOTED_AGENT_CONTENT>>> / <<<END_QUOTED_AGENT_CONTENT>>> markers
-    # (older versions inlined the payload right after the prefix), so assert on
-    # the stable prefix and payload substrings rather than an exact string.
+    # Quoted agent-transcript payloads sit between marker lines, so match the
+    # prefix and the payload instead of the whole string.
     text = str(attributes.pop(key, None) or "")
     assert prefix in text
     assert payload in text
@@ -147,23 +162,24 @@ class _StreamFailureLlm(BaseLlm):
         raise RuntimeError("stream failed")
 
 
+class _TextLlm(BaseLlm):
+    """A fake model that answers with a single text chunk."""
+
+    async def generate_content_async(
+        self, llm_request: LlmRequest, stream: bool = False
+    ) -> AsyncGenerator[LlmResponse, None]:
+        yield LlmResponse(content=types.Content(role="model", parts=[types.Part(text="hello")]))
+
+
 def _failing_tool() -> dict[str, str]:
     raise RuntimeError("tool boom")
 
 
 def _get_usage_metadata_from_llm_response(attributes: Mapping[str, Any]) -> Mapping[str, Any]:
-    for key in (SpanAttributes.OUTPUT_VALUE, "gcp.vertex.agent.llm_response"):
-        payload = attributes.get(key)
-        if not isinstance(payload, str):
-            continue
-        try:
-            response = json.loads(payload)
-        except json.JSONDecodeError:
-            continue
-        usage_metadata = response.get("usage_metadata") or response.get("usageMetadata")
-        if isinstance(usage_metadata, Mapping):
-            return usage_metadata
-    raise AssertionError("Expected LLM response usage metadata in span attributes.")
+    response = json.loads(attributes[SpanAttributes.OUTPUT_VALUE])
+    usage_metadata = response.get("usage_metadata") or response.get("usageMetadata")
+    assert isinstance(usage_metadata, Mapping), "Expected usage metadata in output.value"
+    return usage_metadata
 
 
 def _get_count(metadata: Mapping[str, Any], snake_case: str, camel_case: str) -> int:
@@ -441,6 +457,50 @@ async def test_call_llm_span_ends_error_on_real_adk_stream_exception(
     assert call_llm_span.status.status_code == trace_api.StatusCode.ERROR
 
 
+async def test_adk_native_spans_do_not_leak_when_adk_tracer_exports(
+    tracer_provider: trace_api.TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ADK's own tracer exports wherever the global tracer provider does. Point it
+    at the test exporter, as a global provider would, and check that a plain
+    agent run still produces only the OpenInference span tree."""
+    from google.adk import runners
+    from google.adk.flows.llm_flows.tools import _batch_executor
+    from google.adk.telemetry import node_tracing, tracing
+
+    adk_tracer = tracer_provider.get_tracer("gcp.vertex.agent")
+    for module in (runners, tracing, node_tracing, _batch_executor):
+        monkeypatch.setattr(module, "tracer", adk_tracer, raising=False)
+
+    GoogleADKInstrumentor().instrument(tracer_provider=tracer_provider)
+    try:
+        agent = Agent(name=f"agent{token_hex(4)}", model=_TextLlm(model="fake-model"))
+        runner = InMemoryRunner(agent=agent, app_name=f"app{token_hex(4)}")
+        session = await runner.session_service.create_session(app_name=runner.app_name, user_id="u")
+        async for _ in runner.run_async(
+            user_id="u",
+            session_id=session.id,
+            new_message=types.Content(role="user", parts=[types.Part(text="hi")]),
+        ):
+            pass
+    finally:
+        GoogleADKInstrumentor().uninstrument()
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert [(span.name, span.instrumentation_scope.name) for span in spans] == [  # type: ignore[union-attr]
+        ("call_llm", _OI_SCOPE),
+        (f"agent_run [{agent.name}]", _OI_SCOPE),
+        (f"invocation [{runner.app_name}]", _OI_SCOPE),
+    ]
+    call_llm_span, agent_run_span, invocation_span = spans
+    assert call_llm_span.parent is not None
+    assert call_llm_span.parent.span_id == agent_run_span.context.span_id
+    assert agent_run_span.parent is not None
+    assert agent_run_span.parent.span_id == invocation_span.context.span_id
+    assert (call_llm_span.attributes or {}).get(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
+
+
 async def test_base_agent_run_async_keeps_content_output_after_state_delta_final_event(
     tracer_provider: trace_api.TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
@@ -540,14 +600,6 @@ async def test_base_agent_run_async_does_not_capture_transfer_event_as_output(
     assert SpanAttributes.OUTPUT_VALUE not in attributes
 
 
-@pytest.mark.skipif(
-    _VERSION < (1, 17, 0),
-    reason=(
-        "AgentTool uses the wrapped agent name as the child runner app before "
-        "google-adk v1.17.0 release. This regression asserts the newer parent-app "
-        "sub-agent invocation shape."
-    ),
-)
 @pytest.mark.vcr
 async def test_sub_agent_session_id_not_overwritten_by_adk_internal_uuid(
     instrument: Any,
@@ -723,7 +775,7 @@ async def test_google_adk_instrumentor(
     invocation_span = spans_by_name[f"invocation [{app_name}]"][0]
     assert invocation_span.status.is_ok
     assert not invocation_span.parent
-    invocation_attributes = dict(invocation_span.attributes or {})
+    invocation_attributes = _openinference_attributes(invocation_span)
     assert invocation_attributes.pop("user.id", None) == user_id
     assert invocation_attributes.pop("session.id", None) == session_id
     assert invocation_attributes.pop("openinference.span.kind", None) == "CHAIN"
@@ -737,26 +789,20 @@ async def test_google_adk_instrumentor(
     assert agent_run_span.status.is_ok
     assert agent_run_span.parent
     assert agent_run_span.parent is invocation_span.get_span_context()
-    agent_run_attributes = dict(agent_run_span.attributes or {})
+    agent_run_attributes = _openinference_attributes(agent_run_span)
     assert agent_run_attributes.pop("user.id", None) == user_id
     assert agent_run_attributes.pop("session.id", None) == session_id
     assert agent_run_attributes.pop("openinference.span.kind", None) == "AGENT"
     assert agent_run_attributes.pop("agent.name", None) == agent_name
     assert agent_run_attributes.pop("output.mime_type", None) == "application/json"
     assert agent_run_attributes.pop("output.value", None)
-    # GenAI attributes set by google-adk library
-    agent_run_attributes.pop("gen_ai.agent.description", None)
-    agent_run_attributes.pop("gen_ai.agent.name", None)
-    agent_run_attributes.pop("gen_ai.conversation.id", None)
-    agent_run_attributes.pop("gen_ai.operation.name", None)
-    agent_run_attributes.pop("gen_ai.agent.version", None)
     assert not agent_run_attributes
 
     call_llm_span0 = spans_by_name["call_llm"][0]
     assert call_llm_span0.status.is_ok
     assert call_llm_span0.parent
     assert call_llm_span0.parent is agent_run_span.get_span_context()
-    call_llm_attributes0 = dict(call_llm_span0.attributes or {})
+    call_llm_attributes0 = _openinference_attributes(call_llm_span0)
     assert call_llm_attributes0.pop("user.id", None) == user_id
     assert call_llm_attributes0.pop("session.id", None) == session_id
     assert call_llm_attributes0.pop("openinference.span.kind", None) == "LLM"
@@ -799,28 +845,15 @@ async def test_google_adk_instrumentor(
     assert call_llm_attributes0.pop("llm.token_count.total", None) == 113
     assert call_llm_attributes0.pop("llm.tools.0.tool.json_schema", None)
     assert call_llm_attributes0.pop("llm.provider", None) == "google"
-    assert call_llm_attributes0.pop("gcp.vertex.agent.event_id", None)
-    assert call_llm_attributes0.pop("gcp.vertex.agent.invocation_id", None)
-    assert call_llm_attributes0.pop("gcp.vertex.agent.llm_request", None)
-    assert call_llm_attributes0.pop("gcp.vertex.agent.llm_response", None)
-    assert call_llm_attributes0.pop("gcp.vertex.agent.session_id", None)
-    assert call_llm_attributes0.pop("gen_ai.request.model", None) == "gemini-2.0-flash"
-    assert call_llm_attributes0.pop("gen_ai.system", None) == "gcp.vertex.agent"
-    if _VERSION >= (1, 5, 0):
-        assert call_llm_attributes0.pop("gen_ai.usage.input_tokens", None) == 107
-        assert call_llm_attributes0.pop("gen_ai.usage.output_tokens", None) == 6
-    call_llm_attributes0.pop("gen_ai.response.finish_reasons", None)
-    call_llm_attributes0.pop("gen_ai.agent.name", None)
-    call_llm_attributes0.pop("gen_ai.conversation.id", None)
-    call_llm_attributes0.pop("gen_ai.operation.name", None)
-    call_llm_attributes0.pop("gen_ai.agent.version", None)
     assert not call_llm_attributes0
 
     tool_span = spans_by_name["execute_tool get_weather"][0]
     assert tool_span.status.is_ok
     assert tool_span.parent
-    assert tool_span.parent is call_llm_span0.get_span_context()
-    tool_attributes = dict(tool_span.attributes or {})
+    # _with_caller_context restores the caller context around the model
+    # call, so this tool span's parent is the agent span.
+    assert tool_span.parent is agent_run_span.get_span_context()
+    tool_attributes = _openinference_attributes(tool_span)
     assert tool_attributes.pop("user.id", None) == user_id
     assert tool_attributes.pop("session.id", None) == session_id
     assert tool_attributes.pop("openinference.span.kind", None) == "TOOL"
@@ -834,31 +867,14 @@ async def test_google_adk_instrumentor(
     )
     assert tool_attributes.pop("tool.name", None) == "get_weather"
     assert tool_attributes.pop("tool.parameters", None) == '{"city": "New York"}'
-    assert tool_attributes.pop("gcp.vertex.agent.event_id", None)
-    assert tool_attributes.pop("gcp.vertex.agent.llm_request", None) == "{}"
-    assert tool_attributes.pop("gcp.vertex.agent.llm_response", None) == "{}"
-    assert tool_attributes.pop("gcp.vertex.agent.tool_call_args", None) == '{"city": "New York"}'
-    assert (
-        tool_attributes.pop("gcp.vertex.agent.tool_response", None)
-        == '{"status": "success", "report": "The weather in New York is sunny with a temperature of 25 degrees Celsius (77 degrees Fahrenheit)."}'
-    )
     _pop_tool_span_id(tool_attributes)
-    # GenAI attributes set by google-adk library
-    tool_attributes.pop("gen_ai.operation.name", None)
-    tool_attributes.pop("gen_ai.system", None)
-    tool_attributes.pop("gen_ai.tool.call.id", None)
-    tool_attributes.pop("gen_ai.tool.description", None)
-    tool_attributes.pop("gen_ai.tool.name", None)
-    tool_attributes.pop("gen_ai.tool.type", None)
-    tool_attributes.pop("gen_ai.agent.name", None)
-    tool_attributes.pop("gen_ai.agent.version", None)
     assert not tool_attributes
 
     call_llm_span1 = spans_by_name["call_llm"][1]
     assert call_llm_span1.status.is_ok
     assert call_llm_span1.parent
     assert call_llm_span1.parent is agent_run_span.get_span_context()
-    call_llm_attributes1 = dict(call_llm_span1.attributes or {})
+    call_llm_attributes1 = _openinference_attributes(call_llm_span1)
     assert call_llm_attributes1.pop("user.id", None) == user_id
     assert call_llm_attributes1.pop("session.id", None) == session_id
     assert call_llm_attributes1.pop("openinference.span.kind", None) == "LLM"
@@ -920,21 +936,6 @@ async def test_google_adk_instrumentor(
     assert call_llm_attributes1.pop("llm.token_count.total", None) == 165
     assert call_llm_attributes1.pop("llm.tools.0.tool.json_schema", None)
     assert call_llm_attributes1.pop("llm.provider", None) == "google"
-    assert call_llm_attributes1.pop("gcp.vertex.agent.event_id", None)
-    assert call_llm_attributes1.pop("gcp.vertex.agent.invocation_id", None)
-    assert call_llm_attributes1.pop("gcp.vertex.agent.llm_request", None)
-    assert call_llm_attributes1.pop("gcp.vertex.agent.llm_response", None)
-    assert call_llm_attributes1.pop("gcp.vertex.agent.session_id", None)
-    assert call_llm_attributes1.pop("gen_ai.request.model", None) == "gemini-2.0-flash"
-    assert call_llm_attributes1.pop("gen_ai.system", None) == "gcp.vertex.agent"
-    if _VERSION >= (1, 5, 0):
-        assert call_llm_attributes1.pop("gen_ai.usage.input_tokens", None) == 141
-        assert call_llm_attributes1.pop("gen_ai.usage.output_tokens", None) == 24
-    call_llm_attributes1.pop("gen_ai.response.finish_reasons", None)
-    call_llm_attributes1.pop("gen_ai.agent.name", None)
-    call_llm_attributes1.pop("gen_ai.conversation.id", None)
-    call_llm_attributes1.pop("gen_ai.operation.name", None)
-    call_llm_attributes1.pop("gen_ai.agent.version", None)
     _pop_input_message_tool_call_ids(call_llm_attributes1)
     assert not call_llm_attributes1
 
@@ -994,7 +995,7 @@ async def test_google_adk_instrumentor_multi_tool_call(
     invocation_span = spans_by_name[f"invocation [{app_name}]"][0]
     assert invocation_span.status.is_ok
     assert not invocation_span.parent
-    invocation_attributes = dict(invocation_span.attributes or {})
+    invocation_attributes = _openinference_attributes(invocation_span)
     assert invocation_attributes.pop("user.id", None) == user_id
     assert invocation_attributes.pop("session.id", None) == session_id
     assert invocation_attributes.pop("openinference.span.kind", None) == "CHAIN"
@@ -1008,19 +1009,13 @@ async def test_google_adk_instrumentor_multi_tool_call(
     assert agent_run_span.status.is_ok
     assert agent_run_span.parent
     assert agent_run_span.parent is invocation_span.get_span_context()
-    agent_run_attributes = dict(agent_run_span.attributes or {})
+    agent_run_attributes = _openinference_attributes(agent_run_span)
     assert agent_run_attributes.pop("user.id", None) == user_id
     assert agent_run_attributes.pop("session.id", None) == session_id
     assert agent_run_attributes.pop("openinference.span.kind", None) == "AGENT"
     assert agent_run_attributes.pop("agent.name", None) == agent_name
     assert agent_run_attributes.pop("output.mime_type", None) == "application/json"
     assert agent_run_attributes.pop("output.value", None)
-    # GenAI attributes set by google-adk library
-    agent_run_attributes.pop("gen_ai.agent.description", None)
-    agent_run_attributes.pop("gen_ai.agent.name", None)
-    agent_run_attributes.pop("gen_ai.conversation.id", None)
-    agent_run_attributes.pop("gen_ai.operation.name", None)
-    agent_run_attributes.pop("gen_ai.agent.version", None)
     assert not agent_run_attributes
 
     # call_llm[0]: first LLM call returns get_weather for New York only (with thoughts)
@@ -1028,7 +1023,7 @@ async def test_google_adk_instrumentor_multi_tool_call(
     assert call_llm_span0.status.is_ok
     assert call_llm_span0.parent
     assert call_llm_span0.parent is agent_run_span.get_span_context()
-    call_llm_attributes0 = dict(call_llm_span0.attributes or {})
+    call_llm_attributes0 = _openinference_attributes(call_llm_span0)
     assert call_llm_attributes0.pop("user.id", None) == user_id
     assert call_llm_attributes0.pop("session.id", None) == session_id
     assert call_llm_attributes0.pop("openinference.span.kind", None) == "LLM"
@@ -1075,38 +1070,16 @@ async def test_google_adk_instrumentor_multi_tool_call(
     assert call_llm_attributes0.pop("llm.token_count.total", None) == 228
     assert call_llm_attributes0.pop("llm.tools.0.tool.json_schema", None)
     assert call_llm_attributes0.pop("llm.provider", None) == "google"
-    assert call_llm_attributes0.pop("gcp.vertex.agent.event_id", None)
-    assert call_llm_attributes0.pop("gcp.vertex.agent.invocation_id", None)
-    assert call_llm_attributes0.pop("gcp.vertex.agent.llm_request", None)
-    assert call_llm_attributes0.pop("gcp.vertex.agent.llm_response", None)
-    assert call_llm_attributes0.pop("gcp.vertex.agent.session_id", None)
-    assert call_llm_attributes0.pop("gen_ai.request.model", None) == "gemini-2.5-flash"
-    assert call_llm_attributes0.pop("gen_ai.system", None) == "gcp.vertex.agent"
-    if _VERSION >= (1, 5, 0):
-        assert call_llm_attributes0.pop("gen_ai.usage.input_tokens", None) == 136
-        if _VERSION >= (2, 3, 0):
-            # google-adk >= 2.3.0 includes reasoning (thoughts) tokens in
-            # gen_ai.usage.output_tokens and renamed the reasoning attribute from
-            # gen_ai.usage.experimental.reasoning_tokens to gen_ai.usage.reasoning.output_tokens
-            assert call_llm_attributes0.pop("gen_ai.usage.output_tokens", None) == 92
-            assert call_llm_attributes0.pop("gen_ai.usage.reasoning.output_tokens", None) == 76
-        else:
-            assert call_llm_attributes0.pop("gen_ai.usage.output_tokens", None) == 16
-            assert (
-                call_llm_attributes0.pop("gen_ai.usage.experimental.reasoning_tokens", None) == 76
-            )
-    call_llm_attributes0.pop("gen_ai.response.finish_reasons", None)
-    call_llm_attributes0.pop("gen_ai.agent.name", None)
-    call_llm_attributes0.pop("gen_ai.conversation.id", None)
-    call_llm_attributes0.pop("gen_ai.operation.name", None)
-    call_llm_attributes0.pop("gen_ai.agent.version", None)
+    # Output tokens include reasoning tokens.
     assert not call_llm_attributes0
 
     tool_span = spans_by_name["execute_tool get_weather"][0]
     assert tool_span.status.is_ok
     assert tool_span.parent
-    assert tool_span.parent is call_llm_span0.get_span_context()
-    tool_attributes = dict(tool_span.attributes or {})
+    # _with_caller_context restores the caller context around the model
+    # call, so this tool span's parent is the agent span.
+    assert tool_span.parent is agent_run_span.get_span_context()
+    tool_attributes = _openinference_attributes(tool_span)
     assert tool_attributes.pop("user.id", None) == user_id
     assert tool_attributes.pop("session.id", None) == session_id
     assert tool_attributes.pop("openinference.span.kind", None) == "TOOL"
@@ -1120,24 +1093,7 @@ async def test_google_adk_instrumentor_multi_tool_call(
     )
     assert tool_attributes.pop("tool.name", None) == "get_weather"
     assert tool_attributes.pop("tool.parameters", None) == '{"city": "New York"}'
-    assert tool_attributes.pop("gcp.vertex.agent.event_id", None)
-    assert tool_attributes.pop("gcp.vertex.agent.llm_request", None) == "{}"
-    assert tool_attributes.pop("gcp.vertex.agent.llm_response", None) == "{}"
-    assert tool_attributes.pop("gcp.vertex.agent.tool_call_args", None) == '{"city": "New York"}'
-    assert (
-        tool_attributes.pop("gcp.vertex.agent.tool_response", None)
-        == '{"status": "success", "report": "The weather in New York is sunny with a temperature of 25 degrees Celsius (77 degrees Fahrenheit)."}'
-    )
     _pop_tool_span_id(tool_attributes)
-    # GenAI attributes set by google-adk library
-    tool_attributes.pop("gen_ai.operation.name", None)
-    tool_attributes.pop("gen_ai.system", None)
-    tool_attributes.pop("gen_ai.tool.call.id", None)
-    tool_attributes.pop("gen_ai.tool.description", None)
-    tool_attributes.pop("gen_ai.tool.name", None)
-    tool_attributes.pop("gen_ai.tool.type", None)
-    tool_attributes.pop("gen_ai.agent.name", None)
-    tool_attributes.pop("gen_ai.agent.version", None)
     assert not tool_attributes
 
     # call_llm[1]: second LLM call returns get_weather for London only (no thoughts)
@@ -1145,7 +1101,7 @@ async def test_google_adk_instrumentor_multi_tool_call(
     assert call_llm_span1.status.is_ok
     assert call_llm_span1.parent
     assert call_llm_span1.parent is agent_run_span.get_span_context()
-    call_llm_attributes1 = dict(call_llm_span1.attributes or {})
+    call_llm_attributes1 = _openinference_attributes(call_llm_span1)
     assert call_llm_attributes1.pop("user.id", None) == user_id
     assert call_llm_attributes1.pop("session.id", None) == session_id
     assert call_llm_attributes1.pop("openinference.span.kind", None) == "LLM"
@@ -1210,29 +1166,16 @@ async def test_google_adk_instrumentor_multi_tool_call(
     assert call_llm_attributes1.pop("llm.token_count.total", None) == 209
     assert call_llm_attributes1.pop("llm.tools.0.tool.json_schema", None)
     assert call_llm_attributes1.pop("llm.provider", None) == "google"
-    assert call_llm_attributes1.pop("gcp.vertex.agent.event_id", None)
-    assert call_llm_attributes1.pop("gcp.vertex.agent.invocation_id", None)
-    assert call_llm_attributes1.pop("gcp.vertex.agent.llm_request", None)
-    assert call_llm_attributes1.pop("gcp.vertex.agent.llm_response", None)
-    assert call_llm_attributes1.pop("gcp.vertex.agent.session_id", None)
-    assert call_llm_attributes1.pop("gen_ai.request.model", None) == "gemini-2.5-flash"
-    assert call_llm_attributes1.pop("gen_ai.system", None) == "gcp.vertex.agent"
-    if _VERSION >= (1, 5, 0):
-        assert call_llm_attributes1.pop("gen_ai.usage.input_tokens", None) == 194
-        assert call_llm_attributes1.pop("gen_ai.usage.output_tokens", None) == 15
-    call_llm_attributes1.pop("gen_ai.response.finish_reasons", None)
-    call_llm_attributes1.pop("gen_ai.agent.name", None)
-    call_llm_attributes1.pop("gen_ai.conversation.id", None)
-    call_llm_attributes1.pop("gen_ai.operation.name", None)
-    call_llm_attributes1.pop("gen_ai.agent.version", None)
     _pop_input_message_tool_call_ids(call_llm_attributes1)
     assert not call_llm_attributes1
 
     tool_span1 = spans_by_name["execute_tool get_weather"][1]
     assert tool_span1.status.is_ok
     assert tool_span1.parent
-    assert tool_span1.parent is call_llm_span1.get_span_context()
-    tool_attributes1 = dict(tool_span1.attributes or {})
+    # _with_caller_context restores the caller context around the model
+    # call, so this tool span's parent is the agent span.
+    assert tool_span1.parent is agent_run_span.get_span_context()
+    tool_attributes1 = _openinference_attributes(tool_span1)
     assert tool_attributes1.pop("user.id", None) == user_id
     assert tool_attributes1.pop("session.id", None) == session_id
     assert tool_attributes1.pop("openinference.span.kind", None) == "TOOL"
@@ -1246,24 +1189,7 @@ async def test_google_adk_instrumentor_multi_tool_call(
     )
     assert tool_attributes1.pop("tool.name", None) == "get_weather"
     assert tool_attributes1.pop("tool.parameters", None) == '{"city": "London"}'
-    assert tool_attributes1.pop("gcp.vertex.agent.event_id", None)
-    assert tool_attributes1.pop("gcp.vertex.agent.llm_request", None) == "{}"
-    assert tool_attributes1.pop("gcp.vertex.agent.llm_response", None) == "{}"
-    assert tool_attributes1.pop("gcp.vertex.agent.tool_call_args", None) == '{"city": "London"}'
-    assert (
-        tool_attributes1.pop("gcp.vertex.agent.tool_response", None)
-        == '{"status": "success", "report": "The weather in London is sunny with a temperature of 25 degrees Celsius (77 degrees Fahrenheit)."}'
-    )
     _pop_tool_span_id(tool_attributes1)
-    # GenAI attributes set by google-adk library
-    tool_attributes1.pop("gen_ai.operation.name", None)
-    tool_attributes1.pop("gen_ai.system", None)
-    tool_attributes1.pop("gen_ai.tool.call.id", None)
-    tool_attributes1.pop("gen_ai.tool.description", None)
-    tool_attributes1.pop("gen_ai.tool.name", None)
-    tool_attributes1.pop("gen_ai.tool.type", None)
-    tool_attributes1.pop("gen_ai.agent.name", None)
-    tool_attributes1.pop("gen_ai.agent.version", None)
     assert not tool_attributes1
 
     # call_llm[2]: final LLM call returns text response
@@ -1271,7 +1197,7 @@ async def test_google_adk_instrumentor_multi_tool_call(
     assert call_llm_span2.status.is_ok
     assert call_llm_span2.parent
     assert call_llm_span2.parent is agent_run_span.get_span_context()
-    call_llm_attributes2 = dict(call_llm_span2.attributes or {})
+    call_llm_attributes2 = _openinference_attributes(call_llm_span2)
     assert call_llm_attributes2.pop("user.id", None) == user_id
     assert call_llm_attributes2.pop("session.id", None) == session_id
     assert call_llm_attributes2.pop("openinference.span.kind", None) == "LLM"
@@ -1355,21 +1281,6 @@ async def test_google_adk_instrumentor_multi_tool_call(
     assert call_llm_attributes2.pop("llm.token_count.total", None) == 293
     assert call_llm_attributes2.pop("llm.tools.0.tool.json_schema", None)
     assert call_llm_attributes2.pop("llm.provider", None) == "google"
-    assert call_llm_attributes2.pop("gcp.vertex.agent.event_id", None)
-    assert call_llm_attributes2.pop("gcp.vertex.agent.invocation_id", None)
-    assert call_llm_attributes2.pop("gcp.vertex.agent.llm_request", None)
-    assert call_llm_attributes2.pop("gcp.vertex.agent.llm_response", None)
-    assert call_llm_attributes2.pop("gcp.vertex.agent.session_id", None)
-    assert call_llm_attributes2.pop("gen_ai.request.model", None) == "gemini-2.5-flash"
-    assert call_llm_attributes2.pop("gen_ai.system", None) == "gcp.vertex.agent"
-    if _VERSION >= (1, 5, 0):
-        assert call_llm_attributes2.pop("gen_ai.usage.input_tokens", None) == 250
-        assert call_llm_attributes2.pop("gen_ai.usage.output_tokens", None) == 43
-    call_llm_attributes2.pop("gen_ai.response.finish_reasons", None)
-    call_llm_attributes2.pop("gen_ai.agent.name", None)
-    call_llm_attributes2.pop("gen_ai.conversation.id", None)
-    call_llm_attributes2.pop("gen_ai.operation.name", None)
-    call_llm_attributes2.pop("gen_ai.agent.version", None)
     _pop_input_message_tool_call_ids(call_llm_attributes2)
     assert not call_llm_attributes2
 
@@ -1409,7 +1320,7 @@ async def test_google_adk_instrumentor_code_execution_token_counts(
     spans = sorted(in_memory_span_exporter.get_finished_spans(), key=lambda s: s.start_time or 0)
     call_llm_spans = [span for span in spans if span.name == "call_llm"]
     assert len(call_llm_spans) == 1
-    call_llm_attributes = dict(call_llm_spans[0].attributes or {})
+    call_llm_attributes = _openinference_attributes(call_llm_spans[0])
     usage_metadata = _get_usage_metadata_from_llm_response(call_llm_attributes)
 
     prompt_token_count = _get_count(usage_metadata, "prompt_token_count", "promptTokenCount")
@@ -1534,7 +1445,7 @@ async def test_google_adk_instrumentor_multi_agent(
     invocation_span = spans_by_name[f"invocation [{app_name}]"][0]
     assert invocation_span.status.is_ok
     assert not invocation_span.parent
-    invocation_attributes = dict(invocation_span.attributes or {})
+    invocation_attributes = _openinference_attributes(invocation_span)
     assert invocation_attributes.pop("user.id", None) == user_id
     assert invocation_attributes.pop("session.id", None) == session_id
     assert invocation_attributes.pop("openinference.span.kind", None) == "CHAIN"
@@ -1549,28 +1460,15 @@ async def test_google_adk_instrumentor_multi_agent(
     assert root_agent_run_span.status.is_ok
     assert root_agent_run_span.parent
     assert root_agent_run_span.parent is invocation_span.get_span_context()
-    root_agent_run_attributes = dict(root_agent_run_span.attributes or {})
+    root_agent_run_attributes = _openinference_attributes(root_agent_run_span)
     assert root_agent_run_attributes.pop("user.id", None) == user_id
     assert root_agent_run_attributes.pop("session.id", None) == session_id
     assert root_agent_run_attributes.pop("openinference.span.kind", None) == "AGENT"
     assert root_agent_run_attributes.pop("agent.name", None) == root_agent_name
-    if _VERSION >= (2, 0, 0):
-        # google-adk 2.0 runs a transferred sub-agent at the invocation level
-        # instead of nesting it inside the routing agent. The routing agent's
-        # run_async generator therefore no longer yields the sub-agent's
-        # final-response event, so the routing agent span carries no output of
-        # its own (the overall output is still captured on the invocation span).
-        assert "output.mime_type" not in root_agent_run_attributes
-        assert "output.value" not in root_agent_run_attributes
-    else:
-        assert root_agent_run_attributes.pop("output.mime_type", None) == "application/json"
-        assert root_agent_run_attributes.pop("output.value", None)
-    # GenAI attributes set by google-adk library
-    root_agent_run_attributes.pop("gen_ai.agent.description", None)
-    root_agent_run_attributes.pop("gen_ai.agent.name", None)
-    root_agent_run_attributes.pop("gen_ai.conversation.id", None)
-    root_agent_run_attributes.pop("gen_ai.operation.name", None)
-    root_agent_run_attributes.pop("gen_ai.agent.version", None)
+    # The routing agent does not yield the transferred sub-agent's final
+    # response, so this span has no output of its own.
+    assert "output.mime_type" not in root_agent_run_attributes
+    assert "output.value" not in root_agent_run_attributes
     assert not root_agent_run_attributes
 
     # 3. call_llm (root agent - transfer_to_agent)
@@ -1578,7 +1476,7 @@ async def test_google_adk_instrumentor_multi_agent(
     assert call_llm_span0.status.is_ok
     assert call_llm_span0.parent
     assert call_llm_span0.parent is root_agent_run_span.get_span_context()
-    call_llm_attributes0 = dict(call_llm_span0.attributes or {})
+    call_llm_attributes0 = _openinference_attributes(call_llm_span0)
     assert call_llm_attributes0.pop("user.id", None) == user_id
     assert call_llm_attributes0.pop("session.id", None) == session_id
     assert call_llm_attributes0.pop("openinference.span.kind", None) == "LLM"
@@ -1621,29 +1519,16 @@ async def test_google_adk_instrumentor_multi_agent(
     assert call_llm_attributes0.pop("llm.token_count.total", None) == 334
     assert call_llm_attributes0.pop("llm.tools.0.tool.json_schema", None)
     assert call_llm_attributes0.pop("llm.provider", None) == "google"
-    assert call_llm_attributes0.pop("gcp.vertex.agent.event_id", None)
-    assert call_llm_attributes0.pop("gcp.vertex.agent.invocation_id", None)
-    assert call_llm_attributes0.pop("gcp.vertex.agent.llm_request", None)
-    assert call_llm_attributes0.pop("gcp.vertex.agent.llm_response", None)
-    assert call_llm_attributes0.pop("gcp.vertex.agent.session_id", None)
-    assert call_llm_attributes0.pop("gen_ai.request.model", None) == "gemini-2.0-flash"
-    assert call_llm_attributes0.pop("gen_ai.system", None) == "gcp.vertex.agent"
-    if _VERSION >= (1, 5, 0):
-        assert call_llm_attributes0.pop("gen_ai.usage.input_tokens", None) == 323
-        assert call_llm_attributes0.pop("gen_ai.usage.output_tokens", None) == 11
-    call_llm_attributes0.pop("gen_ai.response.finish_reasons", None)
-    call_llm_attributes0.pop("gen_ai.agent.name", None)
-    call_llm_attributes0.pop("gen_ai.conversation.id", None)
-    call_llm_attributes0.pop("gen_ai.operation.name", None)
-    call_llm_attributes0.pop("gen_ai.agent.version", None)
     assert not call_llm_attributes0
 
     # 4. execute_tool transfer_to_agent
     transfer_tool_span = spans_by_name["execute_tool transfer_to_agent"][0]
     assert transfer_tool_span.status.is_ok
     assert transfer_tool_span.parent
-    assert transfer_tool_span.parent is call_llm_span0.get_span_context()
-    transfer_tool_attributes = dict(transfer_tool_span.attributes or {})
+    # _with_caller_context restores the caller context around the model
+    # call, so this tool span's parent is the agent span.
+    assert transfer_tool_span.parent is root_agent_run_span.get_span_context()
+    transfer_tool_attributes = _openinference_attributes(transfer_tool_span)
     assert transfer_tool_attributes.pop("user.id", None) == user_id
     assert transfer_tool_attributes.pop("session.id", None) == session_id
     assert transfer_tool_attributes.pop("openinference.span.kind", None) == "TOOL"
@@ -1656,50 +1541,22 @@ async def test_google_adk_instrumentor_multi_agent(
     assert (
         transfer_tool_attributes.pop("tool.parameters", None) == '{"agent_name": "weather_agent"}'
     )
-    assert transfer_tool_attributes.pop("gcp.vertex.agent.event_id", None)
-    assert transfer_tool_attributes.pop("gcp.vertex.agent.llm_request", None) == "{}"
-    assert transfer_tool_attributes.pop("gcp.vertex.agent.llm_response", None) == "{}"
-    assert (
-        transfer_tool_attributes.pop("gcp.vertex.agent.tool_call_args", None)
-        == '{"agent_name": "weather_agent"}'
-    )
-    assert (
-        transfer_tool_attributes.pop("gcp.vertex.agent.tool_response", None) == '{"result": null}'
-    )
     _pop_tool_span_id(transfer_tool_attributes)
-    # GenAI attributes set by google-adk library
-    transfer_tool_attributes.pop("gen_ai.operation.name", None)
-    transfer_tool_attributes.pop("gen_ai.system", None)
-    transfer_tool_attributes.pop("gen_ai.tool.call.id", None)
-    transfer_tool_attributes.pop("gen_ai.tool.description", None)
-    transfer_tool_attributes.pop("gen_ai.tool.name", None)
-    transfer_tool_attributes.pop("gen_ai.tool.type", None)
-    transfer_tool_attributes.pop("gen_ai.agent.name", None)
     assert not transfer_tool_attributes
 
     # 5. agent_run [weather_agent]
     weather_agent_run_span = spans_by_name[f"agent_run [{weather_agent_name}]"][0]
     assert weather_agent_run_span.status.is_ok
     assert weather_agent_run_span.parent
-    if _VERSION >= (2, 0, 0):
-        # google-adk 2.0 runs the transferred sub-agent directly under the
-        # invocation rather than nested under the routing agent's call_llm span.
-        assert weather_agent_run_span.parent is invocation_span.get_span_context()
-    else:
-        assert weather_agent_run_span.parent is call_llm_span0.get_span_context()
-    weather_agent_run_attributes = dict(weather_agent_run_span.attributes or {})
+    # The transferred sub-agent runs directly under the invocation.
+    assert weather_agent_run_span.parent is invocation_span.get_span_context()
+    weather_agent_run_attributes = _openinference_attributes(weather_agent_run_span)
     assert weather_agent_run_attributes.pop("user.id", None) == user_id
     assert weather_agent_run_attributes.pop("session.id", None) == session_id
     assert weather_agent_run_attributes.pop("openinference.span.kind", None) == "AGENT"
     assert weather_agent_run_attributes.pop("agent.name", None) == weather_agent_name
     assert weather_agent_run_attributes.pop("output.mime_type", None) == "application/json"
     assert weather_agent_run_attributes.pop("output.value", None)
-    # GenAI attributes set by google-adk library
-    weather_agent_run_attributes.pop("gen_ai.agent.description", None)
-    weather_agent_run_attributes.pop("gen_ai.agent.name", None)
-    weather_agent_run_attributes.pop("gen_ai.conversation.id", None)
-    weather_agent_run_attributes.pop("gen_ai.operation.name", None)
-    weather_agent_run_attributes.pop("gen_ai.agent.version", None)
     assert not weather_agent_run_attributes
 
     # 6. call_llm (weather agent - get_weather)
@@ -1707,7 +1564,7 @@ async def test_google_adk_instrumentor_multi_agent(
     assert call_llm_span1.status.is_ok
     assert call_llm_span1.parent
     assert call_llm_span1.parent is weather_agent_run_span.get_span_context()
-    call_llm_attributes1 = dict(call_llm_span1.attributes or {})
+    call_llm_attributes1 = _openinference_attributes(call_llm_span1)
     assert call_llm_attributes1.pop("user.id", None) == user_id
     assert call_llm_attributes1.pop("session.id", None) == session_id
     assert call_llm_attributes1.pop("openinference.span.kind", None) == "LLM"
@@ -1801,21 +1658,6 @@ async def test_google_adk_instrumentor_multi_agent(
     assert call_llm_attributes1.pop("llm.tools.0.tool.json_schema", None)
     assert call_llm_attributes1.pop("llm.tools.1.tool.json_schema", None)
     assert call_llm_attributes1.pop("llm.provider", None) == "google"
-    assert call_llm_attributes1.pop("gcp.vertex.agent.event_id", None)
-    assert call_llm_attributes1.pop("gcp.vertex.agent.invocation_id", None)
-    assert call_llm_attributes1.pop("gcp.vertex.agent.llm_request", None)
-    assert call_llm_attributes1.pop("gcp.vertex.agent.llm_response", None)
-    assert call_llm_attributes1.pop("gcp.vertex.agent.session_id", None)
-    assert call_llm_attributes1.pop("gen_ai.request.model", None) == "gemini-2.0-flash"
-    assert call_llm_attributes1.pop("gen_ai.system", None) == "gcp.vertex.agent"
-    if _VERSION >= (1, 5, 0):
-        assert call_llm_attributes1.pop("gen_ai.usage.input_tokens", None) == 453
-        assert call_llm_attributes1.pop("gen_ai.usage.output_tokens", None) == 6
-    call_llm_attributes1.pop("gen_ai.response.finish_reasons", None)
-    call_llm_attributes1.pop("gen_ai.agent.name", None)
-    call_llm_attributes1.pop("gen_ai.conversation.id", None)
-    call_llm_attributes1.pop("gen_ai.operation.name", None)
-    call_llm_attributes1.pop("gen_ai.agent.version", None)
     _pop_input_message_tool_call_ids(call_llm_attributes1)
     assert not call_llm_attributes1
 
@@ -1823,8 +1665,10 @@ async def test_google_adk_instrumentor_multi_agent(
     get_weather_tool_span = spans_by_name["execute_tool get_weather"][0]
     assert get_weather_tool_span.status.is_ok
     assert get_weather_tool_span.parent
-    assert get_weather_tool_span.parent is call_llm_span1.get_span_context()
-    get_weather_tool_attributes = dict(get_weather_tool_span.attributes or {})
+    # _with_caller_context restores the caller context around the model
+    # call, so this tool span's parent is the agent span.
+    assert get_weather_tool_span.parent is weather_agent_run_span.get_span_context()
+    get_weather_tool_attributes = _openinference_attributes(get_weather_tool_span)
     assert get_weather_tool_attributes.pop("user.id", None) == user_id
     assert get_weather_tool_attributes.pop("session.id", None) == session_id
     assert get_weather_tool_attributes.pop("openinference.span.kind", None) == "TOOL"
@@ -1838,26 +1682,7 @@ async def test_google_adk_instrumentor_multi_agent(
     )
     assert get_weather_tool_attributes.pop("tool.name", None) == "get_weather"
     assert get_weather_tool_attributes.pop("tool.parameters", None) == '{"city": "New York"}'
-    assert get_weather_tool_attributes.pop("gcp.vertex.agent.event_id", None)
-    assert get_weather_tool_attributes.pop("gcp.vertex.agent.llm_request", None) == "{}"
-    assert get_weather_tool_attributes.pop("gcp.vertex.agent.llm_response", None) == "{}"
-    assert (
-        get_weather_tool_attributes.pop("gcp.vertex.agent.tool_call_args", None)
-        == '{"city": "New York"}'
-    )
-    assert (
-        get_weather_tool_attributes.pop("gcp.vertex.agent.tool_response", None)
-        == '{"status": "success", "report": "The weather in New York is sunny with a temperature of 25 degrees Celsius (77 degrees Fahrenheit)."}'
-    )
     _pop_tool_span_id(get_weather_tool_attributes)
-    # GenAI attributes set by google-adk library
-    get_weather_tool_attributes.pop("gen_ai.operation.name", None)
-    get_weather_tool_attributes.pop("gen_ai.system", None)
-    get_weather_tool_attributes.pop("gen_ai.tool.call.id", None)
-    get_weather_tool_attributes.pop("gen_ai.tool.description", None)
-    get_weather_tool_attributes.pop("gen_ai.tool.name", None)
-    get_weather_tool_attributes.pop("gen_ai.tool.type", None)
-    get_weather_tool_attributes.pop("gen_ai.agent.name", None)
     assert not get_weather_tool_attributes
 
     # 8. call_llm (weather agent - final response)
@@ -1865,7 +1690,7 @@ async def test_google_adk_instrumentor_multi_agent(
     assert call_llm_span2.status.is_ok
     assert call_llm_span2.parent
     assert call_llm_span2.parent is weather_agent_run_span.get_span_context()
-    call_llm_attributes2 = dict(call_llm_span2.attributes or {})
+    call_llm_attributes2 = _openinference_attributes(call_llm_span2)
     assert call_llm_attributes2.pop("user.id", None) == user_id
     assert call_llm_attributes2.pop("session.id", None) == session_id
     assert call_llm_attributes2.pop("openinference.span.kind", None) == "LLM"
@@ -1978,21 +1803,6 @@ async def test_google_adk_instrumentor_multi_agent(
     assert call_llm_attributes2.pop("llm.tools.0.tool.json_schema", None)
     assert call_llm_attributes2.pop("llm.tools.1.tool.json_schema", None)
     assert call_llm_attributes2.pop("llm.provider", None) == "google"
-    assert call_llm_attributes2.pop("gcp.vertex.agent.event_id", None)
-    assert call_llm_attributes2.pop("gcp.vertex.agent.invocation_id", None)
-    assert call_llm_attributes2.pop("gcp.vertex.agent.llm_request", None)
-    assert call_llm_attributes2.pop("gcp.vertex.agent.llm_response", None)
-    assert call_llm_attributes2.pop("gcp.vertex.agent.session_id", None)
-    assert call_llm_attributes2.pop("gen_ai.request.model", None) == "gemini-2.0-flash"
-    assert call_llm_attributes2.pop("gen_ai.system", None) == "gcp.vertex.agent"
-    if _VERSION >= (1, 5, 0):
-        assert call_llm_attributes2.pop("gen_ai.usage.input_tokens", None) == 487
-        assert call_llm_attributes2.pop("gen_ai.usage.output_tokens", None) == 25
-    call_llm_attributes2.pop("gen_ai.response.finish_reasons", None)
-    call_llm_attributes2.pop("gen_ai.agent.name", None)
-    call_llm_attributes2.pop("gen_ai.conversation.id", None)
-    call_llm_attributes2.pop("gen_ai.operation.name", None)
-    call_llm_attributes2.pop("gen_ai.agent.version", None)
     _pop_input_message_tool_call_ids(call_llm_attributes2)
     assert not call_llm_attributes2
 
@@ -2056,7 +1866,7 @@ async def test_google_adk_instrumentor_image_artifacts(
     invocation_span = spans_by_name[f"invocation [{app_name}]"][0]
     assert invocation_span.status.is_ok
     assert not invocation_span.parent
-    invocation_attributes = dict(invocation_span.attributes or {})
+    invocation_attributes = _openinference_attributes(invocation_span)
     assert invocation_attributes.pop("user.id", None) == user_id
     assert invocation_attributes.pop("session.id", None) == session_id
     assert invocation_attributes.pop("openinference.span.kind", None) == "CHAIN"
@@ -2070,26 +1880,20 @@ async def test_google_adk_instrumentor_image_artifacts(
     assert agent_run_span.status.is_ok
     assert agent_run_span.parent
     assert agent_run_span.parent is invocation_span.get_span_context()
-    agent_run_attributes = dict(agent_run_span.attributes or {})
+    agent_run_attributes = _openinference_attributes(agent_run_span)
     assert agent_run_attributes.pop("user.id", None) == user_id
     assert agent_run_attributes.pop("session.id", None) == session_id
     assert agent_run_attributes.pop("openinference.span.kind", None) == "AGENT"
     assert agent_run_attributes.pop("agent.name", None) == agent_name
     assert agent_run_attributes.pop("output.mime_type", None) == "application/json"
     assert agent_run_attributes.pop("output.value", None)
-    # GenAI attributes set by google-adk library
-    agent_run_attributes.pop("gen_ai.agent.description", None)
-    agent_run_attributes.pop("gen_ai.agent.name", None)
-    agent_run_attributes.pop("gen_ai.conversation.id", None)
-    agent_run_attributes.pop("gen_ai.operation.name", None)
-    agent_run_attributes.pop("gen_ai.agent.version", None)
     assert not agent_run_attributes
 
     call_llm_span = spans_by_name["call_llm"][-1]
     assert call_llm_span.status.is_ok
     assert call_llm_span.parent
     assert call_llm_span.parent is agent_run_span.get_span_context()
-    call_llm_attributes = dict(call_llm_span.attributes or {})
+    call_llm_attributes = _openinference_attributes(call_llm_span)
     assert call_llm_attributes.pop("user.id", None) == user_id
     assert call_llm_attributes.pop("session.id", None) == session_id
     assert call_llm_attributes.pop("openinference.span.kind", None) == "LLM"
@@ -2145,26 +1949,30 @@ async def test_google_adk_instrumentor_image_artifacts(
         call_llm_attributes.pop("llm.input_messages.5.message.content", "")
     )
     assert call_llm_attributes.pop("llm.input_messages.5.message.role", None) == "tool"
+
     assert call_llm_attributes.pop("llm.input_messages.6.message.role", None) == "user"
+    assert "sample.png" in str(
+        call_llm_attributes.pop("llm.input_messages.6.message.contents.0.message_content.text")
+    )
     assert (
-        call_llm_attributes.pop(
-            "llm.input_messages.6.message.contents.0.message_content.text", None
-        )
+        call_llm_attributes.pop("llm.input_messages.6.message.contents.0.message_content.type")
+        == "text"
+    )
+
+    assert call_llm_attributes.pop("llm.input_messages.7.message.role", None) == "user"
+    assert (
+        call_llm_attributes.pop("llm.input_messages.7.message.contents.0.message_content.text")
         == "Artifact sample.png is:"
     )
     assert (
-        call_llm_attributes.pop(
-            "llm.input_messages.6.message.contents.0.message_content.type", None
-        )
+        call_llm_attributes.pop("llm.input_messages.7.message.contents.0.message_content.type")
         == "text"
     )
     assert call_llm_attributes.pop(
-        "llm.input_messages.6.message.contents.1.message_content.image.image.url", None
+        "llm.input_messages.7.message.contents.1.message_content.image.image.url"
     )
     assert (
-        call_llm_attributes.pop(
-            "llm.input_messages.6.message.contents.1.message_content.type", None
-        )
+        call_llm_attributes.pop("llm.input_messages.7.message.contents.1.message_content.type")
         == "image"
     )
 
@@ -2197,29 +2005,14 @@ async def test_google_adk_instrumentor_image_artifacts(
     assert call_llm_attributes.pop("llm.token_count.total", None) == 723
     assert call_llm_attributes.pop("llm.tools.0.tool.json_schema", None)
     assert call_llm_attributes.pop("llm.provider", None) == "google"
-    assert call_llm_attributes.pop("gcp.vertex.agent.event_id", None)
-    assert call_llm_attributes.pop("gcp.vertex.agent.invocation_id", None)
-    assert call_llm_attributes.pop("gcp.vertex.agent.llm_request", None)
-    assert call_llm_attributes.pop("gcp.vertex.agent.llm_response", None)
-    assert call_llm_attributes.pop("gcp.vertex.agent.session_id", None)
-    assert call_llm_attributes.pop("gen_ai.request.model", None) == "gemini-2.0-flash"
-    assert call_llm_attributes.pop("gen_ai.system", None) == "gcp.vertex.agent"
-    if _VERSION >= (1, 5, 0):
-        assert call_llm_attributes.pop("gen_ai.usage.input_tokens", None) == 608
-        assert call_llm_attributes.pop("gen_ai.usage.output_tokens", None) == 115
-    call_llm_attributes.pop("gen_ai.response.finish_reasons", None)
     call_llm_attributes.pop("llm.tools.1.tool.json_schema", None)
-    call_llm_attributes.pop("gen_ai.agent.name", None)
-    call_llm_attributes.pop("gen_ai.conversation.id", None)
-    call_llm_attributes.pop("gen_ai.operation.name", None)
-    call_llm_attributes.pop("gen_ai.agent.version", None)
     _pop_input_message_tool_call_ids(call_llm_attributes)
     assert not call_llm_attributes
 
     tool_span = spans_by_name["execute_tool load_remote_image"][0]
     assert tool_span.status.is_ok
     assert tool_span.parent
-    tool_attributes = dict(tool_span.attributes or {})
+    tool_attributes = _openinference_attributes(tool_span)
     assert tool_attributes.pop("user.id", None) == user_id
     assert tool_attributes.pop("session.id", None) == session_id
     assert tool_attributes.pop("openinference.span.kind", None) == "TOOL"
@@ -2230,29 +2023,13 @@ async def test_google_adk_instrumentor_image_artifacts(
     assert tool_attributes.pop("tool.description", None)
     assert tool_attributes.pop("tool.name", None) == "load_remote_image"
     assert tool_attributes.pop("tool.parameters", None) == '{"file_path": "sample.png"}'
-    assert tool_attributes.pop("gcp.vertex.agent.event_id", None)
-    assert tool_attributes.pop("gcp.vertex.agent.llm_request", None) == "{}"
-    assert tool_attributes.pop("gcp.vertex.agent.llm_response", None) == "{}"
-    assert (
-        tool_attributes.pop("gcp.vertex.agent.tool_call_args", None)
-        == '{"file_path": "sample.png"}'
-    )
-    assert tool_attributes.pop("gcp.vertex.agent.tool_response", None)
     _pop_tool_span_id(tool_attributes)
-    # GenAI attributes set by google-adk library
-    tool_attributes.pop("gen_ai.operation.name", None)
-    tool_attributes.pop("gen_ai.system", None)
-    tool_attributes.pop("gen_ai.tool.call.id", None)
-    tool_attributes.pop("gen_ai.tool.description", None)
-    tool_attributes.pop("gen_ai.tool.name", None)
-    tool_attributes.pop("gen_ai.tool.type", None)
-    tool_attributes.pop("gen_ai.agent.name", None)
     assert not tool_attributes
 
     tool_span1 = spans_by_name["execute_tool load_artifacts"][0]
     assert tool_span1.status.is_ok
     assert tool_span1.parent
-    tool_attributes1 = dict(tool_span1.attributes or {})
+    tool_attributes1 = _openinference_attributes(tool_span1)
     assert tool_attributes1.pop("user.id", None) == user_id
     assert tool_attributes1.pop("session.id", None) == session_id
     assert tool_attributes1.pop("openinference.span.kind", None) == "TOOL"
@@ -2263,23 +2040,7 @@ async def test_google_adk_instrumentor_image_artifacts(
     assert tool_attributes1.pop("tool.description", None)
     assert tool_attributes1.pop("tool.name", None) == "load_artifacts"
     assert tool_attributes1.pop("tool.parameters", None) == '{"artifact_names": ["sample.png"]}'
-    assert tool_attributes1.pop("gcp.vertex.agent.event_id", None)
-    assert tool_attributes1.pop("gcp.vertex.agent.llm_request", None) == "{}"
-    assert tool_attributes1.pop("gcp.vertex.agent.llm_response", None) == "{}"
-    assert (
-        tool_attributes1.pop("gcp.vertex.agent.tool_call_args", None)
-        == '{"artifact_names": ["sample.png"]}'
-    )
-    assert tool_attributes1.pop("gcp.vertex.agent.tool_response", None)
     _pop_tool_span_id(tool_attributes1)
-    # GenAI attributes set by google-adk library
-    tool_attributes1.pop("gen_ai.operation.name", None)
-    tool_attributes1.pop("gen_ai.system", None)
-    tool_attributes1.pop("gen_ai.tool.call.id", None)
-    tool_attributes1.pop("gen_ai.tool.description", None)
-    tool_attributes1.pop("gen_ai.tool.name", None)
-    tool_attributes1.pop("gen_ai.tool.type", None)
-    tool_attributes1.pop("gen_ai.agent.name", None)
     assert not tool_attributes1
 
 
@@ -2614,10 +2375,6 @@ async def _run_compaction_query(app: Any, app_name: str) -> "tuple[InMemoryRunne
     return runner, user_id, session_id
 
 
-@pytest.mark.skipif(
-    _VERSION < (1, 32, 0),
-    reason="Event compaction was added in google-adk 1.32.0.",
-)
 async def test_google_adk_instrumentor_compaction_sliding_window_span(
     tracer_provider: trace_api.TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
@@ -2691,10 +2448,6 @@ async def test_google_adk_instrumentor_compaction_sliding_window_span(
     assert not any(key.startswith("gen_ai.compaction.") for key in invocation_attributes)
 
 
-@pytest.mark.skipif(
-    _VERSION < (1, 32, 0),
-    reason="Event compaction was added in google-adk 1.32.0.",
-)
 async def test_google_adk_instrumentor_compaction_token_threshold_both_paths(
     tracer_provider: trace_api.TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
@@ -2772,10 +2525,6 @@ async def test_google_adk_instrumentor_compaction_token_threshold_both_paths(
         assert not any(key.startswith("gen_ai.compaction.") for key in parent_attributes)
 
 
-@pytest.mark.skipif(
-    _VERSION < (1, 32, 0),
-    reason="Event compaction was added in google-adk 1.32.0.",
-)
 async def test_google_adk_instrumentor_compaction_suppresses_tracing(
     tracer_provider: trace_api.TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
@@ -2793,10 +2542,6 @@ async def test_google_adk_instrumentor_compaction_suppresses_tracing(
     assert not in_memory_span_exporter.get_finished_spans()
 
 
-@pytest.mark.skipif(
-    _VERSION < (1, 32, 0),
-    reason="Event compaction was added in google-adk 1.32.0.",
-)
 async def test_google_adk_instrumentor_compaction_trace_config_hides_io(
     tracer_provider: trace_api.TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
@@ -2828,10 +2573,6 @@ async def test_google_adk_instrumentor_compaction_trace_config_hides_io(
     assert attributes.get("gen_ai.compaction.trigger") == "sliding_window"
 
 
-@pytest.mark.skipif(
-    _VERSION < (1, 32, 0),
-    reason="Event compaction was added in google-adk 1.32.0.",
-)
 async def test_google_adk_instrumentor_compaction_span_error_preserves_input(
     tracer_provider: trace_api.TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
@@ -2882,8 +2623,12 @@ async def test_google_adk_instrumentor_compaction_span_error_preserves_input(
 
     GoogleADKInstrumentor().instrument(tracer_provider=tracer_provider)
     try:
-        with pytest.raises(RuntimeError, match="boom"):
+        # google-adk >= 2.12 logs compaction failures and continues the turn;
+        # earlier versions propagate the exception.
+        try:
             await _run_compaction_query(app, app_name)
+        except RuntimeError as e:
+            assert str(e) == "boom"
     finally:
         GoogleADKInstrumentor().uninstrument()
 
@@ -3019,7 +2764,7 @@ async def test_google_adk_instrumentor_reasoning_content(
 
     call_llm_span = spans_by_name["call_llm"][0]
     assert call_llm_span.status.is_ok
-    call_llm_attributes = dict(call_llm_span.attributes or {})
+    call_llm_attributes = _openinference_attributes(call_llm_span)
 
     contents_prefix = "llm.output_messages.0.message.contents"
 
@@ -3047,7 +2792,7 @@ async def test_google_adk_instrumentor_reasoning_content(
 
     # Everything else on the span is boilerplate covered by other tests.
     for key in list(call_llm_attributes):
-        if key.startswith("llm.") or key.startswith("gcp.") or key.startswith("gen_ai."):
+        if key.startswith("llm."):
             call_llm_attributes.pop(key, None)
     for key in (
         "user.id",
@@ -3060,3 +2805,196 @@ async def test_google_adk_instrumentor_reasoning_content(
     ):
         call_llm_attributes.pop(key, None)
     assert not call_llm_attributes
+
+
+class _StaticTextLlm(BaseLlm):
+    """A fake model that always replies with the same text, no network needed."""
+
+    async def generate_content_async(
+        self, llm_request: LlmRequest, stream: bool = False
+    ) -> AsyncGenerator[LlmResponse, None]:
+        yield LlmResponse(content=types.Content(role="model", parts=[types.Part(text="haiku")]))
+
+
+def _workflow_step_one() -> str:
+    return "one"
+
+
+def _workflow_step_two(node_input: str) -> str:
+    return node_input + " two"
+
+
+_WORKFLOW_MESSAGE = types.Content(role="user", parts=[types.Part(text="go")])
+_WORKFLOW_MESSAGE_JSON = '{"parts": [{"text": "go"}], "role": "user"}'
+_OI_SCOPE = "openinference.instrumentation.google_adk"
+
+
+async def _run_workflow(*nodes: Any) -> tuple[str, str]:
+    """Runs START -> nodes... as a workflow and returns ``(app_name, session_id)``."""
+    path = [START, *nodes]
+    workflow = Workflow(name="wf", edges=list(zip(path, path[1:])))
+    app_name = f"app{token_hex(4)}"
+    runner = InMemoryRunner(app=App(name=app_name, root_agent=workflow))
+    session = await runner.session_service.create_session(app_name=app_name, user_id="u")
+    async for _ in runner.run_async(
+        user_id="u", session_id=session.id, new_message=_WORKFLOW_MESSAGE
+    ):
+        pass
+    return app_name, session.id
+
+
+def _pop_workflow_span_attributes(
+    span: ReadableSpan,
+    *,
+    operation: str,
+    session_id: str,
+    input_value: str,
+    input_mime_type: str,
+    output_value: str,
+) -> dict[str, Any]:
+    """Pops the attributes every workflow/node span carries and returns the rest."""
+    assert span.instrumentation_scope is not None
+    assert span.instrumentation_scope.name == _OI_SCOPE
+    attributes = dict(span.attributes or {})
+    assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "CHAIN"
+    assert attributes.pop(SpanAttributes.INPUT_VALUE) == input_value
+    assert attributes.pop(SpanAttributes.INPUT_MIME_TYPE) == input_mime_type
+    assert attributes.pop(SpanAttributes.OUTPUT_VALUE) == output_value
+    assert attributes.pop(SpanAttributes.OUTPUT_MIME_TYPE) == "text/plain"
+    assert attributes.pop("gen_ai.operation.name") == operation
+    assert attributes.pop("gen_ai.conversation.id") == session_id
+    assert attributes.pop(SpanAttributes.SESSION_ID) == session_id
+    assert attributes.pop(SpanAttributes.USER_ID) == "u"
+    # google-adk >= 2.16 also records the invocation id on workflow and node spans.
+    attributes.pop("gcp.vertex.agent.invocation_id", None)
+    return attributes
+
+
+async def test_google_adk_instrumentor_workflow_spans(
+    instrument: None,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    app_name, session_id = await _run_workflow(_workflow_step_one, _workflow_step_two)
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert [span.name for span in spans] == [
+        "invoke_node _workflow_step_one",
+        "invoke_node _workflow_step_two",
+        "invoke_workflow wf",
+        f"invocation [{app_name}]",
+    ]
+    step_one_span, step_two_span, workflow_span, invocation_span = spans
+    assert invocation_span.instrumentation_scope is not None
+    assert invocation_span.instrumentation_scope.name == _OI_SCOPE
+    assert workflow_span.parent is not None
+    assert workflow_span.parent.span_id == invocation_span.context.span_id
+    for node_span in (step_one_span, step_two_span):
+        assert node_span.parent is not None
+        assert node_span.parent.span_id == workflow_span.context.span_id
+
+    workflow_attributes = _pop_workflow_span_attributes(
+        workflow_span,
+        operation="invoke_workflow",
+        session_id=session_id,
+        input_value=_WORKFLOW_MESSAGE_JSON,
+        input_mime_type="application/json",
+        output_value="one two",
+    )
+    assert workflow_attributes.pop("gen_ai.workflow.name") == "wf"
+    assert not workflow_attributes
+
+    for node_span, input_value, input_mime_type, output_value in (
+        (step_one_span, _WORKFLOW_MESSAGE_JSON, "application/json", "one"),
+        (step_two_span, "one", "text/plain", "one two"),
+    ):
+        node_attributes = _pop_workflow_span_attributes(
+            node_span,
+            operation="invoke_node",
+            session_id=session_id,
+            input_value=input_value,
+            input_mime_type=input_mime_type,
+            output_value=output_value,
+        )
+        assert node_attributes.pop("gcp.vertex.agent.associated_event_ids")
+        assert not node_attributes
+
+
+async def test_google_adk_instrumentor_workflow_agent_node_keeps_workflow_io(
+    instrument: None,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """An agent node runs under the workflow span; its I/O stays on ``agent_run``."""
+    agent = LlmAgent(name="writer", model=_StaticTextLlm(model="fake"), mode="single_turn")
+    app_name, session_id = await _run_workflow(_workflow_step_one, agent, _workflow_step_two)
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert [span.name for span in spans] == [
+        "invoke_node _workflow_step_one",
+        "call_llm",
+        "agent_run [writer]",
+        "invoke_node _workflow_step_two",
+        "invoke_workflow wf",
+        f"invocation [{app_name}]",
+    ]
+    step_one_span, _, agent_span, step_two_span, workflow_span, _ = spans
+    for node_span in (step_one_span, agent_span, step_two_span):
+        assert node_span.parent is not None
+        assert node_span.parent.span_id == workflow_span.context.span_id
+
+    workflow_attributes = _pop_workflow_span_attributes(
+        workflow_span,
+        operation="invoke_workflow",
+        session_id=session_id,
+        input_value=_WORKFLOW_MESSAGE_JSON,
+        input_mime_type="application/json",
+        output_value="haiku two",
+    )
+    assert workflow_attributes.pop("gen_ai.workflow.name") == "wf"
+    assert not workflow_attributes
+    step_two_attributes = _pop_workflow_span_attributes(
+        step_two_span,
+        operation="invoke_node",
+        session_id=session_id,
+        input_value="haiku",
+        input_mime_type="text/plain",
+        output_value="haiku two",
+    )
+    assert step_two_attributes.pop("gcp.vertex.agent.associated_event_ids")
+    assert not step_two_attributes
+
+
+async def test_google_adk_instrumentor_workflow_spans_trace_config_hides_io(
+    tracer_provider: trace_api.TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    GoogleADKInstrumentor().instrument(
+        tracer_provider=tracer_provider,
+        config=TraceConfig(hide_inputs=True, hide_outputs=True),
+    )
+    try:
+        await _run_workflow(_workflow_step_one, _workflow_step_two)
+    finally:
+        GoogleADKInstrumentor().uninstrument()
+
+    workflow_spans = [
+        span
+        for span in in_memory_span_exporter.get_finished_spans()
+        if span.name.startswith(("invoke_workflow", "invoke_node"))
+    ]
+    assert len(workflow_spans) == 3
+    for span in workflow_spans:
+        attributes = dict(span.attributes or {})
+        assert attributes.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+        assert attributes.pop(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
+        assert SpanAttributes.INPUT_MIME_TYPE not in attributes
+        assert SpanAttributes.OUTPUT_MIME_TYPE not in attributes
+
+
+async def test_google_adk_instrumentor_workflow_spans_suppress_tracing(
+    instrument: None,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    with suppress_tracing():
+        await _run_workflow(_workflow_step_one, _workflow_step_two)
+
+    assert not in_memory_span_exporter.get_finished_spans()

@@ -21,6 +21,7 @@ import { OITracer, safelyJSONStringify } from "@arizeai/openinference-core";
 import {
   GRAPH_NODE_ID,
   GRAPH_NODE_PARENT_ID,
+  IMAGE_URL,
   INPUT_MIME_TYPE,
   INPUT_VALUE,
   LLM_FINISH_REASON,
@@ -34,6 +35,7 @@ import {
   LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING,
   LLM_TOKEN_COUNT_PROMPT,
   LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ,
+  LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE,
   LLM_TOKEN_COUNT_TOTAL,
   LLM_TOOLS,
   LLMProvider,
@@ -48,6 +50,7 @@ import {
   MimeType,
   OpenInferenceSpanKind,
   OUTPUT_MIME_TYPE,
+  OUTPUT_IMAGES,
   OUTPUT_VALUE,
   SemanticConventions,
   TOOL_CALL_FUNCTION_ARGUMENTS_JSON,
@@ -111,8 +114,29 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/**
+ * Returns a copy of a response without the base64 images of its image_generation_call
+ * items, for output.value. They are recorded on output.images.*, where
+ * base64ImageMaxLength applies to them.
+ */
+function withoutGeneratedImages(response: Record<string, unknown>): Record<string, unknown> {
+  if (!Array.isArray(response.output)) return response;
+  return {
+    ...response,
+    output: response.output.map((item: unknown) => {
+      if (!isRecord(item) || item.type !== "image_generation_call") return item;
+      const { result: _result, ...imageGenerationCall } = item;
+      return imageGenerationCall;
+    }),
+  };
+}
+
 function isString(value: unknown): value is string {
   return typeof value === "string";
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return isString(value) && value.length > 0;
 }
 
 function isNumber(value: unknown): value is number {
@@ -207,7 +231,7 @@ function getSpanName(span: Span<SpanData>): string {
 /**
  * Maps a SpanData type to the corresponding OpenInference span kind.
  *
- * @see https://github.com/Arize-ai/openinference/blob/main/spec/semantic_conventions.md
+ * @see https://github.com/Arize-ai/openinference/blob/main/spec/attributes/semantic-conventions.md
  */
 function getSpanKind(data: SpanData): OpenInferenceSpanKind {
   switch (data.type) {
@@ -479,7 +503,26 @@ interface ChatCompletionTokenTotals {
   completionTokens?: number;
   totalTokens?: number;
   cacheReadTokens?: number;
+  cacheWriteTokens?: number;
   reasoningTokens?: number;
+}
+
+/** Add an optional token count to a running total, leaving the total untouched when absent. */
+function addTokens(total: number | undefined, count: number | undefined): number | undefined {
+  return count === undefined ? total : (total ?? 0) + count;
+}
+
+/**
+ * Read OpenAI prompt cache counts from a `*_tokens_details` record
+ * (`prompt_tokens_details`, `input_tokens_details`, or generation `details`).
+ * Only fields that are present as numbers are returned.
+ */
+function getPromptCacheTokens(details: unknown): { cacheRead?: number; cacheWrite?: number } {
+  if (!isRecord(details)) return {};
+  return {
+    cacheRead: isNumber(details.cached_tokens) ? details.cached_tokens : undefined,
+    cacheWrite: isNumber(details.cache_write_tokens) ? details.cache_write_tokens : undefined,
+  };
 }
 
 /**
@@ -505,14 +548,10 @@ function accumulateChatCompletionUsage({
   } else if (promptTokens !== undefined || completionTokens !== undefined) {
     totals.totalTokens = (totals.totalTokens ?? 0) + (promptTokens ?? 0) + (completionTokens ?? 0);
   }
-  // OpenAI / DeepSeek prompt_tokens_details.cached_tokens
-  if (
-    isRecord(usage.prompt_tokens_details) &&
-    isNumber(usage.prompt_tokens_details.cached_tokens)
-  ) {
-    totals.cacheReadTokens =
-      (totals.cacheReadTokens ?? 0) + usage.prompt_tokens_details.cached_tokens;
-  }
+  // OpenAI / DeepSeek prompt_tokens_details.{cached_tokens,cache_write_tokens}
+  const { cacheRead, cacheWrite } = getPromptCacheTokens(usage.prompt_tokens_details);
+  totals.cacheReadTokens = addTokens(totals.cacheReadTokens, cacheRead);
+  totals.cacheWriteTokens = addTokens(totals.cacheWriteTokens, cacheWrite);
   // o-series completion_tokens_details.reasoning_tokens
   if (
     isRecord(usage.completion_tokens_details) &&
@@ -568,6 +607,8 @@ function extractFromChatCompletionResponses(responses: ReadonlyArray<unknown>): 
   if (totals.totalTokens !== undefined) attributes[LLM_TOKEN_COUNT_TOTAL] = totals.totalTokens;
   if (totals.cacheReadTokens !== undefined)
     attributes[LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] = totals.cacheReadTokens;
+  if (totals.cacheWriteTokens !== undefined)
+    attributes[LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE] = totals.cacheWriteTokens;
   if (totals.reasoningTokens !== undefined)
     attributes[LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING] = totals.reasoningTokens;
 
@@ -592,9 +633,10 @@ function getGenerationUsageAttributes(usage: GenerationUsageData): Attributes {
     attributes[LLM_TOKEN_COUNT_TOTAL] = usage.input_tokens + usage.output_tokens;
   }
   if (isRecord(usage.details)) {
-    if (isNumber(usage.details.cached_tokens)) {
-      attributes[LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] = usage.details.cached_tokens;
-    }
+    const { cacheRead, cacheWrite } = getPromptCacheTokens(usage.details);
+    if (cacheRead !== undefined) attributes[LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] = cacheRead;
+    if (cacheWrite !== undefined)
+      attributes[LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE] = cacheWrite;
     if (isNumber(usage.details.reasoning_tokens)) {
       attributes[LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING] = usage.details.reasoning_tokens;
     }
@@ -654,11 +696,49 @@ function getHandoffAttributes(data: HandoffSpanData): Attributes {
 // ─── Response span (Responses API) ───────────────────────────────────────────
 
 /**
+ * @param params.base64 - The image's base64, or a data URL, which is kept as is
+ * @param params.imageFormat - The image's format, such as png; PNG is used when it is unknown
+ */
+function getImageDataURL({
+  base64,
+  imageFormat,
+}: {
+  base64: string;
+  imageFormat: unknown;
+}): string {
+  if (base64.startsWith("data:image/")) return base64;
+  const normalizedFormat = imageFormat === "jpg" ? "jpeg" : imageFormat;
+  const mediaType =
+    normalizedFormat === "png" ||
+    normalizedFormat === "jpeg" ||
+    normalizedFormat === "webp" ||
+    normalizedFormat === "gif"
+      ? `image/${normalizedFormat}`
+      : "image/png";
+  return `data:${mediaType};base64,${base64}`;
+}
+
+function getImageGenerationOutputFormat(tools: ReadonlyArray<unknown>): string | undefined {
+  for (const tool of tools) {
+    if (!isRecord(tool) || tool.type !== "image_generation") continue;
+    if (isString(tool.output_format)) return tool.output_format;
+  }
+  return undefined;
+}
+
+/**
  * Extracts output messages and tool calls from a Responses API output array.
  */
-function extractResponseOutput(output: ReadonlyArray<unknown>): Attributes {
+function extractResponseOutput({
+  output,
+  imageFormat,
+}: {
+  output: ReadonlyArray<unknown>;
+  imageFormat?: string;
+}): Attributes {
   const attributes: Attributes = {};
   let messageIndex = 0;
+  let imageIndex = 0;
 
   for (const item of output) {
     if (!isRecord(item)) continue;
@@ -697,6 +777,12 @@ function extractResponseOutput(output: ReadonlyArray<unknown>): Attributes {
         attributes[`${toolCallPrefix}.${TOOL_CALL_FUNCTION_ARGUMENTS_JSON}`] = item.arguments;
       }
       messageIndex++;
+    } else if (item.type === "image_generation_call" && isNonEmptyString(item.result)) {
+      attributes[`${OUTPUT_IMAGES}.${imageIndex}.${IMAGE_URL}`] = getImageDataURL({
+        base64: item.result,
+        imageFormat: isString(item.output_format) ? item.output_format : imageFormat,
+      });
+      imageIndex++;
     }
     // Other item types (file_search_call, web_search_call, computer_call, ...)
     // are not yet supported, matching the Python instrumentation's TODOs.
@@ -819,10 +905,9 @@ function getResponseUsageAttributes(usage: Record<string, unknown>): Attributes 
   if (isNumber(usage.input_tokens)) attributes[LLM_TOKEN_COUNT_PROMPT] = usage.input_tokens;
   if (isNumber(usage.output_tokens)) attributes[LLM_TOKEN_COUNT_COMPLETION] = usage.output_tokens;
   if (isNumber(usage.total_tokens)) attributes[LLM_TOKEN_COUNT_TOTAL] = usage.total_tokens;
-  if (isRecord(usage.input_tokens_details) && isNumber(usage.input_tokens_details.cached_tokens)) {
-    attributes[LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] =
-      usage.input_tokens_details.cached_tokens;
-  }
+  const { cacheRead, cacheWrite } = getPromptCacheTokens(usage.input_tokens_details);
+  if (cacheRead !== undefined) attributes[LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] = cacheRead;
+  if (cacheWrite !== undefined) attributes[LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE] = cacheWrite;
   if (
     isRecord(usage.output_tokens_details) &&
     isNumber(usage.output_tokens_details.reasoning_tokens)
@@ -883,7 +968,7 @@ function getResponseAttributes(data: ResponseSpanData): Attributes {
   if (!isRecord(data._response)) return attributes;
   const response = data._response;
 
-  const responseJson = safelyJSONStringify(response);
+  const responseJson = safelyJSONStringify(withoutGeneratedImages(response));
   if (responseJson) {
     attributes[OUTPUT_VALUE] = responseJson;
     attributes[OUTPUT_MIME_TYPE] = MimeType.JSON;
@@ -914,7 +999,10 @@ function getResponseAttributes(data: ResponseSpanData): Attributes {
 
   // Output messages and function calls
   if (Array.isArray(response.output)) {
-    Object.assign(attributes, extractResponseOutput(response.output));
+    const imageFormat = Array.isArray(response.tools)
+      ? getImageGenerationOutputFormat(response.tools)
+      : undefined;
+    Object.assign(attributes, extractResponseOutput({ output: response.output, imageFormat }));
   }
 
   // System instructions become the first input message (matching the Python
@@ -1106,7 +1194,7 @@ function setSpanStatus(otelSpan: OtelSpan, span: Span<SpanData>, eventTime?: HrT
  * {@link OpenAIAgentsInstrumentation.instrument} (preferred) or directly with
  * `setTraceProcessors` / `addTraceProcessor`.
  *
- * @see https://github.com/Arize-ai/openinference/blob/main/spec/semantic_conventions.md
+ * @see https://github.com/Arize-ai/openinference/blob/main/spec/attributes/semantic-conventions.md
  */
 export class OpenInferenceTracingProcessor implements TracingProcessor {
   private enabled = true;

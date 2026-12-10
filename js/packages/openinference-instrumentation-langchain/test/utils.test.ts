@@ -1,7 +1,10 @@
+import type { Run } from "@langchain/core/tracers/base";
 import { diag } from "@opentelemetry/api";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  LLMProvider,
+  LLMSystem,
   MimeType,
   OpenInferenceSpanKind,
   RetrievalAttributePostfixes,
@@ -17,7 +20,9 @@ import {
   safelyFormatInputMessages,
   safelyFormatIO,
   safelyFormatLLMParams,
+  safelyFormatLLMProvider,
   safelyFormatMetadata,
+  safelyFormatModelName,
   safelyFormatOutputMessages,
   safelyFormatPromptTemplate,
   safelyFormatRetrievalDocuments,
@@ -189,6 +194,123 @@ describe("formatMessages", () => {
       });
       expect(result).toEqual({
         [SemanticConventions.LLM_INPUT_MESSAGES]: expectedMessages,
+      });
+    });
+
+    it("should record content blocks as message contents", () => {
+      const result = safelyFormatInputMessages({
+        messages: [
+          [
+            getLangchainMessage({
+              lc_kwargs: {
+                content: [
+                  { type: "text", text: "what is in this image?" },
+                  {
+                    type: "image_url",
+                    image_url: { url: "data:image/png;base64,abc123" },
+                  },
+                ],
+                additional_kwargs: {},
+              },
+            }),
+            getLangchainMessage({
+              lc_kwargs: {
+                content: "plain string",
+                additional_kwargs: {},
+              },
+            }),
+          ],
+        ],
+      });
+      expect(result).toEqual({
+        [SemanticConventions.LLM_INPUT_MESSAGES]: [
+          {
+            [SemanticConventions.MESSAGE_ROLE]: "user",
+            [SemanticConventions.MESSAGE_CONTENTS]: [
+              {
+                [SemanticConventions.MESSAGE_CONTENT_TYPE]: "text",
+                [SemanticConventions.MESSAGE_CONTENT_TEXT]: "what is in this image?",
+              },
+              {
+                [SemanticConventions.MESSAGE_CONTENT_TYPE]: "image",
+                [SemanticConventions.MESSAGE_CONTENT_IMAGE]: {
+                  [SemanticConventions.IMAGE_URL]: "data:image/png;base64,abc123",
+                },
+              },
+            ],
+          },
+          {
+            [SemanticConventions.MESSAGE_ROLE]: "user",
+            [SemanticConventions.MESSAGE_CONTENT]: "plain string",
+          },
+        ],
+      });
+    });
+
+    it("should record langchain standard image blocks and skip unknown blocks", () => {
+      const result = safelyFormatInputMessages({
+        messages: [
+          [
+            getLangchainMessage({
+              lc_kwargs: {
+                content: [
+                  "a bare string block",
+                  { type: "image", url: "https://example.com/cat.png" },
+                  { type: "image", source_type: "url", url: "https://example.com/dog.png" },
+                  { type: "image", mimeType: "image/jpeg", data: "abc123" },
+                  { type: "image", source_type: "base64", mime_type: "image/gif", data: "def456" },
+                  { type: "image_url", image_url: "https://example.com/plain.png" },
+                  { type: "image" },
+                  { type: "audio", url: "https://example.com/audio.mp3" },
+                  42,
+                ],
+                additional_kwargs: {},
+              },
+            }),
+          ],
+        ],
+      });
+      const image = (url: string) => ({
+        [SemanticConventions.MESSAGE_CONTENT_TYPE]: "image",
+        [SemanticConventions.MESSAGE_CONTENT_IMAGE]: {
+          [SemanticConventions.IMAGE_URL]: url,
+        },
+      });
+      expect(result).toEqual({
+        [SemanticConventions.LLM_INPUT_MESSAGES]: [
+          {
+            [SemanticConventions.MESSAGE_ROLE]: "user",
+            [SemanticConventions.MESSAGE_CONTENTS]: [
+              {
+                [SemanticConventions.MESSAGE_CONTENT_TYPE]: "text",
+                [SemanticConventions.MESSAGE_CONTENT_TEXT]: "a bare string block",
+              },
+              image("https://example.com/cat.png"),
+              image("https://example.com/dog.png"),
+              image("data:image/jpeg;base64,abc123"),
+              image("data:image/gif;base64,def456"),
+              image("https://example.com/plain.png"),
+            ],
+          },
+        ],
+      });
+    });
+
+    it("should not record message contents when every block is unknown", () => {
+      const result = safelyFormatInputMessages({
+        messages: [
+          [
+            getLangchainMessage({
+              lc_kwargs: {
+                content: [{ type: "audio", url: "https://example.com/audio.mp3" }],
+                additional_kwargs: {},
+              },
+            }),
+          ],
+        ],
+      });
+      expect(result).toEqual({
+        [SemanticConventions.LLM_INPUT_MESSAGES]: [{ [SemanticConventions.MESSAGE_ROLE]: "user" }],
       });
     });
 
@@ -403,7 +525,7 @@ describe("formatLLMParams", () => {
     expect(safelyFormatLLMParams([])).toBeNull();
   });
 
-  it("should return swallow errors stringifying invocation params, but still add model_name if possible", () => {
+  it("should swallow errors stringifying invocation params", () => {
     const diagMock = vi.spyOn(diag, "warn");
     const runExtra = getLangchainRun({
       extra: { invocation_params: { badKey: BigInt(1), model_name: "gpt-4" } },
@@ -411,7 +533,6 @@ describe("formatLLMParams", () => {
     const result = safelyFormatLLMParams(runExtra);
     expect(result).toStrictEqual({
       [SemanticConventions.LLM_INVOCATION_PARAMETERS]: undefined,
-      [SemanticConventions.LLM_MODEL_NAME]: "gpt-4",
     });
     expect(diagMock).toHaveBeenCalledWith(
       "OpenInference-LangChain: error processing langchain run, falling back to null. Error stringifying JSON. TypeError: Do not know how to serialize a BigInt",
@@ -426,21 +547,6 @@ describe("formatLLMParams", () => {
     };
     const expectedParams = {
       [SemanticConventions.LLM_INVOCATION_PARAMETERS]: JSON.stringify(runExtra.invocation_params),
-      [SemanticConventions.LLM_MODEL_NAME]: "test",
-    };
-    const result = safelyFormatLLMParams(runExtra);
-    expect(result).toEqual(expectedParams);
-  });
-
-  it("should use 'model' if 'model_name' is not a string", () => {
-    const runExtra = {
-      invocation_params: {
-        model: "test",
-      },
-    };
-    const expectedParams = {
-      [SemanticConventions.LLM_INVOCATION_PARAMETERS]: JSON.stringify(runExtra.invocation_params),
-      [SemanticConventions.LLM_MODEL_NAME]: "test",
     };
     const result = safelyFormatLLMParams(runExtra);
     expect(result).toEqual(expectedParams);
@@ -450,6 +556,96 @@ describe("formatLLMParams", () => {
     const runExtra = {};
     const result = safelyFormatLLMParams(runExtra);
     expect(result).toBeNull();
+  });
+});
+
+describe("formatModelName", () => {
+  const getModelName = (run: Partial<Run>) =>
+    safelyFormatModelName(getLangchainRun(run))?.[SemanticConventions.LLM_MODEL_NAME];
+
+  it("should return null if no model name is reported", () => {
+    expect(safelyFormatModelName(getLangchainRun({ extra: {} }))).toBeNull();
+    expect(safelyFormatModelName(getLangchainRun({ extra: undefined }))).toBeNull();
+  });
+
+  it("should use the invocation params' 'model_name', then 'model'", () => {
+    expect(getModelName({ extra: { invocation_params: { model_name: "a", model: "b" } } })).toBe(
+      "a",
+    );
+    expect(getModelName({ extra: { invocation_params: { model: "b" } } })).toBe("b");
+  });
+
+  it("should prefer the 'ls_model_name' metadata over the invocation params, like Python", () => {
+    expect(
+      getModelName({
+        extra: {
+          invocation_params: { model: "deployment" },
+          metadata: { ls_model_name: "gpt-4o" },
+        },
+      }),
+    ).toBe("gpt-4o");
+  });
+
+  it("should use the 'ls_model_name' metadata without invocation params", () => {
+    expect(getModelName({ extra: { metadata: { ls_model_name: "gemini-2.5-flash" } } })).toBe(
+      "gemini-2.5-flash",
+    );
+  });
+
+  it("should prefer the model reported in llmOutput over everything else, like Python", () => {
+    expect(
+      getModelName({
+        outputs: { generations: [], llmOutput: { model: "claude-sonnet-4-5-20250929" } },
+        extra: {
+          invocation_params: { model: "claude-sonnet-4-5" },
+          metadata: { ls_model_name: "claude-sonnet-4-5" },
+        },
+      }),
+    ).toBe("claude-sonnet-4-5-20250929");
+  });
+
+  it("should skip blank and non-string model names", () => {
+    expect(
+      getModelName({
+        outputs: { llmOutput: { model_name: " ", model: 1 } },
+        extra: { invocation_params: { model: "test" }, metadata: { ls_model_name: "" } },
+      }),
+    ).toBe("test");
+    expect(getModelName({ extra: { metadata: { ls_model_name: " " } } })).toBeUndefined();
+  });
+
+  it("should trim model names", () => {
+    expect(getModelName({ extra: { metadata: { ls_model_name: " gpt-4o " } } })).toBe("gpt-4o");
+  });
+});
+
+describe("formatLLMProvider", () => {
+  it("should return null without an 'ls_provider'", () => {
+    expect(safelyFormatLLMProvider(undefined)).toBeNull();
+    expect(safelyFormatLLMProvider({ metadata: {} })).toBeNull();
+    expect(safelyFormatLLMProvider({ metadata: { ls_provider: 1 } })).toBeNull();
+    expect(safelyFormatLLMProvider({ metadata: { ls_provider: " " } })).toBeNull();
+  });
+
+  it.each([
+    ["openai", LLMProvider.OPENAI, LLMSystem.OPENAI],
+    ["azure", LLMProvider.AZURE, LLMSystem.OPENAI],
+    ["anthropic", LLMProvider.ANTHROPIC, LLMSystem.ANTHROPIC],
+    ["google_genai", LLMProvider.GOOGLE, LLMSystem.VERTEXAI],
+    ["google_vertexai", LLMProvider.GOOGLE, LLMSystem.VERTEXAI],
+    ["mistral", LLMProvider.MISTRALAI, LLMSystem.MISTRALAI],
+    ["groq", LLMProvider.GROQ, LLMSystem.OPENAI],
+    ["amazon_bedrock", LLMProvider.AWS, undefined],
+    ["xai", LLMProvider.XAI, undefined],
+    ["watsonx", LLMProvider.IBM, undefined],
+    ["ibm", LLMProvider.IBM, undefined],
+    ["OpenAI", LLMProvider.OPENAI, LLMSystem.OPENAI],
+    ["SomeNewProvider", "somenewprovider", undefined],
+  ])("should map the 'ls_provider' %s", (lsProvider, provider, system) => {
+    expect(safelyFormatLLMProvider({ metadata: { ls_provider: lsProvider } })).toStrictEqual({
+      [SemanticConventions.LLM_PROVIDER]: provider,
+      ...(system != null && { [SemanticConventions.LLM_SYSTEM]: system }),
+    });
   });
 });
 
@@ -590,6 +786,88 @@ describe("formatTokenCounts", () => {
   });
 
   it("should add token counts from generations message usage metadata if present", () => {
+    const outputs = {
+      generations: [
+        [
+          {
+            message: {
+              usage_metadata: {
+                input_tokens: 20,
+                output_tokens: 10,
+                total_tokens: 30,
+              },
+            },
+          },
+        ],
+      ],
+    };
+    const result = safelyFormatTokenCounts(outputs);
+    expect(result).toEqual({
+      [SemanticConventions.LLM_TOKEN_COUNT_COMPLETION]: 10,
+      [SemanticConventions.LLM_TOKEN_COUNT_PROMPT]: 20,
+      [SemanticConventions.LLM_TOKEN_COUNT_TOTAL]: 30,
+    });
+  });
+
+  it("should add cache read and cache write counts from input token details", () => {
+    const outputs = {
+      generations: [
+        [
+          {
+            message: {
+              usage_metadata: {
+                input_tokens: 20,
+                output_tokens: 10,
+                total_tokens: 30,
+                input_token_details: {
+                  cache_read: 3,
+                  cache_creation: 5,
+                },
+              },
+            },
+          },
+        ],
+      ],
+    };
+    const result = safelyFormatTokenCounts(outputs);
+    expect(result).toEqual({
+      [SemanticConventions.LLM_TOKEN_COUNT_COMPLETION]: 10,
+      [SemanticConventions.LLM_TOKEN_COUNT_PROMPT]: 20,
+      [SemanticConventions.LLM_TOKEN_COUNT_TOTAL]: 30,
+      [SemanticConventions.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ]: 3,
+      [SemanticConventions.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE]: 5,
+    });
+  });
+
+  it("should omit zero cache read and cache write counts from input token details", () => {
+    const outputs = {
+      generations: [
+        [
+          {
+            message: {
+              usage_metadata: {
+                input_tokens: 20,
+                output_tokens: 10,
+                total_tokens: 30,
+                input_token_details: {
+                  cache_read: 0,
+                  cache_creation: 0,
+                },
+              },
+            },
+          },
+        ],
+      ],
+    };
+    const result = safelyFormatTokenCounts(outputs);
+    expect(result).toEqual({
+      [SemanticConventions.LLM_TOKEN_COUNT_COMPLETION]: 10,
+      [SemanticConventions.LLM_TOKEN_COUNT_PROMPT]: 20,
+      [SemanticConventions.LLM_TOKEN_COUNT_TOTAL]: 30,
+    });
+  });
+
+  it("should omit cache counts when input token details are absent", () => {
     const outputs = {
       generations: [
         [

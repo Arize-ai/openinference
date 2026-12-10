@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   DefaultTraceConfig,
+  OPENINFERENCE_BASE64_IMAGE_MAX_LENGTH,
+  OPENINFERENCE_ENABLE_GENAI_SEMCONV,
   OPENINFERENCE_HIDE_INPUT_TEXT,
+  OPENINFERENCE_HIDE_INPUTS,
 } from "../../src/trace/trace-config/constants";
 import { generateTraceConfig } from "../../src/trace/trace-config/traceConfig";
 
@@ -33,5 +36,30 @@ describe("generateTraceConfig", () => {
     };
     expect(generateTraceConfig({ hideInputImages: true })).toEqual(expected);
     delete process.env[OPENINFERENCE_HIDE_INPUT_TEXT];
+  });
+
+  it("should read environment variables when no options are provided", () => {
+    process.env[OPENINFERENCE_HIDE_INPUTS] = "true";
+    process.env[OPENINFERENCE_BASE64_IMAGE_MAX_LENGTH] = "8000";
+    try {
+      expect(generateTraceConfig()).toEqual({
+        ...DefaultTraceConfig,
+        hideInputs: true,
+        base64ImageMaxLength: 8000,
+      });
+    } finally {
+      delete process.env[OPENINFERENCE_HIDE_INPUTS];
+      delete process.env[OPENINFERENCE_BASE64_IMAGE_MAX_LENGTH];
+    }
+  });
+
+  it("should read enableGenAISemconv from the environment and let options override it", () => {
+    process.env[OPENINFERENCE_ENABLE_GENAI_SEMCONV] = "true";
+    try {
+      expect(generateTraceConfig().enableGenAISemconv).toBe(true);
+      expect(generateTraceConfig({ enableGenAISemconv: false }).enableGenAISemconv).toBe(false);
+    } finally {
+      delete process.env[OPENINFERENCE_ENABLE_GENAI_SEMCONV];
+    }
   });
 });
