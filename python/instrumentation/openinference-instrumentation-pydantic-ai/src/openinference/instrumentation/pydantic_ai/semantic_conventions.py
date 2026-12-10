@@ -988,6 +988,7 @@ def _extract_from_gen_ai_messages(gen_ai_attrs: Mapping[str, Any]) -> Iterator[T
                                             if (
                                                 part.get(GenAIFunctionFields.NAME)
                                                 == PydanticFinalResult.FINAL_RESULT
+                                                and GenAIFunctionFields.ARGUMENTS in part
                                             ):
                                                 output_value = safe_json_dumps(
                                                     part[GenAIFunctionFields.ARGUMENTS]

@@ -160,12 +160,18 @@ class _RunWrapper:
 
         # Handle streaming (generator) run
         if is_generator:
-            output_chunks: list[str] = []
+            from smolagents import FinalAnswerStep
 
-            def wrapped_generator() -> Generator[str, None, None]:
+            output_chunks: list[str] = []
+            final_answer_step: Optional[FinalAnswerStep] = None
+
+            def wrapped_generator() -> Generator[Any, None, None]:
+                nonlocal final_answer_step
                 try:
                     # Collect chunks for final output
                     for chunk in agent_output:
+                        if isinstance(chunk, FinalAnswerStep):
+                            final_answer_step = chunk
                         output_chunks.append(str(chunk))
                         yield chunk
                 except Exception as e:
@@ -175,20 +181,23 @@ class _RunWrapper:
                 else:
                     span.set_status(trace_api.StatusCode.OK)
                 finally:
-                    # Set output value from the last observation
-                    steps = getattr(agent.monitor, "steps", [])
-                    history = getattr(agent.monitor, "history", [])
+                    if final_answer_step is not None:
+                        span.set_attribute(OUTPUT_VALUE, str(final_answer_step.output))
+                    else:
+                        # Set output value from the last observation
+                        steps = getattr(agent.monitor, "steps", [])
+                        history = getattr(agent.monitor, "history", [])
 
-                    if steps:
-                        observation = getattr(steps[-1], "observations", None)
-                        if observation:
-                            span.set_attribute(OUTPUT_VALUE, observation)
-                    elif history:
-                        observation = getattr(history[-1], "observations", None)
-                        if observation:
-                            span.set_attribute(OUTPUT_VALUE, observation)
-                    elif output_chunks:
-                        span.set_attribute(OUTPUT_VALUE, "".join(output_chunks))
+                        if steps:
+                            observation = getattr(steps[-1], "observations", None)
+                            if observation:
+                                span.set_attribute(OUTPUT_VALUE, observation)
+                        elif history:
+                            observation = getattr(history[-1], "observations", None)
+                            if observation:
+                                span.set_attribute(OUTPUT_VALUE, observation)
+                        elif output_chunks:
+                            span.set_attribute(OUTPUT_VALUE, "".join(output_chunks))
 
                     # Record token usage metadata
                     span.set_attribute(

@@ -303,3 +303,30 @@ def test_agent_span_has_system_prompt_and_plain_text_io() -> None:
     assert result["llm.input_messages.0.message.role"] == "system"
     assert result["input.value"] == "What's the weather in Amsterdam?"
     assert result["output.value"] == "It is sunny in Amsterdam."
+
+
+def test_cache_and_reasoning_token_counts() -> None:
+    attrs = _chat_attrs(
+        **{
+            "gen_ai.usage.input_tokens": 2100,
+            "gen_ai.usage.output_tokens": 90,
+            "gen_ai.usage.cache_read.input_tokens": 2048,
+            "gen_ai.usage.cache_creation.input_tokens": 32,
+            "gen_ai.usage.reasoning.output_tokens": 64,
+        }
+    )
+    result = _attributes(attrs, "chat gpt-5.5")
+
+    assert result["llm.token_count.prompt"] == 2100
+    assert result["llm.token_count.completion"] == 90
+    assert result["llm.token_count.total"] == 2190
+    assert result["llm.token_count.prompt_details.cache_read"] == 2048
+    assert result["llm.token_count.prompt_details.cache_write"] == 32
+    assert result["llm.token_count.completion_details.reasoning"] == 64
+
+
+def test_token_details_are_omitted_when_not_reported() -> None:
+    result = _attributes(_chat_attrs(), "chat gpt-5.5")
+
+    assert result["llm.token_count.prompt"] == 80
+    assert not any("_details." in key for key in result)

@@ -1,4 +1,4 @@
-from typing import Any, Callable, Dict, Mapping, Optional, Union, cast
+from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Union, cast
 
 import wrapt
 from opentelemetry.trace import Span
@@ -29,8 +29,8 @@ _IMPORTANT_ATTRIBUTES = [
 # Context attributes (applied at span start) and the LLM identity attributes
 # (usually set from the request) are among the first attributes on a span, so
 # they are the first the SDK evicts once the span exceeds its attribute count
-# limit. They are set immediately and replayed on end so they survive; each
-# replayed key that had been evicted pushes out the oldest remaining attribute.
+# limit. They are set immediately and replayed on end so they survive; on end,
+# room is made for any of them the span no longer holds (see _make_room).
 _REPLAYED_ATTRIBUTES = frozenset(
     (
         *CONTEXT_ATTRIBUTES,
@@ -39,6 +39,30 @@ _REPLAYED_ATTRIBUTES = frozenset(
         SpanAttributes.LLM_MODEL_NAME,
     )
 )
+
+
+def _make_room(span: Span, keys: Iterable[str]) -> None:
+    """Drop the oldest attributes not in `keys` so that writing every key in
+    `keys` fits within the span's attribute count limit.
+
+    When a span is full, opentelemetry-sdk<1.46 evicts the oldest attribute to
+    make room for a new key, while opentelemetry-sdk>=1.46 drops the new key.
+    Freeing the slots here keeps the protected keys on both.
+    """
+    if not span.is_recording():
+        # An ended SDK span's attributes are immutable; deleting would raise.
+        return
+    attributes = getattr(span, "_attributes", None)
+    maxlen = getattr(attributes, "maxlen", None)
+    if attributes is None or maxlen is None:
+        return
+    protected = set(keys)
+    overflow = len(attributes) + sum(k not in attributes for k in protected) - maxlen
+    if overflow <= 0:
+        return
+    for k in [k for k in attributes if k not in protected][:overflow]:
+        del attributes[k]
+        attributes.dropped += 1
 
 
 class OpenInferenceSpan(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ignore]
@@ -94,6 +118,7 @@ class OpenInferenceSpan(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,ty
         self._self_ended = True
         span = cast(Span, self.__wrapped__)
         if not already_ended:
+            _make_room(span, (*self._self_replayed_attributes, *self._self_important_attributes))
             for k, v in self._self_replayed_attributes.items():
                 span.set_attribute(k, v)
         for k, v in reversed(self._self_important_attributes.items()):

@@ -153,8 +153,9 @@ class _ResponseAttributesExtractor:
         self,
         usage: Any,
     ) -> Iterator[Tuple[str, AttributeValue]]:
-        # Cohere nests token counts under ``usage.tokens``.
-        tokens = getattr(usage, "tokens", None)
+        # Cohere nests token counts under ``usage.tokens``. Embed responses carry no
+        # ``meta.tokens`` and report the count only under ``meta.billed_units``.
+        tokens = getattr(usage, "tokens", None) or getattr(usage, "billed_units", None)
         if tokens is None:
             return
         prompt_tokens = getattr(tokens, "input_tokens", None)
