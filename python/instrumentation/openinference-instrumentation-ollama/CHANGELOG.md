@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.1.25](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-ollama-v0.1.24...python-openinference-instrumentation-ollama-v0.1.25) (2026-12-10)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.84 ([#4511](https://github.com/Arize-ai/openinference/issues/4511)) ([5537269](https://github.com/Arize-ai/openinference/commit/55372693447113b8db83834df23cfe21ed8cd01d))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.48 ([#4512](https://github.com/Arize-ai/openinference/issues/4512)) ([59465ac](https://github.com/Arize-ai/openinference/commit/59465ac9ba9a67bcea97eed490985a8fd8912bad))
+* **ollama:** record stream close failures on the span ([#4596](https://github.com/Arize-ai/openinference/issues/4596)) ([26cfda5](https://github.com/Arize-ai/openinference/commit/26cfda5805bd71115c6e51d421e21cc6e3de6d34))
+* **ollama:** record thinking as reasoning content ([#4495](https://github.com/Arize-ai/openinference/issues/4495)) ([d8bb60c](https://github.com/Arize-ai/openinference/commit/d8bb60c9cc94dd9dcf56acf7af547913753cd59f))
+
 ## [0.1.24](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-ollama-v0.1.23...python-openinference-instrumentation-ollama-v0.1.24) (2026-12-03)
 
 

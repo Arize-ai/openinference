@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.27](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-cohere-v0.1.26...python-openinference-instrumentation-cohere-v0.1.27) (2026-12-10)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.84 ([#4511](https://github.com/Arize-ai/openinference/issues/4511)) ([5537269](https://github.com/Arize-ai/openinference/commit/55372693447113b8db83834df23cfe21ed8cd01d))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.48 ([#4512](https://github.com/Arize-ai/openinference/issues/4512)) ([59465ac](https://github.com/Arize-ai/openinference/commit/59465ac9ba9a67bcea97eed490985a8fd8912bad))
+* **cohere:** keep core embed span attributes and text/vector pairs under the span attribute limit ([#4626](https://github.com/Arize-ai/openinference/issues/4626)) ([9ac9a74](https://github.com/Arize-ai/openinference/commit/9ac9a74a0344e7fe1ac065b64f52e3ac166d03fe))
+* **cohere:** keep core span attributes when extras exceed the span attribute limit ([#4623](https://github.com/Arize-ai/openinference/issues/4623)) ([71445a5](https://github.com/Arize-ai/openinference/commit/71445a5f27df69340dcec6dacd0c522ac3362f7a))
+* **cohere:** record embed token counts from meta.billed_units ([#4569](https://github.com/Arize-ai/openinference/issues/4569)) ([0435b57](https://github.com/Arize-ai/openinference/commit/0435b57e3fd1fb3b22812106d9c6136ea63e1126))
+
 ## [0.1.26](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-cohere-v0.1.25...python-openinference-instrumentation-cohere-v0.1.26) (2026-12-03)
 
 

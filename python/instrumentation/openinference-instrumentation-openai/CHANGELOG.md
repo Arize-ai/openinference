@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.79](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-v0.1.78...python-openinference-instrumentation-openai-v0.1.79) (2026-12-10)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.84 ([#4511](https://github.com/Arize-ai/openinference/issues/4511)) ([5537269](https://github.com/Arize-ai/openinference/commit/55372693447113b8db83834df23cfe21ed8cd01d))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.48 ([#4512](https://github.com/Arize-ai/openinference/issues/4512)) ([59465ac](https://github.com/Arize-ai/openinference/commit/59465ac9ba9a67bcea97eed490985a8fd8912bad))
+* **openai:** await AsyncAPIResponse.parse() for async .with_streaming_response calls ([#4020](https://github.com/Arize-ai/openinference/issues/4020)) ([3399255](https://github.com/Arize-ai/openinference/commit/3399255408aba066fc4d44f6672f3535a4d308b4))
+* **openai:** record output and token counts for Responses streams that end incomplete or failed ([#4102](https://github.com/Arize-ai/openinference/issues/4102)) ([b8a3a63](https://github.com/Arize-ai/openinference/commit/b8a3a63455dcbb33af7a166154ab85d67156b3de))
+* **openai:** skip attribute re-extraction when the span is already finished ([#4535](https://github.com/Arize-ai/openinference/issues/4535)) ([55fba4b](https://github.com/Arize-ai/openinference/commit/55fba4b2d2406eb4d808eeb2c03ce25051465d30))
+
 ## [0.1.78](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-v0.1.77...python-openinference-instrumentation-openai-v0.1.78) (2026-12-03)
 
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.4.1](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-anthropic-v3.4.0...python-openinference-instrumentation-anthropic-v3.4.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **anthropic:** tolerate null usage in streaming snapshot when completion is unknown ([#4436](https://github.com/Arize-ai/openinference/issues/4436)) ([f676e9a](https://github.com/Arize-ai/openinference/commit/f676e9a960ad4846d9350d46b13c16959ef90f5f))
+* bump openinference-instrumentation minimum to &gt;=0.1.84 ([#4511](https://github.com/Arize-ai/openinference/issues/4511)) ([5537269](https://github.com/Arize-ai/openinference/commit/55372693447113b8db83834df23cfe21ed8cd01d))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.48 ([#4512](https://github.com/Arize-ai/openinference/issues/4512)) ([59465ac](https://github.com/Arize-ai/openinference/commit/59465ac9ba9a67bcea97eed490985a8fd8912bad))
+
 ## [3.4.0](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-anthropic-v3.3.9...python-openinference-instrumentation-anthropic-v3.4.0) (2026-12-03)
 
 

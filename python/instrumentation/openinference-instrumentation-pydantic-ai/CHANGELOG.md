@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.42](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-pydantic-ai-v0.1.41...python-openinference-instrumentation-pydantic-ai-v0.1.42) (2026-12-10)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.84 ([#4511](https://github.com/Arize-ai/openinference/issues/4511)) ([5537269](https://github.com/Arize-ai/openinference/commit/55372693447113b8db83834df23cfe21ed8cd01d))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.48 ([#4512](https://github.com/Arize-ai/openinference/issues/4512)) ([59465ac](https://github.com/Arize-ai/openinference/commit/59465ac9ba9a67bcea97eed490985a8fd8912bad))
+* **pydantic-ai:** don't raise on final_result tool calls without arguments ([#4637](https://github.com/Arize-ai/openinference/issues/4637)) ([54d5ff2](https://github.com/Arize-ai/openinference/commit/54d5ff210a70913d5b7197cfcb11b936be44c36b))
+
 ## [0.1.41](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-pydantic-ai-v0.1.40...python-openinference-instrumentation-pydantic-ai-v0.1.41) (2026-12-03)
 
 
