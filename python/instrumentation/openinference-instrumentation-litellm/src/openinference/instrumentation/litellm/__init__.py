@@ -714,6 +714,7 @@ def _finalize_sync_anthropic_messages_streaming_span(span: trace_api.Span, strea
     finally:
         if not completed:
             try:
+                accumulator.finish()
                 _finalize_anthropic_messages_span(
                     span,
                     accumulator.to_response(),
@@ -747,6 +748,7 @@ async def _finalize_async_anthropic_messages_streaming_span(
     finally:
         if not completed:
             try:
+                accumulator.finish()
                 _finalize_anthropic_messages_span(
                     span,
                     accumulator.to_response(),
