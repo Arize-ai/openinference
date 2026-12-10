@@ -5,7 +5,17 @@ import logging
 import threading
 from collections import OrderedDict
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, Optional, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Optional,
+    Union,
+    cast,
+)
 from urllib.parse import urlparse
 
 from agents import MCPListToolsSpanData
@@ -470,7 +480,9 @@ def _get_attributes_from_input(
             continue  # TODO
         elif item["type"] == "image_generation_call":
             if result := item.get("result"):
-                yield from _get_attributes_from_image_generation_call(result, prefix)
+                yield from _get_attributes_from_image_generation_call(
+                    result, prefix, cast(Mapping[str, Any], item).get("output_format")
+                )
         elif item["type"] == "code_interpreter_call":
             continue  # TODO
         elif item["type"] == "local_shell_call":
@@ -1160,7 +1172,7 @@ def _get_attributes_from_response_output(
             if item.result:
                 prefix = f"{LLM_OUTPUT_MESSAGES}.{msg_idx}."
                 yield from _get_attributes_from_image_generation_call(
-                    item.result, prefix, image_format
+                    item.result, prefix, getattr(item, "output_format", None) or image_format
                 )
                 msg_idx += 1
                 tool_call_idx = 0

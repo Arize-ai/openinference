@@ -1320,6 +1320,48 @@ def test_replayed_generated_image_masking(config: TraceConfig, expected: Optiona
         assert _IMAGE_A not in json.dumps(attrs)
 
 
+@pytest.mark.parametrize(
+    "tools",
+    [
+        [_function_tool()],
+        [_function_tool(), ImageGeneration(type="image_generation", output_format="webp")],
+    ],
+)
+def test_generated_image_format_from_item(tools: list[Any]) -> None:
+    response = _text_response(tools=tools)
+    response.output = [
+        ImageGenerationCall.model_construct(
+            id="ig_2",
+            type="image_generation_call",
+            status="completed",
+            result=_IMAGE_B,
+            output_format="jpeg",
+        )
+    ]
+    replayed: list[Any] = [
+        {
+            "type": "image_generation_call",
+            "id": "ig_1",
+            "status": "completed",
+            "result": _IMAGE_A,
+            "output_format": "jpeg",
+        }
+    ]
+    processor, exporter = _make_processor(TraceConfig())
+    data = ResponseSpanData(input=replayed, response=response)
+    _run(processor, _FakeTrace(), [_FakeSpan("image", None, data)])
+    attrs = next(
+        dict(span.attributes or {})
+        for span in exporter.get_finished_spans()
+        if (span.attributes or {}).get("openinference.span.kind") == "LLM"
+    )
+    input_key = "llm.input_messages.1.message.contents.0.message_content.image.image.url"
+    assert attrs[input_key] == f"data:image/jpeg;base64,{_IMAGE_A}"
+    assert attrs[_OUTPUT_IMAGE_KEY.format(0)] == f"data:image/jpeg;base64,{_IMAGE_B}"
+    assert _IMAGE_A not in str(attrs["input.value"])
+    assert _IMAGE_B not in str(attrs["output.value"])
+
+
 @pytest.mark.parametrize("batched", [False, True])
 def test_computer_actions_survive_output_and_replayed_input(batched: bool) -> None:
     action = {"type": "click", "x": 100, "y": 200, "button": "left"}
