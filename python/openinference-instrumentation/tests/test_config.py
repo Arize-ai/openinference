@@ -16,6 +16,7 @@ from openinference.instrumentation._spans import _IMPORTANT_ATTRIBUTES  # type:i
 from openinference.instrumentation.config import (
     DEFAULT_BASE64_IMAGE_MAX_LENGTH,
     DEFAULT_ENABLE_GENAI_SEMCONV,
+    DEFAULT_GENAI_SEMCONV_ONLY,
     DEFAULT_HIDE_CHOICES,
     DEFAULT_HIDE_EMBEDDING_VECTORS,
     DEFAULT_HIDE_EMBEDDINGS_TEXT,
@@ -33,6 +34,7 @@ from openinference.instrumentation.config import (
     DEFAULT_HIDE_RETRIEVAL_DOCUMENTS,
     OPENINFERENCE_BASE64_IMAGE_MAX_LENGTH,
     OPENINFERENCE_ENABLE_GENAI_SEMCONV,
+    OPENINFERENCE_GENAI_SEMCONV_ONLY,
     OPENINFERENCE_HIDE_CHOICES,
     OPENINFERENCE_HIDE_EMBEDDING_VECTORS,
     OPENINFERENCE_HIDE_EMBEDDINGS_TEXT,
@@ -76,6 +78,7 @@ def test_default_settings() -> None:
     assert config.hide_choices == DEFAULT_HIDE_CHOICES
     assert config.hide_retrieval_documents == DEFAULT_HIDE_RETRIEVAL_DOCUMENTS
     assert config.enable_genai_semconv == DEFAULT_ENABLE_GENAI_SEMCONV
+    assert config.genai_semconv_only == DEFAULT_GENAI_SEMCONV_ONLY
     assert config.base64_image_max_length == DEFAULT_BASE64_IMAGE_MAX_LENGTH
 
 
@@ -279,6 +282,28 @@ def test_settings_from_env_vars_and_code(
     assert config.hide_llm_tools is new_hide_llm_tools
     assert config.enable_genai_semconv is new_enable_genai_semconv
     assert config.base64_image_max_length == new_base64_image_max_length
+
+
+@pytest.mark.parametrize(
+    ("env_value", "code_value", "expected"),
+    [
+        (None, None, False),
+        ("true", None, True),
+        ("true", False, False),
+        (None, True, True),
+    ],
+)
+def test_genai_semconv_only_implies_enable_genai_semconv(
+    env_value: Optional[str],
+    code_value: Optional[bool],
+    expected: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if env_value is not None:
+        monkeypatch.setenv(OPENINFERENCE_GENAI_SEMCONV_ONLY, env_value)
+    config = TraceConfig(enable_genai_semconv=False, genai_semconv_only=code_value)
+    assert config.genai_semconv_only is expected
+    assert config.enable_genai_semconv is expected
 
 
 @pytest.mark.parametrize(

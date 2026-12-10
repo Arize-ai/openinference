@@ -125,6 +125,8 @@ OPENINFERENCE_HIDE_RETRIEVAL_DOCUMENTS = "OPENINFERENCE_HIDE_RETRIEVAL_DOCUMENTS
 # Hides the content (and metadata) of documents returned on RETRIEVER spans
 OPENINFERENCE_ENABLE_GENAI_SEMCONV = "OPENINFERENCE_ENABLE_GENAI_SEMCONV"
 # Emits OTel GenAI semantic conventions alongside OpenInference attributes
+OPENINFERENCE_GENAI_SEMCONV_ONLY = "OPENINFERENCE_GENAI_SEMCONV_ONLY"
+# Emits OTel GenAI semantic conventions in place of OpenInference attributes
 REDACTED_VALUE = "__REDACTED__"
 # When a value is hidden, it will be replaced by this redacted value
 
@@ -134,6 +136,7 @@ DEFAULT_HIDE_PROMPTS = False
 DEFAULT_HIDE_CHOICES = False
 DEFAULT_HIDE_RETRIEVAL_DOCUMENTS = False
 DEFAULT_ENABLE_GENAI_SEMCONV = False
+DEFAULT_GENAI_SEMCONV_ONLY = False
 DEFAULT_HIDE_INPUTS = False
 DEFAULT_HIDE_OUTPUTS = False
 
@@ -293,6 +296,19 @@ class TraceConfig:
         },
     )
     """Emits OTel GenAI semantic conventions alongside OpenInference attributes"""
+    genai_semconv_only: Optional[bool] = field(
+        default=None,
+        metadata={
+            "env_var": OPENINFERENCE_GENAI_SEMCONV_ONLY,
+            "default_value": DEFAULT_GENAI_SEMCONV_ONLY,
+        },
+    )
+    """Emits OTel GenAI semantic conventions in place of OpenInference attributes.
+    Turns ``enable_genai_semconv`` on, even over an explicit
+    ``enable_genai_semconv=False``. At span end, after the ``gen_ai.*``
+    attributes are derived, the attributes in OpenInference namespaces
+    (``llm.*``, ``input.*``, ``output.*``, ``session.id``, ``metadata``, ...) are
+    removed. Attributes without a GenAI mapping are lost."""
     base64_image_max_length: Optional[int] = field(
         default=None,
         metadata={
@@ -326,6 +342,8 @@ class TraceConfig:
                 f.metadata["env_var"],
                 f.metadata["default_value"],
             )
+        if self.genai_semconv_only:
+            object.__setattr__(self, "enable_genai_semconv", True)
         if self.blob_uploader is None:
             self._init_blob_uploader_from_env()
         else:

@@ -14,7 +14,7 @@ from ._attributes import (
     get_output_attributes,
     get_tool_attributes,
 )
-from ._genai_conversion import get_genai_attributes
+from ._genai_conversion import get_genai_attributes, is_openinference_attribute
 from ._types import OpenInferenceMimeType
 from .config import (
     TraceConfig,
@@ -132,6 +132,12 @@ class OpenInferenceSpan(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,ty
                 for key, value in get_genai_attributes(source_attributes).items():
                     if key not in source_attributes:
                         span.set_attribute(key, value)
+                # The SDK freezes attributes when the wrapped span is ended directly.
+                if self._self_config.genai_semconv_only and span.is_recording():
+                    for key in [
+                        key for key in source_attributes if is_openinference_attribute(key)
+                    ]:
+                        del source_attributes[key]
         span.end(end_time)
 
     def set_input(
