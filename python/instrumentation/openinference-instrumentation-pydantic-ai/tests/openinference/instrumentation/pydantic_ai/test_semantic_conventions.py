@@ -7,6 +7,7 @@ from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
     GEN_AI_INPUT_MESSAGES,
     GEN_AI_OPERATION_NAME,
     GEN_AI_OUTPUT_MESSAGES,
+    GEN_AI_REQUEST_MODEL,
     GEN_AI_TOOL_CALL_ID,
     GEN_AI_TOOL_NAME,
     GEN_AI_USAGE_INPUT_TOKENS,
@@ -16,6 +17,7 @@ from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
 
 from openinference.instrumentation.pydantic_ai.semantic_conventions import get_attributes
 from openinference.semconv.trace import (
+    EmbeddingAttributes,
     MessageAttributes,
     OpenInferenceMimeTypeValues,
     SpanAttributes,
@@ -30,6 +32,47 @@ LEGACY_AGENT_NAME_KEY = "agent_name"
 
 GEN_AI_TOOL_CALL_ARGUMENTS = "gen_ai.tool.call.arguments"
 GEN_AI_TOOL_CALL_RESULT = "gen_ai.tool.call.result"
+
+
+@pytest.mark.parametrize("has_inputs,has_vectors", [(False, False), (True, False), (True, True)])
+def test_embedding_fields(has_inputs: bool, has_vectors: bool) -> None:
+    attrs = {
+        GEN_AI_OPERATION_NAME: GenAiOperationNameValues.EMBEDDINGS.value,
+        GEN_AI_REQUEST_MODEL: "test-embedder",
+    }
+    if has_inputs:
+        attrs["inputs"] = json.dumps(["first", "second"])
+    if has_vectors:
+        attrs["embeddings"] = json.dumps([[0.1, 0.2], [0.3, 0.4]])
+
+    result = dict(get_attributes(attrs))
+    assert result[SpanAttributes.EMBEDDING_MODEL_NAME] == "test-embedder"
+    assert result[SpanAttributes.LLM_MODEL_NAME] == "test-embedder"
+    prefix = SpanAttributes.EMBEDDING_EMBEDDINGS
+    expected: Dict[str, Any] = {}
+    if has_inputs:
+        expected[f"{prefix}.0.{EmbeddingAttributes.EMBEDDING_TEXT}"] = "first"
+        expected[f"{prefix}.1.{EmbeddingAttributes.EMBEDDING_TEXT}"] = "second"
+    if has_vectors:
+        expected[f"{prefix}.0.{EmbeddingAttributes.EMBEDDING_VECTOR}"] = [0.1, 0.2]
+        expected[f"{prefix}.1.{EmbeddingAttributes.EMBEDDING_VECTOR}"] = [0.3, 0.4]
+    assert {k: v for k, v in result.items() if k.startswith(f"{prefix}.")} == expected
+
+
+def test_embedding_content_keeps_original_indices_and_ignores_invalid_values() -> None:
+    attrs = {
+        GEN_AI_OPERATION_NAME: GenAiOperationNameValues.EMBEDDINGS.value,
+        "inputs": "truncated JSON",
+        "embeddings": json.dumps([[False], [0.5]]),
+    }
+    prefix = SpanAttributes.EMBEDDING_EMBEDDINGS
+    result = dict(get_attributes(attrs))
+    assert {k: v for k, v in result.items() if k.startswith(f"{prefix}.")} == {
+        f"{prefix}.1.{EmbeddingAttributes.EMBEDDING_VECTOR}": [0.5]
+    }
+
+    attrs[GEN_AI_OPERATION_NAME] = GenAiOperationNameValues.CHAT.value
+    assert not any(k.startswith("embedding.") for k, _ in get_attributes(attrs))
 
 
 def test_tool_attributes_from_legacy_flat_keys_only() -> None:

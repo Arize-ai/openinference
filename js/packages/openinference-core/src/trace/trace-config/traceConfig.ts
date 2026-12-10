@@ -1,4 +1,5 @@
 import { assertUnreachable, withSafety } from "../../utils";
+import { getEnvironmentVariable } from "../../utils/envUtils";
 import { traceConfigMetadata } from "./constants";
 import type {
   BooleanTraceConfigFlag,
@@ -42,7 +43,7 @@ function parseOption({
   if (optionValue !== undefined) {
     return optionValue;
   }
-  const envValue = process.env[optionMetadata.envKey];
+  const envValue = getEnvironmentVariable(optionMetadata.envKey);
   if (envValue !== undefined) {
     switch (optionMetadata.type) {
       case "number": {
