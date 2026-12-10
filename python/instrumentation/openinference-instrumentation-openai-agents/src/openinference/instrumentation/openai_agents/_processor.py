@@ -799,13 +799,27 @@ def _get_attributes_from_chat_completions_output(
 ) -> Iterator[tuple[str, AttributeValue]]:
     if not obj:
         return
+    items = list(obj)
     try:
-        yield OUTPUT_VALUE, safe_json_dumps(obj)
+        yield OUTPUT_VALUE, safe_json_dumps(items)
         yield OUTPUT_MIME_TYPE, JSON
     except Exception:
         pass
+    if (
+        len(items) == 1
+        and isinstance(items[0], Mapping)
+        and items[0].get("object") == "response"
+        and "role" not in items[0]
+        and isinstance(items[0].get("output"), Iterable)
+    ):
+        try:
+            response = Response.model_validate(items[0])
+            yield from _get_attributes_from_response_output(response.output)
+            return
+        except Exception:
+            pass
     yield from _get_attributes_from_chat_completions_message_dicts(
-        obj,
+        items,
         f"{LLM_OUTPUT_MESSAGES}.",
     )
 
