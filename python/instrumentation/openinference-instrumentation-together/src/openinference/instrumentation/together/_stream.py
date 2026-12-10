@@ -1,7 +1,8 @@
+import inspect
 import logging
 from collections import defaultdict
 from types import SimpleNamespace
-from typing import Any, AsyncIterator, Dict, Iterator, List, Optional, Tuple
+from typing import Any, AsyncIterator, Awaitable, Dict, Iterator, List, Optional, Tuple
 
 from opentelemetry import trace as trace_api
 from opentelemetry.util.types import AttributeValue
@@ -203,14 +204,28 @@ class _Stream(ObjectProxy):  # type: ignore[misc,type-arg,unused-ignore]
 
     def close(self) -> Any:
         # ``together.AsyncStream.close`` is a coroutine, so the wrapped close is
-        # handed back to the caller to await.
+        # handed back to the caller to await, and the span ends once it is awaited.
         close = getattr(self.__wrapped__, "close", None)
         try:
-            return close() if callable(close) else None
-        finally:
-            # Closed before exhaustion: leave the span status UNSET to
-            # distinguish a truncated stream from a completed one.
-            self._finish(None)
+            result = close() if callable(close) else None
+        except BaseException as exception:
+            self._finish_error(exception)
+            raise
+        if inspect.isawaitable(result):
+            return self._finish_after_close(result)
+        # Closed before exhaustion: leave the span status UNSET to
+        # distinguish a truncated stream from a completed one.
+        self._finish(None)
+        return result
+
+    async def _finish_after_close(self, close: Awaitable[Any]) -> Any:
+        try:
+            result = await close
+        except BaseException as exception:
+            self._finish_error(exception)
+            raise
+        self._finish(None)
+        return result
 
     def __del__(self) -> None:
         # Abandoned (possibly never iterated): the span must still be ended.
