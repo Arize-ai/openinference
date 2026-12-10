@@ -2417,6 +2417,22 @@ class TestTracerLLMDecorator:
         assert attributes["exception.message"] == "Something went wrong"
 
 
+_GENERATOR_DECORATOR_NAMES = [
+    pytest.param(name, id=name)
+    for name in (
+        "chain",
+        "agent",
+        "tool",
+        "retriever",
+        "reranker",
+        "guardrail",
+        "evaluator",
+        "llm",
+        "decision",
+    )
+]
+
+
 class TestDecoratorsOnGenerators:
     @pytest.mark.parametrize(
         "decorator_name, span_kind",
@@ -2746,6 +2762,27 @@ class TestDecoratorsOnGenerators:
         assert dict(span.attributes or {})[SESSION_ID] == "session-id"
         assert dict(child.attributes or {})[SESSION_ID] == "session-id"
 
+    def test_using_session_around_sync_generator(
+        self,
+        in_memory_span_exporter: InMemorySpanExporter,
+        tracer: OITracer,
+    ) -> None:
+        @using_session("session-id")
+        @tracer.chain
+        def stream(input: str) -> Generator[str, None, None]:
+            with tracer.start_as_current_span("child"):
+                pass
+            yield "a"
+
+        assert list(stream("input")) == ["a"]
+
+        child, span = in_memory_span_exporter.get_finished_spans()
+        assert span.name == "stream"
+        assert child.parent is not None
+        assert child.parent.span_id == span.context.span_id
+        assert dict(span.attributes or {})[SESSION_ID] == "session-id"
+        assert dict(child.attributes or {})[SESSION_ID] == "session-id"
+
     def test_using_session_inside_sync_generator(
         self,
         in_memory_span_exporter: InMemorySpanExporter,
@@ -2766,6 +2803,87 @@ class TestDecoratorsOnGenerators:
         assert child.parent.span_id == span.context.span_id
         assert dict(child.attributes or {})[SESSION_ID] == "session-id"
         assert SESSION_ID not in dict(span.attributes or {})
+
+    @pytest.mark.parametrize("decorator_name", _GENERATOR_DECORATOR_NAMES)
+    def test_sync_generator_created_in_context_and_iterated_later_keeps_parent_and_session(
+        self,
+        decorator_name: str,
+        in_memory_span_exporter: InMemorySpanExporter,
+        tracer: OITracer,
+    ) -> None:
+        decorator: Callable[[Callable[..., Any]], Callable[..., Any]]
+        decorator = getattr(tracer, decorator_name)
+
+        @decorator
+        def stream(input: str) -> Generator[str, None, None]:
+            with tracer.start_as_current_span("child"):
+                pass
+            yield "a"
+
+        with tracer.start_as_current_span("request"):
+            with using_session("session-id"):
+                generator = stream("input")
+
+        assert list(generator) == ["a"]
+
+        spans = {span.name: span for span in in_memory_span_exporter.get_finished_spans()}
+        request, span, child = spans["request"], spans["stream"], spans["child"]
+        assert span.parent is not None
+        assert span.parent.span_id == request.context.span_id
+        assert span.context.trace_id == request.context.trace_id
+        assert dict(span.attributes or {})[SESSION_ID] == "session-id"
+        assert child.parent is not None
+        assert child.parent.span_id == span.context.span_id
+        assert dict(child.attributes or {})[SESSION_ID] == "session-id"
+
+    @pytest.mark.parametrize("decorator_name", _GENERATOR_DECORATOR_NAMES)
+    async def test_async_generator_created_in_context_and_iterated_later_keeps_parent_and_session(
+        self,
+        decorator_name: str,
+        in_memory_span_exporter: InMemorySpanExporter,
+        tracer: OITracer,
+    ) -> None:
+        decorator: Callable[[Callable[..., Any]], Callable[..., Any]]
+        decorator = getattr(tracer, decorator_name)
+
+        @decorator
+        async def astream(input: str) -> AsyncGenerator[str, None]:
+            with tracer.start_as_current_span("child"):
+                await asyncio.sleep(0)
+            yield "a"
+
+        with tracer.start_as_current_span("request"):
+            with using_session("session-id"):
+                generator = astream("input")
+
+        assert [token async for token in generator] == ["a"]
+
+        spans = {span.name: span for span in in_memory_span_exporter.get_finished_spans()}
+        request, span, child = spans["request"], spans["astream"], spans["child"]
+        assert span.parent is not None
+        assert span.parent.span_id == request.context.span_id
+        assert span.context.trace_id == request.context.trace_id
+        assert dict(span.attributes or {})[SESSION_ID] == "session-id"
+        assert child.parent is not None
+        assert child.parent.span_id == span.context.span_id
+        assert dict(child.attributes or {})[SESSION_ID] == "session-id"
+
+    def test_generator_created_under_suppress_tracing_and_iterated_later_creates_no_span(
+        self,
+        in_memory_span_exporter: InMemorySpanExporter,
+        tracer: OITracer,
+    ) -> None:
+        @tracer.chain
+        def stream(input: str) -> Generator[str, None, None]:
+            with tracer.start_as_current_span("child"):
+                pass
+            yield "a"
+
+        with suppress_tracing():
+            generator = stream("input")
+
+        assert list(generator) == ["a"]
+        assert not in_memory_span_exporter.get_finished_spans()
 
     def test_decision_sync_generator(
         self,

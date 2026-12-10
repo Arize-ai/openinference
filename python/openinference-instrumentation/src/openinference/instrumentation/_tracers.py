@@ -31,7 +31,14 @@ from typing import (  # type: ignore[attr-defined]
 )
 
 import wrapt
-from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY, Context, get_value
+from opentelemetry.context import (
+    _SUPPRESS_INSTRUMENTATION_KEY,
+    Context,
+    attach,
+    detach,
+    get_current,
+    get_value,
+)
 from opentelemetry.sdk.trace.id_generator import IdGenerator, RandomIdGenerator
 from opentelemetry.trace import (
     INVALID_SPAN,
@@ -1054,9 +1061,10 @@ def _sync_generator_wrapper(start_span_context: _StartSpanContext) -> Any:
         args: Tuple[Any, ...],
         kwargs: Dict[str, Any],
     ) -> Generator[Any, Any, Any]:
+        parent_context = get_current()
         body = wrapped(*args, **kwargs)
         return _traced_sync_generator(
-            partial(start_span_context, wrapped, instance, args, kwargs), body
+            partial(start_span_context, wrapped, instance, args, kwargs), parent_context, body
         )
 
     return wrapper
@@ -1064,10 +1072,11 @@ def _sync_generator_wrapper(start_span_context: _StartSpanContext) -> Any:
 
 def _traced_sync_generator(
     start_span_context: Callable[[], _SpanContext],
+    parent_context: Context,
     body: Generator[Any, Any, Any],
 ) -> Generator[Any, Any, Any]:
     outputs: List[Any] = []
-    with _generator_span(start_span_context, outputs) as rolling:
+    with _generator_span(start_span_context, parent_context, outputs) as rolling:
         return (yield from _drive_sync_generator_in_rolling_otel(rolling, body, outputs.append))
 
 
@@ -1079,10 +1088,14 @@ def _async_generator_wrapper(start_span_context: _StartSpanContext) -> Any:
         args: Tuple[Any, ...],
         kwargs: Dict[str, Any],
     ) -> AsyncGenerator[Any, Any]:
+        parent_context = get_current()
         body = wrapped(*args, **kwargs)
         outputs: List[Any] = []
         rolling_scope = partial(
-            _generator_span, partial(start_span_context, wrapped, instance, args, kwargs), outputs
+            _generator_span,
+            partial(start_span_context, wrapped, instance, args, kwargs),
+            parent_context,
+            outputs,
         )
         return _drive_async_generator_in_rolling_otel(rolling_scope, body, outputs.append)
 
@@ -1091,11 +1104,19 @@ def _async_generator_wrapper(start_span_context: _StartSpanContext) -> Any:
 
 @contextmanager
 def _generator_span(
-    start_span_context: Callable[[], _SpanContext], outputs: List[Any]
+    start_span_context: Callable[[], _SpanContext],
+    parent_context: Context,
+    outputs: List[Any],
 ) -> Iterator[_RollingOtelContext]:
     """
     Starts the span when the generator is first iterated and ends it when the
     generator finishes, recording the yielded items as output.
+
+    ``parent_context`` is the OTel context captured when the generator function
+    was called. The span is started under it, so it keeps the caller's parent
+    span, context attributes (e.g. ``using_session``) and tracing suppression
+    even when the generator is iterated after those scopes have exited, and the
+    body runs on top of it.
 
     The span is current only while the generator body runs a step, never in
     the code that consumes the generator between items. Mirrors
@@ -1103,10 +1124,14 @@ def _generator_span(
     while ``GeneratorExit`` (the consumer stopped early) and other
     ``BaseException`` subclasses leave the status unset.
     """
-    span_context = start_span_context()
+    token = attach(parent_context)
+    try:
+        span_context = start_span_context()
+    finally:
+        detach(token)
     span = span_context._span
     try:
-        yield _RollingOtelContext(set_span_in_context(span))
+        yield _RollingOtelContext(set_span_in_context(span, parent_context))
     except Exception as exception:
         span.record_exception(exception)
         span.set_status(

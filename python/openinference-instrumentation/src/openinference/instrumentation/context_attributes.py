@@ -216,7 +216,9 @@ class _UsingAttributesContextManager:
                 *args: Any, **kwargs: Any
             ) -> AsyncGenerator[Any, Any]:
                 rolling = _RollingOtelContext(self._context_with_attributes())
-                body: AsyncGenerator[Any, Any] = decorated_function(*args, **kwargs)
+                body: AsyncGenerator[Any, Any] = rolling.run_sync(
+                    decorated_function, *args, **kwargs
+                )
                 step = partial(_AwaitRollingOtelStep, rolling)
                 try:
                     item = await step(body.asend(None))
@@ -240,9 +242,8 @@ class _UsingAttributesContextManager:
             @wraps(decorated_function)
             def generator_wrapper(*args: Any, **kwargs: Any) -> Generator[Any, Any, Any]:
                 rolling = _RollingOtelContext(self._context_with_attributes())
-                return_value = yield from _drive_sync_generator_in_rolling_otel(
-                    rolling, decorated_function(*args, **kwargs)
-                )
+                body = rolling.run_sync(decorated_function, *args, **kwargs)
+                return_value = yield from _drive_sync_generator_in_rolling_otel(rolling, body)
                 return return_value
 
             return cast(DecoratedCallable, generator_wrapper)
