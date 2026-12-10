@@ -1212,6 +1212,44 @@ def _llm_output_messages(response: Any) -> Iterator[Tuple[str, Any]]:
             if isinstance(message, str):
                 yield f"{LLM_OUTPUT_MESSAGES}.{i}.{MESSAGE_ROLE}", "assistant"
                 yield f"{LLM_OUTPUT_MESSAGES}.{i}.{MESSAGE_CONTENT}", message
+            elif isinstance(message, Mapping):
+                # DSPy < 3.5 returns a dict per choice when it carries more than text (tool
+                # calls, reasoning, logprobs, citations), and always for model_type="responses".
+                tool_calls = [
+                    _dspy_tool_call(tool_call) for tool_call in message.get("tool_calls") or ()
+                ]
+                yield (
+                    f"{LLM_OUTPUT_MESSAGES}.{i}",
+                    {
+                        MESSAGE_ROLE: "assistant",
+                        MESSAGE_CONTENT: _ if isinstance(_ := message.get("text"), str) else None,
+                        MESSAGE_TOOL_CALLS: tool_calls or None,
+                    },
+                )
+
+
+def _field(obj: Any, name: str) -> Any:
+    return obj.get(name) if isinstance(obj, Mapping) else getattr(obj, name, None)
+
+
+def _dspy_tool_call(tool_call: Any) -> Dict[str, Any]:
+    """
+    Converts a tool call from a DSPy < 3.5 LM output: a Chat Completions tool call
+    (`id` plus `function.name` / `function.arguments`) or a Responses API
+    `function_call` item (`call_id`, `name`, `arguments`).
+    """
+    if (function := _field(tool_call, "function")) is not None:
+        call_id = _field(tool_call, "id")
+    else:
+        function, call_id = tool_call, _field(tool_call, "call_id")
+    arguments = _field(function, "arguments")
+    if arguments is not None and not isinstance(arguments, str):
+        arguments = safe_json_dumps(arguments)
+    return {
+        TOOL_CALL_ID: call_id,
+        TOOL_CALL_FUNCTION_NAME: _field(function, "name"),
+        TOOL_CALL_FUNCTION_ARGUMENTS_JSON: arguments,
+    }
 
 
 def _llm_invocation_parameters(lm: "LM", arguments: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
