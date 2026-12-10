@@ -3093,7 +3093,7 @@ def test_image_generation_url(
 
     mock_response_image_gen = ImageResponse(
         created=1722359754,
-        data=[ImageObject(b64_json=None, revised_prompt=None, url="https://dummy-url")],  # type: ignore
+        data=[ImageObject(b64_json=None, revised_prompt=None, url="https://dummy-url")],
     )
 
     with patch.object(
@@ -3111,11 +3111,13 @@ def test_image_generation_url(
             ):
                 litellm.image_generation(
                     model="dall-e-2",
+                    custom_llm_provider="openai",
                     prompt="a sunrise over the mountains",
                 )
         else:
             litellm.image_generation(
                 model="dall-e-2",
+                custom_llm_provider="openai",
                 prompt="a sunrise over the mountains",
             )
 
@@ -3161,7 +3163,7 @@ def test_image_generation_b64json(
 
     mock_response_image_gen = ImageResponse(
         created=1722359754,
-        data=[ImageObject(b64_json="dummy_b64_json", revised_prompt=None, url=None)],  # type: ignore
+        data=[ImageObject(b64_json="dummy_b64_json", revised_prompt=None, url=None)],
     )
 
     with patch.object(
@@ -3179,11 +3181,13 @@ def test_image_generation_b64json(
             ):
                 litellm.image_generation(
                     model="dall-e-2",
+                    custom_llm_provider="openai",
                     prompt="a sunrise over the mountains",
                 )
         else:
             litellm.image_generation(
                 model="dall-e-2",
+                custom_llm_provider="openai",
                 prompt="a sunrise over the mountains",
             )
 
@@ -3257,7 +3261,7 @@ async def test_aimage_generation(
 
     mock_response_image_gen = ImageResponse(
         created=1722359754,
-        data=[ImageObject(b64_json=None, revised_prompt=None, url="https://dummy-url")],  # type: ignore
+        data=[ImageObject(b64_json=None, revised_prompt=None, url="https://dummy-url")],
     )
     with patch.object(
         OpenAIChatCompletion, "aimage_generation", return_value=mock_response_image_gen
@@ -3274,11 +3278,13 @@ async def test_aimage_generation(
             ):
                 await litellm.aimage_generation(
                     model="dall-e-2",
+                    custom_llm_provider="openai",
                     prompt="a sunrise over the mountains",
                 )
         else:
             await litellm.aimage_generation(
                 model="dall-e-2",
+                custom_llm_provider="openai",
                 prompt="a sunrise over the mountains",
             )
 
