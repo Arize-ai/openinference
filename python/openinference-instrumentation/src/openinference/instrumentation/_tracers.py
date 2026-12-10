@@ -1,6 +1,7 @@
 import asyncio
 import collections
 import inspect
+import sys
 import warnings
 from contextlib import contextmanager
 from datetime import datetime
@@ -59,6 +60,7 @@ from ._capture import _capture_span_context
 from ._spans import OpenInferenceSpan
 from .config import (
     TraceConfig,
+    get_current_trace_config,
     mask_without_externalization,
 )
 from .context_attributes import get_attributes_from_context
@@ -74,6 +76,15 @@ try:
     import pydantic  # try to import without adding a dependency
 except ImportError:
     pydantic = None
+
+
+def _iscoroutinefunction(func: Any) -> bool:
+    # asyncio.iscoroutinefunction is deprecated from Python 3.14. Before 3.12 it is also the
+    # only check that honors asyncio's legacy `_is_coroutine` marker, which asgiref's
+    # `sync_to_async` and `markcoroutinefunction` set there, so keep it on older Pythons.
+    if sys.version_info >= (3, 14):
+        return inspect.iscoroutinefunction(func)
+    return asyncio.iscoroutinefunction(func)
 
 
 class _IdGenerator(IdGenerator):
@@ -154,6 +165,8 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
         openinference_span_kind: Optional["OpenInferenceSpanKind"] = None,
     ) -> OpenInferenceSpan:
         otel_span: Span
+        # Resolve once at span start; the span keeps this config until it ends.
+        config = get_current_trace_config(self._self_config)
         # Apply masking to attributes before passing to sampler to ensure
         # samplers don't see sensitive data that should be masked
         user_attributes = dict(attributes) if attributes else {}
@@ -164,11 +177,12 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
         )
         context_attributes = dict(get_attributes_from_context())
         combined_attributes = self._get_masked_attributes_for_sampling(
+            config,
             {
                 **context_attributes,
                 **user_attributes,
                 **span_kind_attributes,
-            }
+            },
         )
 
         if get_value(_SUPPRESS_INSTRUMENTATION_KEY):
@@ -187,7 +201,7 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
                 set_status_on_exception=set_status_on_exception,
             )
 
-        openinference_span = OpenInferenceSpan(otel_span, config=self._self_config)
+        openinference_span = OpenInferenceSpan(otel_span, config=config)
 
         # Use OpenInferenceSpan wrapper's attribute handling
         if user_attributes:
@@ -202,7 +216,7 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
         return openinference_span
 
     def _get_masked_attributes_for_sampling(
-        self, attributes: Dict[str, AttributeValue]
+        self, config: TraceConfig, attributes: Dict[str, AttributeValue]
     ) -> Dict[str, AttributeValue]:
         """Apply masking to attributes before passing to samplers.
 
@@ -219,7 +233,7 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
         """
         masked_attributes: Dict[str, Any] = {}
         for key, value in attributes.items():
-            masked_value = mask_without_externalization(self._self_config, key, value)
+            masked_value = mask_without_externalization(config, key, value)
             if masked_value is not None:
                 masked_attributes[key] = masked_value
         return masked_attributes
@@ -462,10 +476,10 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
                 return output
 
         if wrapped_function is not None:
-            if asyncio.iscoroutinefunction(wrapped_function):
+            if _iscoroutinefunction(wrapped_function):
                 return async_wrapper(wrapped_function)  # type: ignore[no-any-return,unused-ignore]
             return sync_wrapper(wrapped_function)  # type: ignore[no-any-return,unused-ignore]
-        return lambda f: async_wrapper(f) if asyncio.iscoroutinefunction(f) else sync_wrapper(f)  # type: ignore[return-value,unused-ignore]
+        return lambda f: async_wrapper(f) if _iscoroutinefunction(f) else sync_wrapper(f)  # type: ignore[return-value,unused-ignore]
 
     @overload  # for @tracer.tool usage (no parameters)
     def tool(
@@ -546,10 +560,10 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
                 return output
 
         if wrapped_function is not None:
-            if asyncio.iscoroutinefunction(wrapped_function):
+            if _iscoroutinefunction(wrapped_function):
                 return async_wrapper(wrapped_function)  # type: ignore[no-any-return,unused-ignore]
             return sync_wrapper(wrapped_function)  # type: ignore[no-any-return,unused-ignore]
-        return lambda f: async_wrapper(f) if asyncio.iscoroutinefunction(f) else sync_wrapper(f)  # type: ignore[return-value,unused-ignore]
+        return lambda f: async_wrapper(f) if _iscoroutinefunction(f) else sync_wrapper(f)  # type: ignore[return-value,unused-ignore]
 
     @overload  # @tracer.llm usage with no explicit application of the decorator
     def llm(
@@ -786,7 +800,7 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
                 return sync_generator_function_wrapper(wrapped)
             elif inspect.isasyncgenfunction(wrapped):
                 return async_generator_function_wrapper(wrapped)
-            elif asyncio.iscoroutinefunction(wrapped):
+            elif _iscoroutinefunction(wrapped):
                 return async_function_wrapper(wrapped)
             return sync_function_wrapper(wrapped)
 
@@ -1104,6 +1118,8 @@ def _get_jsonschema_type(annotation_type: type) -> Dict[str, Any]:
         and isinstance(annotation_type, type)
         and issubclass(annotation_type, pydantic.BaseModel)
     ):
+        if hasattr(annotation_type, "model_json_schema"):
+            return annotation_type.model_json_schema()  # type: ignore[no-any-return]
         return annotation_type.schema()  # type: ignore[no-any-return,attr-defined]
     return {}
 

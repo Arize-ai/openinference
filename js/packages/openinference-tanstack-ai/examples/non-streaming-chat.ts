@@ -10,7 +10,7 @@ import { openInferenceMiddleware } from "../src";
 
 async function main() {
   const tracer = trace.getTracer("tanstack-ai-non-streaming-example");
-  const text = await chat({
+  const result = await chat({
     adapter: anthropicText(
       (process.env["ANTHROPIC_MODEL"] as Parameters<typeof anthropicText>[0]) ?? "claude-haiku-5-5",
     ),
@@ -18,6 +18,8 @@ async function main() {
     systemPrompts: [
       "You are a precise technical explainer. Answer directly, avoid marketing language, and keep the response concise.",
     ],
+    // TanStack AI 1.x requires a threadId. It is recorded as the trace session id.
+    threadId: `example-${Date.now()}`,
     messages: [
       {
         role: "user",
@@ -29,7 +31,7 @@ async function main() {
   });
 
   console.log("\nModel response:\n---------------");
-  console.log(text);
+  console.log(result.text);
 
   await new Promise((resolve) => setTimeout(resolve, 1500));
 }
