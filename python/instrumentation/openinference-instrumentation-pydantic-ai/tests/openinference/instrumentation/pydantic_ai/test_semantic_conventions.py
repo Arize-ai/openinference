@@ -19,7 +19,9 @@ from openinference.instrumentation.pydantic_ai.semantic_conventions import get_a
 from openinference.semconv.trace import (
     EmbeddingAttributes,
     MessageAttributes,
+    MessageContentAttributes,
     OpenInferenceMimeTypeValues,
+    OpenInferenceSpanKindValues,
     SpanAttributes,
     ToolAttributes,
     ToolCallAttributes,
@@ -691,7 +693,52 @@ def test_llm_final_result_tool_call_without_arguments_does_not_raise() -> None:
 
     attributes = dict(get_attributes(gen_ai_attrs))
 
-    assert SpanAttributes.OUTPUT_VALUE not in attributes
+    assert (
+        attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND)
+        == OpenInferenceSpanKindValues.LLM.value
+    )
+    assert (
+        attributes.pop(
+            f"{SpanAttributes.LLM_INPUT_MESSAGES}.0."
+            f"{MessageAttributes.MESSAGE_CONTENTS}.0."
+            f"{MessageContentAttributes.MESSAGE_CONTENT_TEXT}"
+        )
+        == "weather in Paris?"
+    )
+    assert (
+        attributes.pop(
+            f"{SpanAttributes.LLM_INPUT_MESSAGES}.0."
+            f"{MessageAttributes.MESSAGE_CONTENTS}.0."
+            f"{MessageContentAttributes.MESSAGE_CONTENT_TYPE}"
+        )
+        == "text"
+    )
+    assert (
+        attributes.pop(f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_ROLE}")
+        == "user"
+    )
+    assert attributes.pop(SpanAttributes.INPUT_VALUE) == "weather in Paris?"
+    assert (
+        attributes.pop(f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_ROLE}")
+        == "assistant"
+    )
+    assert (
+        attributes.pop(
+            f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0."
+            f"{MessageAttributes.MESSAGE_TOOL_CALLS}.0."
+            f"{ToolCallAttributes.TOOL_CALL_FUNCTION_NAME}"
+        )
+        == "final_result"
+    )
+    assert (
+        attributes.pop(
+            f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0."
+            f"{MessageAttributes.MESSAGE_TOOL_CALLS}.0."
+            f"{ToolCallAttributes.TOOL_CALL_ID}"
+        )
+        == "call_123"
+    )
+    assert not attributes
 
 
 def test_llm_output_value_absent_when_generation_is_empty() -> None:
