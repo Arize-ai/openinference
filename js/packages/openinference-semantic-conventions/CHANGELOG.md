@@ -1,5 +1,23 @@
 # @arizeai/openinference-semantic-conventions
 
+## 2.18.1
+
+### Patch Changes
+
+- 2d10c59: Add the well-known `google` value to `DecisionSystem` and `DecisionProvider` for the Gemini Decisions API (`gemini-decision-1`), and add `google` (Gemini Developer API) to `LLMSystem` so the decision value has an `llm.system` counterpart to alias.
+
+## 2.18.0
+
+### Minor Changes
+
+- 15a4c5e: Generate the semantic convention constants from the machine-readable registry in `semantic-conventions/`. Existing exports are unchanged. Adds `COMPLETION_TEXT`, `EMBEDDING_INVOCATION_PARAMETERS`, `LLM_CHOICES`, and `PROMPT_TEXT`; the `AUDIO_*` attributes on `SemanticConventions`; `OpenInferenceSpanKind.UNKNOWN`; `LLMSystem.XAI` and `LLMSystem.DEEPSEEK`; and the entries the prefix and postfix helper objects were missing (for example `LLMAttributePostfixes.choices`).
+
+## 2.17.1
+
+### Patch Changes
+
+- 3154e2b: Stop building and publishing the unused `dist/esnext` output and the non-standard `esnext` package field. Entry points resolved through `exports`, `main` and `module` are unchanged.
+
 ## 2.17.0
 
 ### Minor Changes

@@ -32,7 +32,7 @@ jobs:
                       diff:
                         - ".github/workflows/typescript-CI.yaml"
                         - "js/package.json"
-                        - "js/pnpm-lock.json"
+                        - "js/pnpm-lock.yaml"
                         - "js/pnpm-workspace.yaml"
                         - "js/tsconfig.*.json"
                         - "js/.oxlintrc.json"
@@ -41,6 +41,12 @@ jobs:
                         - "js/packages/**/*.ts"
                         - "js/packages/**/package.json"
                         - "js/packages/**/tsconfig.*"
+                        - "js/examples/**/*.ts"
+                        - "js/examples/**/package.json"
+                        - "js/examples/**/tsconfig.*"
+                        - "js/testing/**/*.ts"
+                        - "js/testing/**/package.json"
+                        - "js/testing/**/tsconfig.*"
 
     ci:
         name: CI Typescript

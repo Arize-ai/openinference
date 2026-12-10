@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from typing import Any, Collection, Generator
 
 from opentelemetry import trace as trace_api
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
+from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.sdk.trace.export import SpanProcessor as OtelSdkSpanProcessor  # type: ignore
 from pyagentspec.tracing.spanprocessor import SpanProcessor as AgentSpecSpanProcessor
 
