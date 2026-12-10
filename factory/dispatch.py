@@ -22,6 +22,7 @@ from typing import Any, Optional
 
 import anthropic
 from github_app import GitHubAppToken
+from pr_input import raise_on_checkout_error
 
 FACTORY_DIR = Path(__file__).resolve().parent
 LOCK_FILE_PATH = FACTORY_DIR / "claude-lock.json"
@@ -466,6 +467,25 @@ def read_latest_idle_event(*, client: anthropic.Anthropic, session_id: str) -> O
     return None
 
 
+def read_completion_text(*, client: anthropic.Anthropic, session_id: str, completed_at: str) -> str:
+    """Return the text of the session's final message, if the agent sent the last one."""
+    latest = next(
+        iter(
+            client.beta.sessions.events.list(
+                session_id,
+                types=["agent.message", "user.message"],
+                order="desc",
+                limit=1,
+                created_at_lte=completed_at,
+            )
+        ),
+        None,
+    )
+    if latest is None or latest.type != "agent.message":
+        return ""
+    return "\n".join(block.text for block in latest.content if block.type == "text").strip()
+
+
 def wait_for_session(
     *,
     client: anthropic.Anthropic,
@@ -473,14 +493,18 @@ def wait_for_session(
     session_id: str,
     previous_idle_event_id: Optional[str],
     deadline: float,
+    pinned_checkout: bool = False,
 ) -> tuple[Optional[Any], Optional[Any]]:
     """Wait until the session is idle after `previous_idle_event_id` with its outcome graded.
 
-    Keeps the session's GitHub token current while it works. Returns the session and its
-    latest idle event, or (None, None) at the deadline.
+    Keeps the session's GitHub token current while it works. With `pinned_checkout`, interrupts
+    the session and raises if its repository mount failed, so it never works on another commit.
+    Returns the session and its latest idle event, or (None, None) at the deadline.
     """
     while time.monotonic() < deadline:
         app_token.refresh()
+        if pinned_checkout:
+            raise_on_checkout_error(client=client, session_id=session_id)
         session = client.beta.sessions.retrieve(session_id)
         if session.status == "terminated":
             return session, None

@@ -53,7 +53,7 @@ def test_interaction_usage_counts_tool_use_as_completion() -> None:
 def test_interaction_usage_reports_cached_tokens_as_prompt_details() -> None:
     response = SimpleNamespace(
         usage=SimpleNamespace(
-            total_tokens=100,
+            total_tokens=80,
             total_input_tokens=50,
             input_tokens_by_modality=[],
             total_cached_tokens=20,
@@ -64,8 +64,8 @@ def test_interaction_usage_reports_cached_tokens_as_prompt_details() -> None:
     )
 
     assert get_token_object_from_response(response) == {
-        "total": 100,
-        "prompt": 70,
+        "total": 80,
+        "prompt": 50,
         "completion": 30,
         "prompt_details": {"cache_read": 20},
     }

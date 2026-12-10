@@ -29,8 +29,8 @@ dependencies = [
   "opentelemetry-api",
   "opentelemetry-instrumentation",
   "opentelemetry-semantic-conventions",
-  "openinference-instrumentation>=0.1.81",
-  "openinference-semantic-conventions>=0.1.46",
+  "openinference-instrumentation>=0.1.84",
+  "openinference-semantic-conventions>=0.1.48",
   "typing-extensions",
   "wrapt",
 ]
@@ -98,6 +98,7 @@ module = [
 follow_imports = "skip"
 module = [
   "transformers.*",
+  "opentelemetry.instrumentation.*",
 ]
 
 [tool.ruff]

@@ -72,6 +72,8 @@ import {
   getResponsesOutputImageAttributes,
   getResponsesOutputMessagesAttributes,
   getResponsesUsageAttributes,
+  stringifyResponse,
+  stringifyResponseCreateParams,
 } from "./responsesAttributes";
 import { assertUnreachable, getNumberProperty, isString } from "./typeUtils";
 import { VERSION } from "./version";
@@ -267,6 +269,19 @@ function getServerAttributes(clientInstance: unknown): Attributes {
  * @param traceConfig The OpenInference trace configuration. Can be used to mask or redact sensitive information on spans. @see {@link TraceConfigOptions}
  */
 export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
+  /**
+   * Whether the instrumentation is on. {@link OpenAIInstrumentation.enable} sets it to
+   * `true` and {@link OpenAIInstrumentation.disable} sets it to `false`.
+   *
+   * Do not give this field a default value. `InstrumentationBase` calls
+   * `enable()` from its constructor, which sets the field to `true`. A default
+   * such as `= false` is applied after that call and would reset the field, so
+   * `isEnabled()` would return `false` for a new, enabled instrumentor.
+   * Keep `declare` as well: without it, TypeScript can emit the field as
+   * `undefined`, which resets it in the same way. Until `enable()` runs, the
+   * field is `undefined` and `isEnabled()` returns `false`.
+   */
+  declare private openInferenceEnabled?: boolean;
   private oiTracer: OITracer;
   private tracerProvider?: TracerProvider;
   private traceConfig?: TraceConfigOptions;
@@ -318,6 +333,21 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
   }
 
   /**
+   * Turns the instrumentation on.
+   *
+   * In Node.js this runs `InstrumentationBase.enable()`, which patches the SDK
+   * when it is loaded with `require`. In browser bundles, such as web apps and
+   * Electron renderer processes, `InstrumentationBase` has no `enable()` and
+   * calls this method from its constructor; there this only records that the
+   * instrumentation is on. In a browser bundle, patch the SDK with
+   * {@link OpenAIInstrumentation.manuallyInstrument}.
+   */
+  enable(): void {
+    super.enable?.();
+    this.openInferenceEnabled = true;
+  }
+
+  /**
    * Manually instruments the OpenAI module. This is needed when the module is not loaded via require (commonjs)
    * @param {openai} module
    */
@@ -327,10 +357,25 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
   }
 
   disable(): void {
-    super.disable();
+    // InstrumentationBase has no disable() in browser bundles.
+    super.disable?.();
+    this.openInferenceEnabled = false;
     for (const moduleExports of [...this.patchedModuleExports.values()]) {
       this.unpatch(moduleExports);
     }
+  }
+
+  /**
+   * Reports whether the instrumentation is on. It is on after construction,
+   * unless `instrumentationConfig.enabled` is `false`, and until
+   * {@link OpenAIInstrumentation.disable}. In browser bundles, `InstrumentationBase` has
+   * no `isEnabled()`, so the instrumentor tracks the state itself, the same
+   * way on every platform.
+   *
+   * @returns `true` between `enable()` and `disable()`.
+   */
+  isEnabled(): boolean {
+    return this.openInferenceEnabled === true;
   }
 
   get tracer(): Tracer {
@@ -384,6 +429,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
             attributes: {
               [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
               [SemanticConventions.LLM_MODEL_NAME]: body.model,
+              [SemanticConventions.LLM_REQUEST_MODEL_NAME]: body.model,
               [SemanticConventions.INPUT_VALUE]: JSON.stringify(body),
               [SemanticConventions.INPUT_MIME_TYPE]: MimeType.JSON,
               [SemanticConventions.LLM_INVOCATION_PARAMETERS]: JSON.stringify(invocationParameters),
@@ -422,6 +468,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
                 [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
                 // Override the model from the value sent by the server
                 [SemanticConventions.LLM_MODEL_NAME]: result.model,
+                [SemanticConventions.LLM_RESPONSE_MODEL_NAME]: result.model,
                 ...getChatCompletionLLMOutputMessagesAttributes(result),
                 ...getChatCompletionFinishReasonAttributes(result),
                 ...getUsageAttributes(result),
@@ -462,6 +509,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
             attributes: {
               [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
               [SemanticConventions.LLM_MODEL_NAME]: body.model,
+              [SemanticConventions.LLM_REQUEST_MODEL_NAME]: body.model,
               [SemanticConventions.LLM_INVOCATION_PARAMETERS]: JSON.stringify(invocationParameters),
               [SemanticConventions.LLM_SYSTEM]: LLMSystem.OPENAI,
               [SemanticConventions.LLM_PROVIDER]: getLLMProvider(this),
@@ -492,6 +540,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
                 [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
                 // Override the model from the value sent by the server
                 [SemanticConventions.LLM_MODEL_NAME]: result.model,
+                [SemanticConventions.LLM_RESPONSE_MODEL_NAME]: result.model,
                 ...getCompletionOutputValueAndMimeType(result),
                 ...getUsageAttributes(result),
               });
@@ -586,7 +635,8 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
               attributes: {
                 [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
                 [SemanticConventions.LLM_MODEL_NAME]: body.model,
-                [SemanticConventions.INPUT_VALUE]: JSON.stringify(body),
+                [SemanticConventions.LLM_REQUEST_MODEL_NAME]: body.model,
+                [SemanticConventions.INPUT_VALUE]: stringifyResponseCreateParams(body),
                 [SemanticConventions.INPUT_MIME_TYPE]: MimeType.JSON,
                 [SemanticConventions.LLM_INVOCATION_PARAMETERS]:
                   JSON.stringify(invocationParameters),
@@ -620,10 +670,11 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
                   return;
                 }
                 span.setAttributes({
-                  [SemanticConventions.OUTPUT_VALUE]: JSON.stringify(result),
+                  [SemanticConventions.OUTPUT_VALUE]: stringifyResponse(result),
                   [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
                   // Override the model from the value sent by the server
                   [SemanticConventions.LLM_MODEL_NAME]: result.model,
+                  [SemanticConventions.LLM_RESPONSE_MODEL_NAME]: result.model,
                   ...getResponsesOutputMessagesAttributes(result),
                   ...getResponsesOutputImageAttributes({ response: result, body }),
                   ...getResponsesUsageAttributes(result),
@@ -744,6 +795,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
           attributes: {
             [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
             [SemanticConventions.LLM_MODEL_NAME]: body.model ?? undefined,
+            [SemanticConventions.LLM_REQUEST_MODEL_NAME]: body.model ?? undefined,
             ...getInputAttributes({ value: JSON.stringify(requestBody), mimeType: MimeType.JSON }),
             [SemanticConventions.LLM_INVOCATION_PARAMETERS]: JSON.stringify(invocationParameters),
             [SemanticConventions.LLM_SYSTEM]: LLMSystem.OPENAI,
@@ -759,20 +811,25 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
        *
        * @param params.span - The Images span
        * @param params.uploads - The request's uploads
+       * @param params.preserveIndices - Reserve a slot for unreadable uploads, so a mask
+       *   keeps its position after an unreadable source image
        * @returns A getter for whichever upload attributes have been read so far
        */
       const captureUploadAttributes = ({
         span,
         uploads,
+        preserveIndices = false,
       }: {
         span: Span;
         uploads: ReadonlyArray<unknown>;
+        preserveIndices?: boolean;
       }): (() => Attributes) => {
         let uploadAttributes: Attributes = {};
         if (span.isRecording()) {
           void getInputImageAttributes({
             uploads,
             traceConfigOptions: instrumentation.traceConfig,
+            preserveIndices,
           })
             .then((attributes) => {
               uploadAttributes = attributes;
@@ -842,6 +899,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
             const getUploadAttributes = captureUploadAttributes({
               span,
               uploads: mask === undefined ? [image] : [image, mask],
+              preserveIndices: true,
             });
             const execContext = getExecContext(span);
             const recordError = (error: unknown) => {
@@ -1004,7 +1062,7 @@ async function consumeImagesStreamEvents({
   span,
   getUploadAttributes,
 }: {
-  stream: AsyncIterable<ImagesStreamEvent>;
+  stream: Stream<ImagesStreamEvent>;
   span: Span;
   getUploadAttributes: () => Attributes;
 }) {
@@ -1024,7 +1082,8 @@ async function consumeImagesStreamEvents({
         ...getCompletedImageEventAttributes(completedEvents),
       });
       span.setStatus({ code: SpanStatusCode.OK });
-    } else {
+    } else if (!stream.controller.signal.aborted) {
+      // An aborted request ends the stream without a completed image, but without an error either
       span.setStatus({ code: SpanStatusCode.ERROR });
     }
   } catch (error) {
@@ -1467,10 +1526,15 @@ async function consumeChatCompletionStreamChunks(stream: Stream<ChatCompletionCh
   const toolAndFunctionCallAttributes: Attributes = {};
   const getToolCallIndex = createStreamToolCallIndexResolver();
   let finishReason: string | undefined;
+  // The model that served the stream, which every chunk repeats
+  let responseModel: string | undefined;
   let streamFailed = false;
   let streamError: unknown;
   try {
     for await (const chunk of stream) {
+      if (chunk.model) {
+        responseModel = chunk.model;
+      }
       // With `stream_options.include_usage`, the final chunk carries the request's
       // usage and an empty `choices` array, so read it before the guard below.
       if (chunk.usage) {
@@ -1515,6 +1579,11 @@ async function consumeChatCompletionStreamChunks(stream: Stream<ChatCompletionCh
   };
   if (finishReason) {
     attributes[SemanticConventions.LLM_FINISH_REASON] = finishReason;
+  }
+  if (responseModel) {
+    // Override the model from the value sent by the server
+    attributes[SemanticConventions.LLM_MODEL_NAME] = responseModel;
+    attributes[SemanticConventions.LLM_RESPONSE_MODEL_NAME] = responseModel;
   }
   // Add the tool and function call attributes
   for (const [key, value] of Object.entries(toolAndFunctionCallAttributes)) {

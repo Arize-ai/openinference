@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.1.10](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-google-adk-v1.1.9...python-openinference-instrumentation-google-adk-v1.1.10) (2026-12-03)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.83 ([#4429](https://github.com/Arize-ai/openinference/issues/4429)) ([1d6cf21](https://github.com/Arize-ai/openinference/commit/1d6cf21550b91f8d136db94d4bf81a50fbdc5c16))
+* **google-adk:** give each function_response its own input message index ([#4439](https://github.com/Arize-ai/openinference/issues/4439)) ([85b6290](https://github.com/Arize-ai/openinference/commit/85b62900ae588b1392e52a7bf1acb063316cec7d))
+
+## [1.1.9](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-google-adk-v1.1.8...python-openinference-instrumentation-google-adk-v1.1.9) (2026-11-21)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.82 ([#4413](https://github.com/Arize-ai/openinference/issues/4413)) ([6f8332e](https://github.com/Arize-ai/openinference/commit/6f8332ebba39e401193f599c5e8b87b8a1707ff6))
+
 ## [1.1.8](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-google-adk-v1.1.7...python-openinference-instrumentation-google-adk-v1.1.8) (2026-11-20)
 
 

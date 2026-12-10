@@ -1076,6 +1076,36 @@ def test_get_attributes_from_chat_completions_output(
             id="multiple_messages_with_tool_calls",
         ),
         pytest.param(
+            [
+                {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {"id": "123", "function": {"name": "test_func1"}},
+                        {"id": "456", "function": {"name": "test_func2"}},
+                    ],
+                },
+                {"role": "tool", "content": "result", "tool_call_id": "123"},
+                {
+                    "role": "assistant",
+                    "tool_calls": [{"id": "789", "function": {"name": "test_func3"}}],
+                },
+            ],
+            {
+                "llm.input_messages.0.message.role": "assistant",
+                "llm.input_messages.0.message.tool_calls.0.tool_call.id": "123",
+                "llm.input_messages.0.message.tool_calls.0.tool_call.function.name": "test_func1",
+                "llm.input_messages.0.message.tool_calls.1.tool_call.id": "456",
+                "llm.input_messages.0.message.tool_calls.1.tool_call.function.name": "test_func2",
+                "llm.input_messages.1.message.role": "tool",
+                "llm.input_messages.1.message.content": "result",
+                "llm.input_messages.1.message.tool_call_id": "123",
+                "llm.input_messages.2.message.role": "assistant",
+                "llm.input_messages.2.message.tool_calls.0.tool_call.id": "789",
+                "llm.input_messages.2.message.tool_calls.0.tool_call.function.name": "test_func3",
+            },
+            id="tool_call_indices_restart_for_each_message",
+        ),
+        pytest.param(
             [{"role": "user"}],
             {
                 "llm.input_messages.0.message.role": "user",
@@ -1304,8 +1334,41 @@ def test_get_attributes_from_chat_completions_tool_call_dict(
         ),
         pytest.param(
             {"input_tokens": 0, "output_tokens": 0},
-            {},
+            {
+                "llm.token_count.prompt": 0,
+                "llm.token_count.completion": 0,
+            },
             id="zero_tokens",
+        ),
+        pytest.param(
+            {
+                "requests": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "input_tokens_details": {"cached_tokens": 0},
+                "output_tokens_details": {"reasoning_tokens": 0},
+            },
+            {},
+            id="no_usage_from_provider",
+        ),
+        pytest.param(
+            {
+                "requests": 1,
+                "input_tokens": 120,
+                "output_tokens": 40,
+                "total_tokens": 160,
+                "input_tokens_details": {"cached_tokens": 0},
+                "output_tokens_details": {"reasoning_tokens": 0},
+            },
+            {
+                "llm.token_count.prompt": 120,
+                "llm.token_count.completion": 40,
+                "llm.token_count.total": 160,
+                "llm.token_count.prompt_details.cache_read": 0,
+                "llm.token_count.completion_details.reasoning": 0,
+            },
+            id="no_cache_hit_no_reasoning",
         ),
         pytest.param(
             {
@@ -1334,7 +1397,9 @@ def test_get_attributes_from_chat_completions_tool_call_dict(
             {
                 "llm.token_count.prompt": 200,
                 "llm.token_count.completion": 30,
+                "llm.token_count.prompt_details.cache_read": 0,
                 "llm.token_count.prompt_details.cache_write": 200,
+                "llm.token_count.completion_details.reasoning": 0,
             },
             id="cache_write_zero_cached_zero_reasoning",
         ),

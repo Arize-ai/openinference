@@ -11,6 +11,8 @@ import json
 import logging
 from typing import Any, Dict, Iterator, List, Tuple
 
+from openinference.semconv.trace import SpanAttributes
+
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
@@ -502,7 +504,7 @@ def _extract_tool_attributes(attrs: Dict[str, Any]) -> Iterator[Tuple[str, Any]]
     if tool_name := attrs.get(TOOL_NAME):
         yield "tool.name", tool_name
     if tool_call_id := attrs.get(TOOL_CALL_ID):
-        yield "tool.call_id", tool_call_id
+        yield SpanAttributes.TOOL_ID, tool_call_id
     if tool_desc := attrs.get(TOOL_DESCRIPTION):
         yield "tool.description", tool_desc
 
@@ -518,9 +520,10 @@ def _extract_tool_attributes(attrs: Dict[str, Any]) -> Iterator[Tuple[str, Any]]
     if tool_result := attrs.get(TOOL_RESULT):
         if isinstance(tool_result, str):
             yield "output.value", tool_result
+            yield "output.mime_type", "text/plain"
         else:
             yield "output.value", safe_json_dumps(tool_result)
-        yield "output.mime_type", "text/plain"
+            yield "output.mime_type", "application/json"
 
 
 def _extract_chain_attributes(

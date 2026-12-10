@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.1.44](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.43...python-openinference-instrumentation-groq-v0.1.44) (2026-12-03)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.83 ([#4429](https://github.com/Arize-ai/openinference/issues/4429)) ([1d6cf21](https://github.com/Arize-ai/openinference/commit/1d6cf21550b91f8d136db94d4bf81a50fbdc5c16))
+* **groq:** record the completion for with_raw_response calls ([#4484](https://github.com/Arize-ai/openinference/issues/4484)) ([30f811a](https://github.com/Arize-ai/openinference/commit/30f811a6795eacca6caa4b2a127ca215eac7273b))
+
+## [0.1.43](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.42...python-openinference-instrumentation-groq-v0.1.43) (2026-11-21)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.82 ([#4413](https://github.com/Arize-ai/openinference/issues/4413)) ([6f8332e](https://github.com/Arize-ai/openinference/commit/6f8332ebba39e401193f599c5e8b87b8a1707ff6))
+
 ## [0.1.42](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.41...python-openinference-instrumentation-groq-v0.1.42) (2026-11-20)
 
 

@@ -29,8 +29,8 @@ dependencies = [
   "opentelemetry-api",
   "opentelemetry-instrumentation",
   "opentelemetry-semantic-conventions",
-  "openinference-instrumentation>=0.1.81",
-  "openinference-semantic-conventions>=0.1.46",
+  "openinference-instrumentation>=0.1.84",
+  "openinference-semantic-conventions>=0.1.48",
   "typing-extensions",
   "wrapt",
 ]
@@ -78,6 +78,12 @@ exclude = [
   "dist",
   "sdist",
 ]
+
+[[tool.mypy.overrides]]
+# Recent opentelemetry-instrumentation releases are type-checked by mypy, but
+# BaseInstrumentor.__new__ is unannotated; treat the module as Any on all versions.
+module = ["opentelemetry.instrumentation.*"]
+follow_imports = "skip"
 
 [tool.ruff]
 line-length = 100

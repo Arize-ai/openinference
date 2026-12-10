@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.1.41](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-pydantic-ai-v0.1.40...python-openinference-instrumentation-pydantic-ai-v0.1.41) (2026-12-03)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.83 ([#4429](https://github.com/Arize-ai/openinference/issues/4429)) ([1d6cf21](https://github.com/Arize-ai/openinference/commit/1d6cf21550b91f8d136db94d4bf81a50fbdc5c16))
+* **pydantic-ai:** map embedding model and batch entries to OpenInference ([#4500](https://github.com/Arize-ai/openinference/issues/4500)) ([c14f558](https://github.com/Arize-ai/openinference/commit/c14f558325b5f46ecf87d36fe05255919d6cf253))
+
+## [0.1.40](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-pydantic-ai-v0.1.39...python-openinference-instrumentation-pydantic-ai-v0.1.40) (2026-11-21)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.82 ([#4413](https://github.com/Arize-ai/openinference/issues/4413)) ([6f8332e](https://github.com/Arize-ai/openinference/commit/6f8332ebba39e401193f599c5e8b87b8a1707ff6))
+
 ## [0.1.39](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-pydantic-ai-v0.1.38...python-openinference-instrumentation-pydantic-ai-v0.1.39) (2026-11-20)
 
 
