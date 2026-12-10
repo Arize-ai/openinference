@@ -17,7 +17,23 @@ from openinference.semconv.trace import (
     ToolCallAttributes,
 )
 
-ANTHROPIC_KEYS_TO_REDACT = ["api_key", "messages", "system", "proxy_server_request"]
+CREDENTIAL_KEYS = [
+    "api_key",
+    "aws_access_key_id",
+    "aws_secret_access_key",
+    "aws_session_token",
+    "aws_web_identity_token",
+    "azure_ad_token",
+    "azure_ad_token_provider",
+    "client_secret",
+    "vertex_credentials",
+    "vertex_ai_credentials",
+    "watsonx_token",
+    "extra_headers",
+    "headers",
+]
+
+ANTHROPIC_KEYS_TO_REDACT = CREDENTIAL_KEYS + ["messages", "system", "proxy_server_request"]
 
 
 def _get_block_type(block: Any) -> Optional[str]:

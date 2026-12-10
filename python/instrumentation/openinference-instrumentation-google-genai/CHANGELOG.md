@@ -1,5 +1,40 @@
 # Changelog
 
+## [1.7.0](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-google-genai-v1.6.7...python-openinference-instrumentation-google-genai-v1.7.0) (2026-12-03)
+
+
+### Features
+
+* **google-genai:** trace the Gemini Decisions API (decisions.create) as DECISION spans ([#4477](https://github.com/Arize-ai/openinference/issues/4477)) ([dc7cc58](https://github.com/Arize-ai/openinference/commit/dc7cc58df7d149bfb59667f669f1e91d8f2a141c))
+* **instrumentation:** add using_trace_config for context-scoped TraceConfig overrides ([#4440](https://github.com/Arize-ai/openinference/issues/4440)) ([7c92ae3](https://github.com/Arize-ai/openinference/commit/7c92ae3f7066031fcb6fb296f30260d5e8424423))
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.83 ([#4429](https://github.com/Arize-ai/openinference/issues/4429)) ([1d6cf21](https://github.com/Arize-ai/openinference/commit/1d6cf21550b91f8d136db94d4bf81a50fbdc5c16))
+
+## [1.6.7](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-google-genai-v1.6.6...python-openinference-instrumentation-google-genai-v1.6.7) (2026-11-21)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.82 ([#4413](https://github.com/Arize-ai/openinference/issues/4413)) ([6f8332e](https://github.com/Arize-ai/openinference/commit/6f8332ebba39e401193f599c5e8b87b8a1707ff6))
+
+## [1.6.6](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-google-genai-v1.6.5...python-openinference-instrumentation-google-genai-v1.6.6) (2026-11-20)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.81 ([#4379](https://github.com/Arize-ai/openinference/issues/4379)) ([b9bd21e](https://github.com/Arize-ai/openinference/commit/b9bd21e3f07985a4d1d8ef195c2c536998e93bd0))
+
+## [1.6.5](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-google-genai-v1.6.4...python-openinference-instrumentation-google-genai-v1.6.5) (2026-11-19)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.79 ([#4335](https://github.com/Arize-ai/openinference/issues/4335)) ([e03fde3](https://github.com/Arize-ai/openinference/commit/e03fde31a743fedd77fa3e2ab043bfa9b95b7058))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.46 ([#4334](https://github.com/Arize-ai/openinference/issues/4334)) ([70ce76a](https://github.com/Arize-ai/openinference/commit/70ce76aefaf3daa99292bf3d456e496ff75742bd))
+
 ## [1.6.4](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-google-genai-v1.6.3...python-openinference-instrumentation-google-genai-v1.6.4) (2026-11-12)
 
 
