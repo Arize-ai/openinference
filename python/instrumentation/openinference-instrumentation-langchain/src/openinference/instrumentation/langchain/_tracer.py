@@ -296,6 +296,8 @@ class OpenInferenceTracer(BaseTracer):
 
 @audit_timing
 def _record_exception(span: Span, error: BaseException) -> None:
+    if isinstance(error, GeneratorExit):
+        return
     if isinstance(error, Exception):
         span.record_exception(error)
         return
@@ -323,6 +325,9 @@ def _update_span(span: Span, run: Run) -> None:
         re.match(pattern, run.error) for pattern in IGNORED_EXCEPTION_PATTERNS
     ):
         span.set_status(trace_api.StatusCode.OK)
+    elif re.match(r"^GeneratorExit\b", run.error):
+        # Early stream exit is caller-driven; leave status UNSET rather than ERROR.
+        pass
     else:
         span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, run.error))
     span_kind = (
