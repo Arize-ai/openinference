@@ -84,6 +84,12 @@ module = [
     "openinference.instrumentation.anthropic.*",
 ]
 
+[[tool.mypy.overrides]]
+# opentelemetry-instrumentation >= 0.67b0 ships type information, but BaseInstrumentor.__new__ is
+# unannotated, so every instrumentor call would be an untyped call. Keep treating it as Any.
+module = ["opentelemetry.instrumentation.*"]
+follow_imports = "skip"
+
 [tool.ruff]
 line-length = 100
 target-version = "py38"
