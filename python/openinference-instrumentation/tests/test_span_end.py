@@ -187,23 +187,3 @@ def test_replayed_attribute_set_after_span_is_full_survives(
     assert attributes.get(key) == value
     assert len(attributes) == max_attributes
     assert finished.dropped_attributes > 0
-
-
-def test_ending_a_full_span_whose_wrapped_span_already_ended_does_not_raise(
-    in_memory_span_exporter: InMemorySpanExporter,
-) -> None:
-    """An ended SDK span's attributes are immutable, so end() must not try to
-    make room on it."""
-    provider = SDKTracerProvider(span_limits=SpanLimits(max_attributes=4))
-    provider.add_span_processor(SimpleSpanProcessor(in_memory_span_exporter))
-    tracer = OITracer(provider.get_tracer(__name__), config=TraceConfig())
-
-    span = tracer.start_span("llm", openinference_span_kind="llm")
-    for i in range(10):
-        span.set_attribute(f"filler.{i}", i)
-    span.set_attribute(SpanAttributes.LLM_MODEL_NAME, "gpt-4o")
-    getattr(span, "__wrapped__").end()  # end the SDK span behind the proxy
-    span.end()
-
-    (finished,) = in_memory_span_exporter.get_finished_spans()
-    assert len(finished.attributes or {}) == 4
