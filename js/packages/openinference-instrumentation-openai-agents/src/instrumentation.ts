@@ -87,6 +87,19 @@ export function isPatched(): boolean {
  * ```
  */
 export class OpenAIAgentsInstrumentation extends InstrumentationBase<typeof AgentsModule> {
+  /**
+   * Whether the instrumentation is on. {@link OpenAIAgentsInstrumentation.enable} sets it to
+   * `true` and {@link OpenAIAgentsInstrumentation.disable} sets it to `false`.
+   *
+   * Do not give this field a default value. `InstrumentationBase` calls
+   * `enable()` from its constructor, which sets the field to `true`. A default
+   * such as `= false` is applied after that call and would reset the field, so
+   * `isEnabled()` would return `false` for a new, enabled instrumentor.
+   * Keep `declare` as well: without it, TypeScript can emit the field as
+   * `undefined`, which resets it in the same way. Until `enable()` runs, the
+   * field is `undefined` and `isEnabled()` returns `false`.
+   */
+  declare private openInferenceEnabled?: boolean;
   private oiTracer: OITracer;
   private tracerProvider?: TracerProvider;
   private traceConfig?: TraceConfigOptions;
@@ -153,6 +166,47 @@ export class OpenAIAgentsInstrumentation extends InstrumentationBase<typeof Agen
       this.unpatch.bind(this),
     );
     return module;
+  }
+
+  /**
+   * Turns the instrumentation on.
+   *
+   * In Node.js this runs `InstrumentationBase.enable()`, which patches the SDK
+   * when it is loaded with `require`. In browser bundles, such as web apps and
+   * Electron renderer processes, `InstrumentationBase` has no `enable()` and
+   * calls this method from its constructor; there this only records that the
+   * instrumentation is on. In a browser bundle, patch the SDK with
+   * {@link OpenAIAgentsInstrumentation.manuallyInstrument}.
+   */
+  enable(): void {
+    super.enable?.();
+    this.openInferenceEnabled = true;
+  }
+
+  /**
+   * Turns the instrumentation off.
+   *
+   * In Node.js this runs `InstrumentationBase.disable()`, which unpatches SDK
+   * modules that were patched when loaded with `require`. In browser bundles,
+   * `InstrumentationBase` has no `disable()`; there this only records that
+   * the instrumentation is off.
+   */
+  disable(): void {
+    super.disable?.();
+    this.openInferenceEnabled = false;
+  }
+
+  /**
+   * Reports whether the instrumentation is on. It is on after construction,
+   * unless `instrumentationConfig.enabled` is `false`, and until
+   * {@link OpenAIAgentsInstrumentation.disable}. In browser bundles, `InstrumentationBase` has
+   * no `isEnabled()`, so the instrumentor tracks the state itself, the same
+   * way on every platform.
+   *
+   * @returns `true` between `enable()` and `disable()`.
+   */
+  isEnabled(): boolean {
+    return this.openInferenceEnabled === true;
   }
 
   /**

@@ -1,5 +1,30 @@
 # @arizeai/openinference-instrumentation-bedrock
 
+## 0.5.15
+
+### Patch Changes
+
+- Updated dependencies [2cf90a3]
+  - @arizeai/openinference-core@2.9.3
+
+## 0.5.14
+
+### Patch Changes
+
+- bc6cdf8: Include cache read and cache write tokens in `llm.token_count.prompt` for InvokeModel and InvokeModelWithResponseStream with Anthropic and Amazon Nova models. Their input token counts leave out the cached prompt, so the prompt count was too low whenever prompt caching was on.
+
+## 0.5.13
+
+### Patch Changes
+
+- e1e6aab: Include cache read and cache write tokens in `llm.token_count.prompt` for Converse and ConverseStream, so that prompt plus completion matches `llm.token_count.total` when prompt caching is on. Also record `llm.token_count.prompt_details.cache_read` and `llm.token_count.prompt_details.cache_write`.
+- 9d5c367: Record each `toolResult` block of a Converse input message as its own tool message, with its `tool_call_id` and its text and JSON output as `message.content`. Previously the message kept only the last `toolUseId` and none of the tool output, so parallel tool results could not be linked or read.
+- 4b0a3ad: Record the system prompt of Amazon Nova InvokeModel requests as a leading system message
+- 66ad642: fix(bedrock): handle jp., au., ca. and in. inference profile IDs in extractModelName
+- Updated dependencies [2d10c59]
+  - @arizeai/openinference-semantic-conventions@2.18.1
+  - @arizeai/openinference-core@2.9.2
+
 ## 0.5.12
 
 ### Patch Changes

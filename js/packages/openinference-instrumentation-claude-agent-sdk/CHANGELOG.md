@@ -1,5 +1,20 @@
 # @arizeai/openinference-instrumentation-claude-agent-sdk
 
+## 0.3.13
+
+### Patch Changes
+
+- Updated dependencies [2cf90a3]
+  - @arizeai/openinference-core@2.9.3
+
+## 0.3.12
+
+### Patch Changes
+
+- Updated dependencies [2d10c59]
+  - @arizeai/openinference-semantic-conventions@2.18.1
+  - @arizeai/openinference-core@2.9.2
+
 ## 0.3.11
 
 ### Patch Changes

@@ -33,6 +33,7 @@ from ._genai_attributes import (
     GenAIRoleValues,
     GenAIToolTypeValues,
 )
+from .config import REDACTED_VALUE
 from .helpers import safe_json_dumps
 
 _DATA_URL_PATTERN = re.compile(r"^data:(?P<mime>[^;]+);base64,(?P<content>.+)$")
@@ -1034,6 +1035,20 @@ def _with_default_tool_type(tool_definition: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _get_tool_call_arguments(attributes: Mapping[str, AttributeValue]) -> Optional[str]:
+    input_value = attributes.get(SpanAttributes.INPUT_VALUE)
+    # tool_call.function.arguments holds only this call's arguments where a writer puts it on
+    # the tool span (ag2, agentspec). hide_inputs does not mask it, so it is skipped once
+    # input.value has been redacted.
+    call_arguments = attributes.get(ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON)
+    if call_arguments is not None and input_value != REDACTED_VALUE:
+        return _serialize_jsonish_attribute_value(call_arguments)
+
+    # A JSON object in input.value holds the arguments of this call. tool.parameters is the
+    # tool's definition for most writers, so it is read only when input.value has no object.
+    input_arguments = _maybe_parse_json(input_value)
+    if isinstance(input_arguments, Mapping):
+        return safe_json_dumps(input_arguments)
+
     if SpanAttributes.TOOL_PARAMETERS in attributes:
         return _serialize_jsonish_attribute_value(attributes[SpanAttributes.TOOL_PARAMETERS])
 
