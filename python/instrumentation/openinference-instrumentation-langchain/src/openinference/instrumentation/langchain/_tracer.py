@@ -895,7 +895,22 @@ def _extract_message_kwargs(message_data: Optional[Mapping[str, Any]]) -> Iterat
     assert hasattr(message_data, "get"), f"expected Mapping, found {type(message_data)}"
     if kwargs := message_data.get("kwargs"):
         assert hasattr(kwargs, "get"), f"expected Mapping, found {type(kwargs)}"
-        if content := kwargs.get("content"):
+        content = kwargs.get("content")
+        additional_kwargs = kwargs.get("additional_kwargs")
+        reasoning = (
+            additional_kwargs.get("reasoning_content")
+            if hasattr(additional_kwargs, "get")
+            else None
+        )
+        if reasoning and isinstance(reasoning, str) and (not content or isinstance(content, str)):
+            # Ollama, DeepSeek, Groq and other OpenAI-compatible integrations put the reasoning in
+            # `additional_kwargs`; record it as an ordered reasoning item before the answer.
+            yield f"{MESSAGE_CONTENTS}.0.{MESSAGE_CONTENT_TYPE}", "reasoning"
+            yield f"{MESSAGE_CONTENTS}.0.{MESSAGE_CONTENT_TEXT}", reasoning
+            if content:
+                yield f"{MESSAGE_CONTENTS}.1.{MESSAGE_CONTENT_TYPE}", "text"
+                yield f"{MESSAGE_CONTENTS}.1.{MESSAGE_CONTENT_TEXT}", content
+        elif content:
             if isinstance(content, str):
                 yield MESSAGE_CONTENT, content
             elif isinstance(content, list):
@@ -1554,11 +1569,48 @@ def _get_attributes_from_message_content(
         yield f"{MESSAGE_CONTENT_TYPE}", "text"
         if text := content.pop("text"):
             yield f"{MESSAGE_CONTENT_TEXT}", text
+        # Gemini attaches its thought signature to the text part.
+        if signature := _get_signature(content):
+            yield f"{MESSAGE_CONTENT_SIGNATURE}", signature
     elif type_ == "image_url":
         yield f"{MESSAGE_CONTENT_TYPE}", "image"
         if image := content.pop("image_url"):
             for key, value in _get_attributes_from_image(image):
                 yield f"{MESSAGE_CONTENT_IMAGE}.{key}", value
+    elif type_ in ("thinking", "redacted_thinking", "reasoning"):
+        yield from _get_attributes_from_reasoning_content(content)
+
+
+def _get_attributes_from_reasoning_content(
+    content: Mapping[str, Any],
+) -> Iterator[Tuple[str, AttributeValue]]:
+    # Anthropic and Gemini `thinking` / `redacted_thinking`, OpenAI Responses `reasoning` with
+    # a `summary` list, and the LangChain v1 standard `reasoning` block.
+    yield f"{MESSAGE_CONTENT_TYPE}", "reasoning"
+    text = content.get("thinking") or content.get("reasoning")
+    if not text and isinstance(summary := content.get("summary"), list):
+        text = "\n".join(
+            part["text"]
+            for part in summary
+            if hasattr(part, "get") and isinstance(part.get("text"), str)
+        )
+    if text and isinstance(text, str):
+        yield f"{MESSAGE_CONTENT_TEXT}", text
+    for key, value in (
+        (MESSAGE_CONTENT_ID, content.get("id")),
+        (MESSAGE_CONTENT_SIGNATURE, _get_signature(content)),
+        (MESSAGE_CONTENT_DATA, content.get("data")),
+        (MESSAGE_CONTENT_ENCRYPTED_CONTENT, content.get("encrypted_content")),
+    ):
+        if value and isinstance(value, str):
+            yield key, value
+
+
+def _get_signature(content: Mapping[str, Any]) -> Optional[str]:
+    signature = content.get("signature")
+    if not signature and isinstance(extras := content.get("extras"), Mapping):
+        signature = extras.get("signature")
+    return signature if signature and isinstance(signature, str) else None
 
 
 def _get_attributes_from_image(
@@ -1608,7 +1660,11 @@ LLM_TOKEN_COUNT_PROMPT_DETAILS_AUDIO = SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DET
 LLM_TOKEN_COUNT_TOTAL = SpanAttributes.LLM_TOKEN_COUNT_TOTAL
 MESSAGE_CONTENT = MessageAttributes.MESSAGE_CONTENT
 MESSAGE_CONTENTS = MessageAttributes.MESSAGE_CONTENTS
+MESSAGE_CONTENT_DATA = MessageContentAttributes.MESSAGE_CONTENT_DATA
+MESSAGE_CONTENT_ENCRYPTED_CONTENT = MessageContentAttributes.MESSAGE_CONTENT_ENCRYPTED_CONTENT
+MESSAGE_CONTENT_ID = MessageContentAttributes.MESSAGE_CONTENT_ID
 MESSAGE_CONTENT_IMAGE = MessageContentAttributes.MESSAGE_CONTENT_IMAGE
+MESSAGE_CONTENT_SIGNATURE = MessageContentAttributes.MESSAGE_CONTENT_SIGNATURE
 MESSAGE_CONTENT_TEXT = MessageContentAttributes.MESSAGE_CONTENT_TEXT
 MESSAGE_CONTENT_TYPE = MessageContentAttributes.MESSAGE_CONTENT_TYPE
 MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON = MessageAttributes.MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON
