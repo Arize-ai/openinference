@@ -30,8 +30,8 @@ dependencies = [
   "opentelemetry-api",
   "opentelemetry-instrumentation",
   "opentelemetry-semantic-conventions",
-  "openinference-instrumentation>=0.1.71",
-  "openinference-semantic-conventions>=0.1.42",
+  "openinference-instrumentation>=0.1.84",
+  "openinference-semantic-conventions>=0.1.48",
   "wrapt",
 ]
 
@@ -82,6 +82,7 @@ exclude = [
 [[tool.mypy.overrides]]
 ignore_missing_imports = true
 module = [
+  "wrapt",
 ]
 
 [[tool.mypy.overrides]]

@@ -56,7 +56,7 @@ from ._types import (
     TokenCount,
     Tool,
 )
-from .helpers import safe_json_dumps
+from .helpers import _normalize_mapping_keys, safe_json_dumps
 
 pydantic: Optional[ModuleType]
 try:
@@ -121,6 +121,16 @@ if _oracle_provider := getattr(OpenInferenceLLMProviderValues, "ORACLE", None):
 if _typesafe_provider := getattr(OpenInferenceLLMProviderValues, "TYPESAFE", None):
     _HOST_SUFFIX_TO_PROVIDER["api.typesafe.ai"] = _typesafe_provider
 
+# IBM joined OpenInferenceLLMProviderValues after semconv 0.1.43; same guard.
+# IBM watsonx.ai serves <region>.ml.cloud.ibm.com, so the suffix covers every region.
+if _ibm_provider := getattr(OpenInferenceLLMProviderValues, "IBM", None):
+    _HOST_SUFFIX_TO_PROVIDER["ml.cloud.ibm.com"] = _ibm_provider
+
+# DOUBLEWORD joined OpenInferenceLLMProviderValues after semconv 0.1.44; same guard.
+# Doubleword serves its OpenAI-compatible API from api.doubleword.ai.
+if _doubleword_provider := getattr(OpenInferenceLLMProviderValues, "DOUBLEWORD", None):
+    _HOST_SUFFIX_TO_PROVIDER["api.doubleword.ai"] = _doubleword_provider
+
 # Maps model name prefixes to their corresponding LLM system value.
 _MODEL_PREFIX_TO_SYSTEM: Dict[str, OpenInferenceLLMSystemValues] = {
     "google_anthropic_vertex": OpenInferenceLLMSystemValues.ANTHROPIC,
@@ -154,6 +164,11 @@ _MODEL_PREFIX_TO_SYSTEM: Dict[str, OpenInferenceLLMSystemValues] = {
 if _typesafe_system := getattr(OpenInferenceLLMSystemValues, "TYPESAFE", None):
     _MODEL_PREFIX_TO_SYSTEM["jev"] = _typesafe_system
     _MODEL_PREFIX_TO_SYSTEM["typesafe"] = _typesafe_system
+
+# The mapping is deliberately not exhaustive. `llm.system` has more well-known
+# values than these (xai, deepseek, amazon, meta, ai21), and any other string
+# is valid too; a system is only inferred from a model name where the name
+# reliably identifies it.
 
 
 def infer_llm_provider_from_host(host: str) -> Optional[OpenInferenceLLMProviderValues]:
@@ -505,7 +520,8 @@ class IOValueJSONEncoder(JSONEncoder):
     def default(self, obj: Any) -> Any:
         try:
             if _is_dataclass_instance(obj):
-                return asdict(obj)
+                # asdict() can return mappings with keys json.dumps rejects.
+                return _normalize_mapping_keys(asdict(obj))
             if pydantic is not None and isinstance(obj, pydantic.BaseModel):
                 return obj.model_dump(mode="json")
             if isinstance(obj, datetime):
@@ -520,11 +536,12 @@ def _json_serialize(obj: Any, **kwargs: Any) -> str:
     Safely JSON dumps input and handles special types such as dataclasses and
     pydantic models.
     """
-    return json.dumps(
-        obj,
-        cls=IOValueJSONEncoder,
-        ensure_ascii=False,
-    )
+    try:
+        return json.dumps(obj, cls=IOValueJSONEncoder, ensure_ascii=False)
+    except TypeError:
+        # Only an unsupported mapping key gets here, since the encoder's default() never
+        # raises. Normalizing on this fallback path keeps the common case at C-encoder speed.
+        return json.dumps(_normalize_mapping_keys(obj), cls=IOValueJSONEncoder, ensure_ascii=False)
 
 
 def get_tool_attributes(

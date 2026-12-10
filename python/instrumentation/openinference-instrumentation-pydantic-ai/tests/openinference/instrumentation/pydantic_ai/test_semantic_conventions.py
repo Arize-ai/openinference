@@ -1,11 +1,13 @@
 import json
 from typing import Any, Dict
 
+import pytest
 from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
     GEN_AI_AGENT_NAME,
     GEN_AI_INPUT_MESSAGES,
     GEN_AI_OPERATION_NAME,
     GEN_AI_OUTPUT_MESSAGES,
+    GEN_AI_REQUEST_MODEL,
     GEN_AI_TOOL_CALL_ID,
     GEN_AI_TOOL_NAME,
     GEN_AI_USAGE_INPUT_TOKENS,
@@ -15,6 +17,7 @@ from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
 
 from openinference.instrumentation.pydantic_ai.semantic_conventions import get_attributes
 from openinference.semconv.trace import (
+    EmbeddingAttributes,
     MessageAttributes,
     OpenInferenceMimeTypeValues,
     SpanAttributes,
@@ -29,6 +32,47 @@ LEGACY_AGENT_NAME_KEY = "agent_name"
 
 GEN_AI_TOOL_CALL_ARGUMENTS = "gen_ai.tool.call.arguments"
 GEN_AI_TOOL_CALL_RESULT = "gen_ai.tool.call.result"
+
+
+@pytest.mark.parametrize("has_inputs,has_vectors", [(False, False), (True, False), (True, True)])
+def test_embedding_fields(has_inputs: bool, has_vectors: bool) -> None:
+    attrs = {
+        GEN_AI_OPERATION_NAME: GenAiOperationNameValues.EMBEDDINGS.value,
+        GEN_AI_REQUEST_MODEL: "test-embedder",
+    }
+    if has_inputs:
+        attrs["inputs"] = json.dumps(["first", "second"])
+    if has_vectors:
+        attrs["embeddings"] = json.dumps([[0.1, 0.2], [0.3, 0.4]])
+
+    result = dict(get_attributes(attrs))
+    assert result[SpanAttributes.EMBEDDING_MODEL_NAME] == "test-embedder"
+    assert result[SpanAttributes.LLM_MODEL_NAME] == "test-embedder"
+    prefix = SpanAttributes.EMBEDDING_EMBEDDINGS
+    expected: Dict[str, Any] = {}
+    if has_inputs:
+        expected[f"{prefix}.0.{EmbeddingAttributes.EMBEDDING_TEXT}"] = "first"
+        expected[f"{prefix}.1.{EmbeddingAttributes.EMBEDDING_TEXT}"] = "second"
+    if has_vectors:
+        expected[f"{prefix}.0.{EmbeddingAttributes.EMBEDDING_VECTOR}"] = [0.1, 0.2]
+        expected[f"{prefix}.1.{EmbeddingAttributes.EMBEDDING_VECTOR}"] = [0.3, 0.4]
+    assert {k: v for k, v in result.items() if k.startswith(f"{prefix}.")} == expected
+
+
+def test_embedding_content_keeps_original_indices_and_ignores_invalid_values() -> None:
+    attrs = {
+        GEN_AI_OPERATION_NAME: GenAiOperationNameValues.EMBEDDINGS.value,
+        "inputs": "truncated JSON",
+        "embeddings": json.dumps([[False], [0.5]]),
+    }
+    prefix = SpanAttributes.EMBEDDING_EMBEDDINGS
+    result = dict(get_attributes(attrs))
+    assert {k: v for k, v in result.items() if k.startswith(f"{prefix}.")} == {
+        f"{prefix}.1.{EmbeddingAttributes.EMBEDDING_VECTOR}": [0.5]
+    }
+
+    attrs[GEN_AI_OPERATION_NAME] = GenAiOperationNameValues.CHAT.value
+    assert not any(k.startswith("embedding.") for k, _ in get_attributes(attrs))
 
 
 def test_tool_attributes_from_legacy_flat_keys_only() -> None:
@@ -147,6 +191,69 @@ def test_token_counts_present_when_no_agent_name_key() -> None:
     assert attributes[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 10
     assert attributes[SpanAttributes.LLM_TOKEN_COUNT_COMPLETION] == 20
     assert attributes[SpanAttributes.LLM_TOKEN_COUNT_TOTAL] == 30
+
+
+def test_token_count_details_from_otel_usage_attributes() -> None:
+    """The cache counts come from the OTel names pydantic-ai sets on chat spans."""
+    gen_ai_attrs: Dict[str, Any] = {
+        GEN_AI_OPERATION_NAME: GenAiOperationNameValues.CHAT.value,
+        GEN_AI_USAGE_INPUT_TOKENS: 100,
+        GEN_AI_USAGE_OUTPUT_TOKENS: 50,
+        "gen_ai.usage.cache_read.input_tokens": 60,
+        "gen_ai.usage.cache_creation.input_tokens": 30,
+        "gen_ai.usage.details.reasoning_tokens": 20,
+    }
+
+    attributes = dict(get_attributes(gen_ai_attrs))
+
+    assert attributes[SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] == 60
+    assert attributes[SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE] == 30
+    assert attributes[SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING] == 20
+
+
+@pytest.mark.parametrize(
+    "reasoning_key",
+    [
+        "gen_ai.usage.details.reasoning_tokens",  # OpenAI, Groq, xAI
+        "gen_ai.usage.details.thinking_tokens",  # Anthropic
+        "gen_ai.usage.details.thoughts_tokens",  # Google
+    ],
+)
+def test_token_count_details_from_usage_details_keys(reasoning_key: str) -> None:
+    """Without the OTel cache names, the gen_ai.usage.details.* copies are used."""
+    gen_ai_attrs: Dict[str, Any] = {
+        GEN_AI_OPERATION_NAME: GenAiOperationNameValues.CHAT.value,
+        GEN_AI_USAGE_INPUT_TOKENS: 100,
+        GEN_AI_USAGE_OUTPUT_TOKENS: 50,
+        "gen_ai.usage.details.cache_read_tokens": 60,
+        "gen_ai.usage.details.cache_write_tokens": 30,
+        reasoning_key: 20,
+    }
+
+    attributes = dict(get_attributes(gen_ai_attrs))
+
+    assert attributes[SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] == 60
+    assert attributes[SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE] == 30
+    assert attributes[SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING] == 20
+
+
+def test_token_count_details_suppressed_on_agent_spans() -> None:
+    """Agent spans drop the totals, so they must drop the details too."""
+    gen_ai_attrs: Dict[str, Any] = {
+        GEN_AI_OPERATION_NAME: GenAiOperationNameValues.INVOKE_AGENT.value,
+        GEN_AI_AGENT_NAME: "my_agent",
+        GEN_AI_USAGE_INPUT_TOKENS: 100,
+        GEN_AI_USAGE_OUTPUT_TOKENS: 50,
+        "gen_ai.usage.cache_read.input_tokens": 60,
+        "gen_ai.usage.cache_creation.input_tokens": 30,
+        "gen_ai.usage.details.reasoning_tokens": 20,
+    }
+
+    attributes = dict(get_attributes(gen_ai_attrs))
+
+    assert SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ not in attributes
+    assert SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE not in attributes
+    assert SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING not in attributes
 
 
 def test_instrumentation_version_5_default_dotted_keys() -> None:

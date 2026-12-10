@@ -1,5 +1,89 @@
 # Changelog
 
+## [0.1.78](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-v0.1.77...python-openinference-instrumentation-openai-v0.1.78) (2026-12-03)
+
+
+### Features
+
+* **instrumentation:** add using_trace_config for context-scoped TraceConfig overrides ([#4440](https://github.com/Arize-ai/openinference/issues/4440)) ([7c92ae3](https://github.com/Arize-ai/openinference/commit/7c92ae3f7066031fcb6fb296f30260d5e8424423))
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.83 ([#4429](https://github.com/Arize-ai/openinference/issues/4429)) ([1d6cf21](https://github.com/Arize-ai/openinference/commit/1d6cf21550b91f8d136db94d4bf81a50fbdc5c16))
+* leave generated base64 images out of Responses output.value ([#4427](https://github.com/Arize-ai/openinference/issues/4427)) ([5a4b992](https://github.com/Arize-ai/openinference/commit/5a4b992bb5cdb5ff9730c6c4088a06adb1493ef9))
+* **openai:** record Responses API MCP and code interpreter calls as tool calls ([#4241](https://github.com/Arize-ai/openinference/issues/4241)) ([31d5187](https://github.com/Arize-ai/openinference/commit/31d5187f9e74cbfad3bc843841e046355796cbc7))
+* **openai:** set error status and finish reason for Responses API replies ([#4240](https://github.com/Arize-ai/openinference/issues/4240)) ([b601fbd](https://github.com/Arize-ai/openinference/commit/b601fbd902bfd9491319ae61f5648f3426fb9d42))
+
+## [0.1.77](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-v0.1.76...python-openinference-instrumentation-openai-v0.1.77) (2026-11-21)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.82 ([#4413](https://github.com/Arize-ai/openinference/issues/4413)) ([6f8332e](https://github.com/Arize-ai/openinference/commit/6f8332ebba39e401193f599c5e8b87b8a1707ff6))
+
+## [0.1.76](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-v0.1.75...python-openinference-instrumentation-openai-v0.1.76) (2026-11-20)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.81 ([#4379](https://github.com/Arize-ai/openinference/issues/4379)) ([b9bd21e](https://github.com/Arize-ai/openinference/commit/b9bd21e3f07985a4d1d8ef195c2c536998e93bd0))
+
+## [0.1.75](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-v0.1.74...python-openinference-instrumentation-openai-v0.1.75) (2026-11-19)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.79 ([#4335](https://github.com/Arize-ai/openinference/issues/4335)) ([e03fde3](https://github.com/Arize-ai/openinference/commit/e03fde31a743fedd77fa3e2ab043bfa9b95b7058))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.46 ([#4334](https://github.com/Arize-ai/openinference/issues/4334)) ([70ce76a](https://github.com/Arize-ai/openinference/commit/70ce76aefaf3daa99292bf3d456e496ff75742bd))
+
+## [0.1.74](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-v0.1.73...python-openinference-instrumentation-openai-v0.1.74) (2026-11-16)
+
+
+### Features
+
+* **openai:** record the base URL host as server.address and server.port ([#4054](https://github.com/Arize-ai/openinference/issues/4054)) ([eb5f2e6](https://github.com/Arize-ai/openinference/commit/eb5f2e60433532dc6d6306835cff07ad9b734289))
+
+
+### Documentation
+
+* **spec:** organize the spec into sections modeled on OpenTelemetry ([#4325](https://github.com/Arize-ai/openinference/issues/4325)) ([46e8ae6](https://github.com/Arize-ai/openinference/commit/46e8ae60d4ec58eec6e4bd72084865c87ecb2993))
+
+## [0.1.73](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-v0.1.72...python-openinference-instrumentation-openai-v0.1.73) (2026-11-12)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.77 ([#4293](https://github.com/Arize-ai/openinference/issues/4293)) ([c251fe0](https://github.com/Arize-ai/openinference/commit/c251fe0f334fe5b8ac37c5c37a1e51daafc3a008))
+
+## [0.1.72](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-v0.1.71...python-openinference-instrumentation-openai-v0.1.72) (2026-11-12)
+
+
+### Bug Fixes
+
+* bump openinference-semantic-conventions minimum to &gt;=0.1.44 ([#4279](https://github.com/Arize-ai/openinference/issues/4279)) ([99212dc](https://github.com/Arize-ai/openinference/commit/99212dca730bf28822af57f11ad6e04bbf8683e9))
+
+## [0.1.71](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-v0.1.70...python-openinference-instrumentation-openai-v0.1.71) (2026-11-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.76 ([#4280](https://github.com/Arize-ai/openinference/issues/4280)) ([0d9d7e7](https://github.com/Arize-ai/openinference/commit/0d9d7e73b5f354ed76a6d1cdcedd03de8eeb8f28))
+
+## [0.1.70](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-v0.1.69...python-openinference-instrumentation-openai-v0.1.70) (2026-11-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.75 ([#4203](https://github.com/Arize-ai/openinference/issues/4203)) ([c82a026](https://github.com/Arize-ai/openinference/commit/c82a026681c331351d32eea22b4bfe3cca246c8b))
+
+## [0.1.69](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-v0.1.68...python-openinference-instrumentation-openai-v0.1.69) (2026-10-31)
+
+
+### Bug Fixes
+
+* **openai:** record token counts and model name for image generation ([#4197](https://github.com/Arize-ai/openinference/issues/4197)) ([e4a6e70](https://github.com/Arize-ai/openinference/commit/e4a6e70335222436c7a9c1aee1244b44a90f0a18))
+
 ## [0.1.68](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-v0.1.67...python-openinference-instrumentation-openai-v0.1.68) (2026-10-29)
 
 

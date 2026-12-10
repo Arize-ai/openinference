@@ -10,7 +10,10 @@ from typing import Any, Dict, List
 
 import pytest
 
-from openinference.instrumentation.agent_framework.semantic_conventions import get_attributes
+from openinference.instrumentation.agent_framework.semantic_conventions import (
+    _extract_tool_attributes,
+    get_attributes,
+)
 
 SYSTEM_INSTRUCTIONS = json.dumps([{"type": "text", "content": "You are a weather assistant."}])
 USER_MESSAGES = json.dumps(
@@ -184,6 +187,29 @@ def test_tool_call_arguments_dict_is_serialized() -> None:
     assert json.loads(arguments) == {"location": "Amsterdam"}
 
 
+def test_tool_call_id_uses_openinference_semantic_convention() -> None:
+    # A TOOL span records the id of the call it executes as tool.id (spec/general/span-kinds.md)
+    result = _attributes({"gen_ai.tool.call.id": "call_42"}, "execute_tool get_weather")
+
+    assert result["openinference.span.kind"] == "TOOL"
+    assert result["tool.id"] == "call_42"
+    assert "tool.call_id" not in result
+    assert "tool_call.id" not in result
+
+
+@pytest.mark.parametrize(
+    "tool_result, mime_type",
+    [
+        pytest.param("It is sunny.", "text/plain", id="str"),
+        pytest.param({"forecast": "sunny"}, "application/json", id="dict"),
+    ],
+)
+def test_tool_result_mime_type(tool_result: Any, mime_type: str) -> None:
+    result = dict(_extract_tool_attributes({"gen_ai.tool.call.result": tool_result}))
+
+    assert result["output.mime_type"] == mime_type
+
+
 def test_tool_calling_turn_output_value_includes_tool_calls() -> None:
     result = _attributes(_chat_attrs(), "chat gpt-5.5")
 
@@ -219,6 +245,39 @@ def test_tool_result_turn_keeps_single_tool_message() -> None:
     assert result["llm.input_messages.1.message.tool_call_id"] == "call_1"
     assert result["llm.input_messages.1.message.content"] == "The weather in Amsterdam is sunny."
     assert "llm.input_messages.2.message.role" not in result
+
+
+def test_parallel_tool_results_become_one_message_per_tool_call() -> None:
+    # Agent Framework puts every result of a parallel tool-calling turn into one
+    # Message(role="tool", contents=[...]), so a tool message can carry one
+    # tool_call_response part per call. Each result keeps its own tool_call_id.
+    tool_results = json.dumps(
+        [
+            {
+                "role": "tool",
+                "parts": [
+                    {
+                        "type": "tool_call_response",
+                        "id": "call_1",
+                        "response": "It is sunny in Amsterdam.",
+                    },
+                    {
+                        "type": "tool_call_response",
+                        "id": "call_2",
+                        "response": "It is raining in Paris.",
+                    },
+                ],
+            }
+        ]
+    )
+    result = _attributes(_chat_attrs(**{"gen_ai.input.messages": tool_results}), "chat gpt-5.5")
+
+    assert result["llm.input_messages.1.message.role"] == "tool"
+    assert result["llm.input_messages.1.message.tool_call_id"] == "call_1"
+    assert result["llm.input_messages.1.message.content"] == "It is sunny in Amsterdam."
+    assert result["llm.input_messages.2.message.role"] == "tool"
+    assert result["llm.input_messages.2.message.tool_call_id"] == "call_2"
+    assert result["llm.input_messages.2.message.content"] == "It is raining in Paris."
 
 
 def test_agent_span_has_system_prompt_and_plain_text_io() -> None:
