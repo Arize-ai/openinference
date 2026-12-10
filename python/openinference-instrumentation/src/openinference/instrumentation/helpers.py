@@ -1,4 +1,5 @@
 import json
+from collections.abc import Mapping
 from typing import Any
 
 from opentelemetry.trace import Span
@@ -18,4 +19,31 @@ def safe_json_dumps(obj: Any, **kwargs: Any) -> str:
     be safely encoded without a `TypeError` and that non-ASCII Unicode
     characters are not escaped.
     """
-    return json.dumps(obj, default=str, ensure_ascii=False, **kwargs)
+    try:
+        return json.dumps(obj, default=str, ensure_ascii=False, **kwargs)
+    except TypeError:
+        # json.dumps never routes mapping keys through `default`, so keys such as
+        # tuples, bytes or enums raise. Normalize only on this fallback path.
+        return json.dumps(_normalize_mapping_keys(obj), default=str, ensure_ascii=False, **kwargs)
+
+
+def _stringify_non_json_key(key: Any) -> Any:
+    """JSON only accepts str, int, float, bool, and None as mapping keys."""
+    return key if isinstance(key, (str, int, float, bool, type(None))) else str(key)
+
+
+def _normalize_mapping_keys(obj: Any) -> Any:
+    """Recursively stringify mapping keys that ``json.dumps`` cannot encode.
+
+    ``json.dumps`` does not route mapping keys through ``default``, so the
+    encoder cannot handle keys such as tuples, bytes, or enums. Normalizing
+    before serialization keeps those keys instead of silently dropping them.
+    """
+    if isinstance(obj, Mapping):
+        return {
+            _stringify_non_json_key(key): _normalize_mapping_keys(value)
+            for key, value in obj.items()
+        }
+    if isinstance(obj, (list, tuple)):
+        return [_normalize_mapping_keys(value) for value in obj]
+    return obj

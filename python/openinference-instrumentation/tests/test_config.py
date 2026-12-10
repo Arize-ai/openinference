@@ -719,6 +719,17 @@ def test_oversized_document_url_is_externalized(key: str, lazy: bool) -> None:
     assert blob.attribute_key == key
 
 
+@pytest.mark.parametrize("key", _ALL_DOCUMENT_URL_KEYS)
+def test_oversized_document_url_with_media_type_parameter_is_externalized(key: str) -> None:
+    uploader = _RecordingUploader()
+    config = TraceConfig(base64_image_max_length=100, blob_uploader=uploader)
+    value = "data:application/pdf;name=report.pdf;base64," + "A" * 200
+
+    assert config.mask(key, value) == "https://storage.example.com/blob"
+    assert len(uploader.uploads) == 1
+    assert uploader.uploads[0].mime_type == "application/pdf"
+
+
 @pytest.mark.parametrize("lazy", [False, True])
 @pytest.mark.parametrize("key", _ALL_DOCUMENT_URL_KEYS)
 def test_oversized_document_url_falls_back_to_redaction(key: str, lazy: bool) -> None:
@@ -846,3 +857,29 @@ def test_document_rules_leave_images_unchanged() -> None:
     assert config.mask(image_key, oversized_image) == "https://storage.example.com/blob"
     assert len(uploader.uploads) == 1
     assert config.mask(image_key, non_image_data_uri) == non_image_data_uri
+
+
+class _CallableStr(str):
+    """A ``str`` that is also callable, like LangChain's ``message.text`` (``TextAccessor``),
+    whose call is deprecated."""
+
+    def __call__(self) -> str:
+        raise AssertionError("a callable str must not be evaluated as a lazy value")
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        SpanAttributes.OUTPUT_VALUE,
+        f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.message.contents.0."
+        f"{MessageContentAttributes.MESSAGE_CONTENT_IMAGE}.{ImageAttributes.IMAGE_URL}",
+        _message_document_key(SpanAttributes.LLM_INPUT_MESSAGES, DocumentAttributes.DOCUMENT_URL),
+    ],
+)
+def test_mask_does_not_call_callable_str(key: str) -> None:
+    value = _CallableStr("hello")
+    assert TraceConfig().mask(key, value) == "hello"
+
+
+def test_mask_still_evaluates_lazy_values() -> None:
+    assert TraceConfig().mask(SpanAttributes.OUTPUT_VALUE, lambda: "hello") == "hello"

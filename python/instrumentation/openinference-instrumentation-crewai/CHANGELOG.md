@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.1.31](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-crewai-v1.1.30...python-openinference-instrumentation-crewai-v1.1.31) (2026-12-03)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.83 ([#4429](https://github.com/Arize-ai/openinference/issues/4429)) ([1d6cf21](https://github.com/Arize-ai/openinference/commit/1d6cf21550b91f8d136db94d4bf81a50fbdc5c16))
+
+## [1.1.30](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-crewai-v1.1.29...python-openinference-instrumentation-crewai-v1.1.30) (2026-11-21)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.82 ([#4413](https://github.com/Arize-ai/openinference/issues/4413)) ([6f8332e](https://github.com/Arize-ai/openinference/commit/6f8332ebba39e401193f599c5e8b87b8a1707ff6))
+
+## [1.1.29](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-crewai-v1.1.28...python-openinference-instrumentation-crewai-v1.1.29) (2026-11-20)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.81 ([#4379](https://github.com/Arize-ai/openinference/issues/4379)) ([b9bd21e](https://github.com/Arize-ai/openinference/commit/b9bd21e3f07985a4d1d8ef195c2c536998e93bd0))
+
 ## [1.1.28](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-crewai-v1.1.27...python-openinference-instrumentation-crewai-v1.1.28) (2026-11-19)
 
 
