@@ -272,3 +272,68 @@ def test_patch_with_positional_create(
     assert response == "raw response"
     span_names = [span.name for span in in_memory_span_exporter.get_finished_spans()]
     assert ("instructor.create" if _USES_V2_CREATE else "instructor.patch") in span_names
+
+
+def test_patch_non_json_response_fields_and_missing_message_content(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_instructor_instrumentation: Any,
+) -> None:
+    """Response models with date/Enum/UUID fields and messages without content must not raise (#4555)."""
+    import datetime
+    import enum
+    import uuid
+
+    from openai.types.chat import ChatCompletion
+
+    class Status(enum.Enum):
+        OPEN = "open"
+
+    class Meeting(BaseModel):
+        topic: str
+        day: datetime.date
+        status: Status
+        meeting_id: uuid.UUID
+
+    uid = uuid.UUID("12345678-1234-5678-1234-567812345678")
+
+    def create(**kwargs: Any) -> ChatCompletion:
+        arguments = json.dumps(
+            {
+                "topic": "launch",
+                "day": "2024-05-01",
+                "status": "open",
+                "meeting_id": str(uid),
+            }
+        )
+        tool_call = {
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": "Meeting", "arguments": arguments},
+        }
+        message = {"role": "assistant", "content": None, "tool_calls": [tool_call]}
+        return ChatCompletion.model_validate(
+            {
+                "id": "chatcmpl-1",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "gpt-4o",
+                "choices": [{"index": 0, "finish_reason": "tool_calls", "message": message}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            }
+        )
+
+    patched = instructor.patch(create=create)
+    result = patched(
+        model="gpt-4o",
+        response_model=Meeting,
+        validation_context={"db": object()},
+        messages=[
+            {"role": "assistant", "tool_calls": [{"id": "c0", "type": "function", "function": {"name": "x", "arguments": "{}"}}]},
+            {"role": "user", "content": "Schedule the launch"},
+        ],
+    )
+    assert result.topic == "launch"
+    assert result.day == datetime.date(2024, 5, 1)
+    assert result.status == Status.OPEN
+    assert result.meeting_id == uid
