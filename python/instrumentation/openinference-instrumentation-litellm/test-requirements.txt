@@ -1,4 +1,4 @@
-litellm==1.88.6
+litellm==1.112.1
 fastapi
 orjson
 opentelemetry-sdk
