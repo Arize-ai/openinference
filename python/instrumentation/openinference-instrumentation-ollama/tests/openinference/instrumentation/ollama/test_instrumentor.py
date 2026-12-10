@@ -865,3 +865,79 @@ def test_options_model_recorded_like_mapping(
     )
     assert from_mapping["options"] == {"temperature": 0.1}
     assert from_model["options"] == {"temperature": 0.1}
+
+
+def test_chat_images_recorded_as_message_contents(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Images passed as bytes, base64, or ollama.Image are recorded on input message contents (#4615)."""
+    import base64
+
+    from openinference.semconv.trace import ImageAttributes
+
+    monkeypatch.setattr(
+        Client,
+        "_request",
+        lambda self, *a, **k: ChatResponse(
+            model=MODEL, message=Message(role="assistant", content="a cat"), done=True
+        ),
+    )
+    png = b"\x89PNG\r\n\x1a\n" + bytes(range(8))
+    b64_png = base64.b64encode(png).decode("ascii")
+    expected_uri = f"data:image/png;base64,{b64_png}"
+
+    for image in (png, b64_png, ollama.Image(value=png)):
+        in_memory_span_exporter.clear()
+        ollama.chat(
+            model="llava",
+            messages=[{"role": "user", "content": "what is this?", "images": [image]}],
+        )
+        (span,) = in_memory_span_exporter.get_finished_spans()
+        attrs = dict(span.attributes or {})
+        assert (
+            attrs[
+                f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENTS}.0."
+                f"{MessageContentAttributes.MESSAGE_CONTENT_TYPE}"
+            ]
+            == "text"
+        )
+        assert (
+            attrs[
+                f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENTS}.0."
+                f"{MessageContentAttributes.MESSAGE_CONTENT_TEXT}"
+            ]
+            == "what is this?"
+        )
+        assert (
+            attrs[
+                f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENTS}.1."
+                f"{MessageContentAttributes.MESSAGE_CONTENT_TYPE}"
+            ]
+            == "image"
+        )
+        assert (
+            attrs[
+                f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENTS}.1."
+                f"{MessageContentAttributes.MESSAGE_CONTENT_IMAGE}.{ImageAttributes.IMAGE_URL}"
+            ]
+            == expected_uri
+        )
+
+    # File path strings are not read from disk or emitted as data URIs.
+    from openinference.instrumentation.ollama._request_attributes_extractor import (
+        _RequestAttributesExtractor,
+    )
+
+    path_attrs = dict(
+        _RequestAttributesExtractor().get_extra_attributes_from_request(
+            {
+                "model": "llava",
+                "messages": [
+                    {"role": "user", "content": "what is this?", "images": ["/nonexistent/cat.png"]}
+                ],
+            }
+        )
+    )
+    assert path_attrs[f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"] == "what is this?"
+    assert not any(".message.contents." in k for k in path_attrs)

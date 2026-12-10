@@ -93,7 +93,9 @@ class _RequestAttributesExtractor:
                 role.value if isinstance(role, Enum) else role,
             )
         yield from _get_attributes_from_message_text(
-            get_attribute(message, "content"), get_attribute(message, "thinking")
+            get_attribute(message, "content"),
+            get_attribute(message, "thinking"),
+            get_attribute(message, "images"),
         )
         # Ollama uses `tool_name` on tool-result messages to identify the tool.
         if tool_name := get_attribute(message, "tool_name"):
