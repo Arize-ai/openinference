@@ -425,6 +425,8 @@ def _bind_litellm_arguments(
     # Signatures declared as *args/**kwargs (e.g. aembedding, completion_with_retries) carry no
     # positional names, so fall back to the documented leading parameters for those.
     arguments: Dict[str, Any] = dict(kwargs)
+    if not args:
+        return arguments
     if signature is not None and not any(
         parameter.kind is inspect.Parameter.VAR_POSITIONAL
         for parameter in signature.parameters.values()
