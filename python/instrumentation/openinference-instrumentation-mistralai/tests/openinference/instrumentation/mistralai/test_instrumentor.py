@@ -13,7 +13,7 @@ from typing import (
 
 import pytest
 import respx
-from httpx import Response
+from httpx import ReadError, Response
 from mistralai.client import Mistral
 from mistralai.client.models import (
     AssistantMessage,
@@ -1405,6 +1405,63 @@ def test_synchronous_stream_context_manager_exited_early_ends_span(
     assert span.status.status_code == trace_api.StatusCode.UNSET
     attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
     assert attributes[f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}"] == "France won"
+
+
+def test_synchronous_stream_closed_early_ends_span(
+    mistral_sync_client: Mistral,
+    in_memory_span_exporter: InMemorySpanExporter,
+    respx_mock: Any,
+) -> None:
+    _mock_stream_response(respx_mock)
+    stream = mistral_sync_client.chat.stream(
+        model="mistral-small-latest",
+        messages=_STREAM_MESSAGES,  # type: ignore[arg-type]
+    )
+    next(stream)
+    next(stream)
+    stream.close()  # type: ignore[attr-defined]
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.status.status_code == trace_api.StatusCode.UNSET
+    attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
+    assert attributes[f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}"] == "France won"
+
+
+def test_synchronous_stream_close_raises_records_error(
+    mistral_sync_client: Mistral,
+    in_memory_span_exporter: InMemorySpanExporter,
+    respx_mock: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def failing_close() -> None:
+        raise ReadError("connection reset while closing")
+
+    _mock_stream_response(respx_mock)
+    stream = mistral_sync_client.chat.stream(
+        model="mistral-small-latest",
+        messages=_STREAM_MESSAGES,  # type: ignore[arg-type]
+    )
+    next(stream)
+    # Not every supported SDK version has EventStream.close(), so patch one in.
+    monkeypatch.setattr(
+        stream.__wrapped__,  # type: ignore[attr-defined]
+        "close",
+        failing_close,
+        raising=False,
+    )
+    with pytest.raises(ReadError, match="connection reset while closing"):
+        stream.close()  # type: ignore[attr-defined]
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.status.status_code == trace_api.StatusCode.ERROR
+    assert span.status.description == "ReadError: connection reset while closing"
+    assert [event.name for event in span.events].count("exception") == 1
+    attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
+    assert attributes[f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}"] == "France"
 
 
 @pytest.mark.asyncio
