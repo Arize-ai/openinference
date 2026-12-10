@@ -252,7 +252,7 @@ class _ContextPropagator:
                 arguments = parameters.bind(instance, *args, **kwargs).arguments
                 if (run_manager := arguments.get("run_manager")) is None:
                     # Several prompts run in one call, which belongs to none of their runs.
-                    run_managers = arguments.get("run_managers") or ()
+                    run_managers: Any = arguments.get("run_managers") or ()
                     run_manager = run_managers[0] if len(run_managers) == 1 else None
                 return getattr(run_manager, "run_id", None)
             except Exception:

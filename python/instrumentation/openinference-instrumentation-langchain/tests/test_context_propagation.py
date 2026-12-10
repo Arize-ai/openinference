@@ -8,7 +8,7 @@ https://github.com/Arize-ai/openinference/issues/4226
 import asyncio
 import sys
 from importlib import import_module
-from typing import Any, AsyncIterator, Dict, Iterator, List, Optional, TypedDict
+from typing import Any, AsyncIterator, Callable, Dict, Iterator, List, Optional, TypedDict
 
 import httpx
 import pytest
@@ -172,6 +172,13 @@ class _Retriever(BaseRetriever):
         return [Document(page_content=(await self.async_client.get(URL)).text)]
 
 
+def _fetcher(client: httpx.Client) -> Callable[[str], str]:
+    def fetch(url: str) -> str:
+        return client.get(url).text
+
+    return fetch
+
+
 class _State(TypedDict, total=False):
     value: str
 
@@ -305,7 +312,7 @@ async def test_async_retriever(
 
 
 def test_lambda(client: httpx.Client, in_memory_span_exporter: InMemorySpanExporter) -> None:
-    RunnableLambda(lambda url: client.get(url).text, name="fetch").invoke(URL)
+    RunnableLambda(_fetcher(client), name="fetch").invoke(URL)
     spans = _by_name(in_memory_span_exporter)
     _assert_child(spans["GET"], spans["fetch"])
 
@@ -396,7 +403,8 @@ def test_langgraph_node_and_tool(
     graph.add_node("node", node)
     graph.add_edge(START, "node")
     graph.add_edge("node", END)
-    assert graph.compile().invoke({"value": ""}) == {"value": "ok"}
+    compiled: Any = graph.compile()
+    assert compiled.invoke({"value": ""}) == {"value": "ok"}
     spans = _by_name(in_memory_span_exporter)
     _assert_child(spans["GET"], spans["fetch"])
     _assert_child(spans["fetch"], spans["node"])
@@ -414,7 +422,8 @@ async def test_async_langgraph_node(
     graph.add_node("node", node)
     graph.add_edge(START, "node")
     graph.add_edge("node", END)
-    assert await graph.compile().ainvoke({"value": ""}) == {"value": "ok"}
+    compiled: Any = graph.compile()
+    assert await compiled.ainvoke({"value": ""}) == {"value": "ok"}
     spans = _by_name(in_memory_span_exporter)
     _assert_child(spans["GET"], spans["node"])
     _assert_child(spans["node"], spans["LangGraph"])
@@ -495,5 +504,5 @@ def test_uninstrument_removes_patches(
     assert not hasattr(BaseChatModel.stream, "__wrapped__")
     assert not hasattr(CallbackManager.on_chain_start, "__wrapped__")
 
-    RunnableLambda(lambda url: client.get(url).text, name="fetch").invoke(URL)
+    RunnableLambda(_fetcher(client), name="fetch").invoke(URL)
     assert set(_by_name(in_memory_span_exporter)) == {"GET"}
