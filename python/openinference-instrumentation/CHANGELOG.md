@@ -1,5 +1,47 @@
 # Changelog
 
+## [0.1.84](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-v0.1.83...python-openinference-instrumentation-v0.1.84) (2026-12-03)
+
+
+### Features
+
+* **instrumentation:** add using_trace_config for context-scoped TraceConfig overrides ([#4440](https://github.com/Arize-ai/openinference/issues/4440)) ([7c92ae3](https://github.com/Arize-ai/openinference/commit/7c92ae3f7066031fcb6fb296f30260d5e8424423))
+
+
+### Bug Fixes
+
+* **instrumentation:** decode wrapped and parameterized base64 data URIs for blob upload ([#4483](https://github.com/Arize-ai/openinference/issues/4483)) ([33e13e8](https://github.com/Arize-ai/openinference/commit/33e13e88d5d7cc27b99d119c8778f9720a3dce6d))
+* **instrumentation:** derive gen_ai.tool.call.arguments from input.value ([#4493](https://github.com/Arize-ai/openinference/issues/4493)) ([f5ddc53](https://github.com/Arize-ai/openinference/commit/f5ddc533302b67a7b4d65ffb297595f03a4d9d1d))
+* normalize non-string mapping keys in _json_serialize ([#4466](https://github.com/Arize-ai/openinference/issues/4466)) ([594b92b](https://github.com/Arize-ai/openinference/commit/594b92b324ddb1bcd4c3016888b553cc66c4740a))
+* use inspect.iscoroutinefunction instead of the deprecated asyncio one ([#4490](https://github.com/Arize-ai/openinference/issues/4490)) ([4d16fc5](https://github.com/Arize-ai/openinference/commit/4d16fc577a0198cf2f9d89e2e20e7fc74f8558d2))
+* use model_json_schema for pydantic v2 tool parameters ([#4491](https://github.com/Arize-ai/openinference/issues/4491)) ([fa991b0](https://github.com/Arize-ai/openinference/commit/fa991b0aa45c75a686522819c887d147bb62998f))
+
+## [0.1.83](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-v0.1.82...python-openinference-instrumentation-v0.1.83) (2026-11-21)
+
+
+### Features
+
+* **semantic-conventions:** generate the language packages from the model ([#4408](https://github.com/Arize-ai/openinference/issues/4408)) ([15a4c5e](https://github.com/Arize-ai/openinference/commit/15a4c5e555510a14e1a83aa4ab9fdc2df4791805))
+
+## [0.1.82](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-v0.1.81...python-openinference-instrumentation-v0.1.82) (2026-11-20)
+
+
+### Bug Fixes
+
+* **python:** align GenAI dual-write and conformance harness with semantic-conventions-genai ([#4031](https://github.com/Arize-ai/openinference/issues/4031)) ([9c9f8fe](https://github.com/Arize-ai/openinference/commit/9c9f8fe8f37654d7786b93984100ae4b51317938))
+
+
+### Documentation
+
+* **spec:** document OPENINFERENCE_ENABLE_GENAI_SEMCONV and Weaver conformance ([#4381](https://github.com/Arize-ai/openinference/issues/4381)) ([f845b63](https://github.com/Arize-ai/openinference/commit/f845b631313d2c4437bafe39e71ff2427924bfca))
+
+## [0.1.81](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-v0.1.80...python-openinference-instrumentation-v0.1.81) (2026-11-19)
+
+
+### Bug Fixes
+
+* **instrumentation:** don't call str attribute values as lazy values ([#4272](https://github.com/Arize-ai/openinference/issues/4272)) ([72a3f55](https://github.com/Arize-ai/openinference/commit/72a3f554ef4e827681f719b8c1a016ef41e0e912))
+
 ## [0.1.80](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-v0.1.79...python-openinference-instrumentation-v0.1.80) (2026-11-19)
 
 

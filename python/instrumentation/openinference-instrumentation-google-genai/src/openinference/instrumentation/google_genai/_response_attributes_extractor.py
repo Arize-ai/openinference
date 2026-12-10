@@ -237,6 +237,8 @@ class _ResponseAttributesExtractor:
                     logger.warning(
                         f"Failed to serialize function call args for tool call {tool_call_index}"
                     )
+            if function_call_id := getattr(function_call, "id", None):
+                yield (f"{tc_prefix}.{ToolCallAttributes.TOOL_CALL_ID}", function_call_id)
             if thought_signature is not None:
                 yield (
                     f"{tc_prefix}.{ToolCallAttributes.TOOL_CALL_REASONING_SIGNATURE}",

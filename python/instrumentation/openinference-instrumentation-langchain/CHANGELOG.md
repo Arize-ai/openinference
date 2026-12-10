@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.1.91](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-langchain-v0.1.90...python-openinference-instrumentation-langchain-v0.1.91) (2026-12-03)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.83 ([#4429](https://github.com/Arize-ai/openinference/issues/4429)) ([1d6cf21](https://github.com/Arize-ai/openinference/commit/1d6cf21550b91f8d136db94d4bf81a50fbdc5c16))
+* **langchain:** handle image_url given as a plain string ([#4480](https://github.com/Arize-ai/openinference/issues/4480)) ([2bcafb4](https://github.com/Arize-ai/openinference/commit/2bcafb4c5b9e6ad8e4f2265d12fa9d0c58360bfb))
+* **langchain:** preserve LLM and tool parents through LangSmith middleware ([#4446](https://github.com/Arize-ai/openinference/issues/4446)) ([6b507e4](https://github.com/Arize-ai/openinference/commit/6b507e4cf6ea04cd12c12fde73eddc57a3f04c8a))
+
+## [0.1.90](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-langchain-v0.1.89...python-openinference-instrumentation-langchain-v0.1.90) (2026-11-21)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.82 ([#4413](https://github.com/Arize-ai/openinference/issues/4413)) ([6f8332e](https://github.com/Arize-ai/openinference/commit/6f8332ebba39e401193f599c5e8b87b8a1707ff6))
+
+## [0.1.89](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-langchain-v0.1.88...python-openinference-instrumentation-langchain-v0.1.89) (2026-11-20)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.81 ([#4379](https://github.com/Arize-ai/openinference/issues/4379)) ([b9bd21e](https://github.com/Arize-ai/openinference/commit/b9bd21e3f07985a4d1d8ef195c2c536998e93bd0))
+
 ## [0.1.88](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-langchain-v0.1.87...python-openinference-instrumentation-langchain-v0.1.88) (2026-11-19)
 
 
