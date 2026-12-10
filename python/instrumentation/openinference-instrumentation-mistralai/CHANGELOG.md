@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.3.11](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.3.10...python-openinference-instrumentation-mistralai-v2.3.11) (2026-12-10)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.84 ([#4511](https://github.com/Arize-ai/openinference/issues/4511)) ([5537269](https://github.com/Arize-ai/openinference/commit/55372693447113b8db83834df23cfe21ed8cd01d))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.48 ([#4512](https://github.com/Arize-ai/openinference/issues/4512)) ([59465ac](https://github.com/Arize-ai/openinference/commit/59465ac9ba9a67bcea97eed490985a8fd8912bad))
+* **mistralai:** drop unset request parameters from invocation parameters ([#4262](https://github.com/Arize-ai/openinference/issues/4262)) ([a98b241](https://github.com/Arize-ai/openinference/commit/a98b24114287a2fee5ef578502fad43d1b6c2faf))
+* **mistralai:** emit chunked assistant content as content blocks ([#3761](https://github.com/Arize-ai/openinference/issues/3761)) ([98a2a03](https://github.com/Arize-ai/openinference/commit/98a2a03339a2698a30c320430d5d5544f058aa3b))
+
 ## [2.3.10](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.3.9...python-openinference-instrumentation-mistralai-v2.3.10) (2026-12-03)
 
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.1.85](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-v0.1.84...python-openinference-instrumentation-v0.1.85) (2026-12-10)
+
+
+### Bug Fixes
+
+* bump openinference-semantic-conventions minimum to &gt;=0.1.48 ([#4512](https://github.com/Arize-ai/openinference/issues/4512)) ([59465ac](https://github.com/Arize-ai/openinference/commit/59465ac9ba9a67bcea97eed490985a8fd8912bad))
+* **instrumentation:** keep span kind and replayed attributes on full spans with opentelemetry-sdk 1.46 ([#4650](https://github.com/Arize-ai/openinference/issues/4650)) ([a814b46](https://github.com/Arize-ai/openinference/commit/a814b466ad7852dd5e08970a5418beaac19a0804))
+* **instrumentation:** replay context and LLM identity attributes on span end ([#4518](https://github.com/Arize-ai/openinference/issues/4518)) ([b460d0b](https://github.com/Arize-ai/openinference/commit/b460d0b3612caf0d188a4d816e5f4403fcecc3a6))
+* **instrumentation:** stringify non-JSON mapping keys in safe_json_dumps ([#4517](https://github.com/Arize-ai/openinference/issues/4517)) ([c97f02c](https://github.com/Arize-ai/openinference/commit/c97f02c4130b051d244c269f61fd05ace0b92182))
+
 ## [0.1.84](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-v0.1.83...python-openinference-instrumentation-v0.1.84) (2026-12-03)
 
 

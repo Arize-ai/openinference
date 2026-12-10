@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.1.55](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-smolagents-v0.1.54...python-openinference-instrumentation-smolagents-v0.1.55) (2026-12-10)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.84 ([#4511](https://github.com/Arize-ai/openinference/issues/4511)) ([5537269](https://github.com/Arize-ai/openinference/commit/55372693447113b8db83834df23cfe21ed8cd01d))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.48 ([#4512](https://github.com/Arize-ai/openinference/issues/4512)) ([59465ac](https://github.com/Arize-ai/openinference/commit/59465ac9ba9a67bcea97eed490985a8fd8912bad))
+* **smolagents:** preserve error status and cleanup for failed runs ([#4350](https://github.com/Arize-ai/openinference/issues/4350)) ([087adf1](https://github.com/Arize-ai/openinference/commit/087adf13c5492901827dd40afe5674e77e37d3a5))
+* **smolagents:** record FinalAnswerStep output on streamed runs ([#4617](https://github.com/Arize-ai/openinference/issues/4617)) ([d57db2e](https://github.com/Arize-ai/openinference/commit/d57db2e00ee15047b3ff131c203ee7583854d410))
+
 ## [0.1.54](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-smolagents-v0.1.53...python-openinference-instrumentation-smolagents-v0.1.54) (2026-12-03)
 
 

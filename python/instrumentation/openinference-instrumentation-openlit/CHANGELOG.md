@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.30](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openlit-v0.1.29...python-openinference-instrumentation-openlit-v0.1.30) (2026-12-10)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.84 ([#4511](https://github.com/Arize-ai/openinference/issues/4511)) ([5537269](https://github.com/Arize-ai/openinference/commit/55372693447113b8db83834df23cfe21ed8cd01d))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.48 ([#4512](https://github.com/Arize-ai/openinference/issues/4512)) ([59465ac](https://github.com/Arize-ai/openinference/commit/59465ac9ba9a67bcea97eed490985a8fd8912bad))
+* **openlit:** map LLM spans from openlit 1.37+ and their cache and reasoning token counts ([#4200](https://github.com/Arize-ai/openinference/issues/4200)) ([a28c95c](https://github.com/Arize-ai/openinference/commit/a28c95c59154265680d11ec41e783f0b4d56dd2a))
+
 ## [0.1.29](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openlit-v0.1.28...python-openinference-instrumentation-openlit-v0.1.29) (2026-12-03)
 
 

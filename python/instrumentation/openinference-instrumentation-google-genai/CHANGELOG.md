@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.7.1](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-google-genai-v1.7.0...python-openinference-instrumentation-google-genai-v1.7.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.84 ([#4511](https://github.com/Arize-ai/openinference/issues/4511)) ([5537269](https://github.com/Arize-ai/openinference/commit/55372693447113b8db83834df23cfe21ed8cd01d))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.48 ([#4512](https://github.com/Arize-ai/openinference/issues/4512)) ([59465ac](https://github.com/Arize-ai/openinference/commit/59465ac9ba9a67bcea97eed490985a8fd8912bad))
+* **google-genai:** record tool call ids on output messages ([#4641](https://github.com/Arize-ai/openinference/issues/4641)) ([2944bb0](https://github.com/Arize-ai/openinference/commit/2944bb0e5b95a7e7f79ec023516c292ab36d374e))
+* **google-genai:** require openinference-semantic-conventions&gt;=0.1.48 and use the decision enums ([#4522](https://github.com/Arize-ai/openinference/issues/4522)) ([7a99087](https://github.com/Arize-ai/openinference/commit/7a990877230d9aa8140b4f6d56dfa9cdcc4e0874))
+* **google-genai:** stop double-counting cached tokens on interactions spans ([#4640](https://github.com/Arize-ai/openinference/issues/4640)) ([04081d6](https://github.com/Arize-ai/openinference/commit/04081d68d1b4cd203de7443643f248bf9b06249d))
+* **google-genai:** trace streams read with next() and anext() ([#4568](https://github.com/Arize-ai/openinference/issues/4568)) ([11ee09b](https://github.com/Arize-ai/openinference/commit/11ee09b496245f252e79622769ace05d32f26e64))
+
 ## [1.7.0](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-google-genai-v1.6.7...python-openinference-instrumentation-google-genai-v1.7.0) (2026-12-03)
 
 
