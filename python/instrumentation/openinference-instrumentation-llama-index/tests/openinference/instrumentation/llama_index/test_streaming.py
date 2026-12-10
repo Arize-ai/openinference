@@ -317,3 +317,70 @@ def test_streamed_llm_span_ends_after_stream_error(
     assert span.end_time >= llm.last_token_at
     exception = next(event for event in span.events if event.name == "exception")
     assert exception.timestamp <= span.end_time
+
+
+def test_openai_responses_token_counts_chat_and_stream_chat(
+    tracer_provider: trace_api.TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """OpenAIResponses records prompt/completion/total and cache/reasoning details for chat & stream_chat (#4575)."""
+    from unittest.mock import patch
+
+    from llama_index.core.base.llms.types import ChatMessage
+    from llama_index.llms.openai import OpenAIResponses
+    from openai.resources.responses import Responses
+    from openai.types.responses import Response, ResponseCompletedEvent
+
+    from openinference.semconv.trace import SpanAttributes
+
+    LlamaIndexInstrumentor().instrument(tracer_provider=tracer_provider)
+
+    response = Response.model_validate(
+        {
+            "id": "resp_1",
+            "created_at": 0,
+            "model": "gpt-5-mini",
+            "object": "response",
+            "output": [
+                {
+                    "id": "msg_1",
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": "Paris.", "annotations": []}],
+                }
+            ],
+            "parallel_tool_calls": True,
+            "tool_choice": "auto",
+            "tools": [],
+            "usage": {
+                "input_tokens": 1200,
+                "output_tokens": 980,
+                "total_tokens": 2180,
+                "input_tokens_details": {"cached_tokens": 1024, "cache_write_tokens": 128},
+                "output_tokens_details": {"reasoning_tokens": 900},
+            },
+        }
+    )
+    events = [
+        ResponseCompletedEvent(type="response.completed", response=response, sequence_number=0)
+    ]
+
+    llm = OpenAIResponses(model="gpt-5-mini", api_key="sk-fake")
+    messages = [ChatMessage(role="user", content="Capital of France?")]
+    with patch.object(Responses, "create", return_value=response):
+        llm.chat(messages)
+    with patch.object(Responses, "create", return_value=iter(events)):
+        for _ in llm.stream_chat(messages):
+            pass
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 2
+    for span in spans:
+        attrs = dict(span.attributes or {})
+        assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 1200
+        assert attrs[SpanAttributes.LLM_TOKEN_COUNT_COMPLETION] == 980
+        assert attrs[SpanAttributes.LLM_TOKEN_COUNT_TOTAL] == 2180
+        assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] == 1024
+        assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE] == 128
+        assert attrs[SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING] == 900

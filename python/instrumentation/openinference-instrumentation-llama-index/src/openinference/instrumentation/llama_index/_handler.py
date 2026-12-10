@@ -789,8 +789,23 @@ class _Span(BaseSpan):
         if additional_kwargs := getattr(response, "additional_kwargs", None):
             for k, v in _get_token_counts(additional_kwargs):
                 self[k] = v
+            if isinstance(additional_kwargs, Mapping) and (
+                nested_usage := additional_kwargs.get("usage")
+            ):
+                for k, v in _get_token_counts(nested_usage):
+                    self[k] = v
         if raw := getattr(response, "raw", None):
             usage = raw.get("usage") if isinstance(raw, Mapping) else getattr(raw, "usage", None)
+            if usage is None:
+                nested_response = (
+                    raw.get("response") if isinstance(raw, Mapping) else getattr(raw, "response", None)
+                )
+                if nested_response is not None:
+                    usage = (
+                        nested_response.get("usage")
+                        if isinstance(nested_response, Mapping)
+                        else getattr(nested_response, "usage", None)
+                    )
             if usage:
                 for k, v in _get_token_counts(usage):
                     self[k] = v
@@ -1347,6 +1362,34 @@ def _get_token_counts_impl(
             yield LLM_TOKEN_COUNT_PROMPT, input_tokens
         except BaseException:
             pass
+
+    if (input_tokens_details := get_value(usage, "input_tokens_details")) is not None:
+        if (cached_tokens := get_value(input_tokens_details, "cached_tokens")) is not None:
+            try:
+                yield LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ, int(cached_tokens)
+            except BaseException:
+                pass
+        if (cache_write_tokens := get_value(input_tokens_details, "cache_write_tokens")) is not None:
+            try:
+                yield LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE, int(cache_write_tokens)
+            except BaseException:
+                pass
+        if (audio_tokens := get_value(input_tokens_details, "audio_tokens")) is not None:
+            try:
+                yield LLM_TOKEN_COUNT_PROMPT_DETAILS_AUDIO, int(audio_tokens)
+            except BaseException:
+                pass
+    if (output_tokens_details := get_value(usage, "output_tokens_details")) is not None:
+        if (reasoning_tokens := get_value(output_tokens_details, "reasoning_tokens")) is not None:
+            try:
+                yield LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING, int(reasoning_tokens)
+            except BaseException:
+                pass
+        if (output_audio_tokens := get_value(output_tokens_details, "audio_tokens")) is not None:
+            try:
+                yield LLM_TOKEN_COUNT_COMPLETION_DETAILS_AUDIO, int(output_audio_tokens)
+            except BaseException:
+                pass
 
     # GoogleGenAI / VertexAI
     google_counts = {}
