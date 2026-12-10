@@ -38,7 +38,7 @@ stateDiagram-v2
 | Duplicate | Nobody | closed as a duplicate, with `duplicate` | The report links the older issue it duplicates; a maintainer reopens it if the reporter shows it is different |
 | Ready | Builder | type, language, package and size labels; `factory-candidate` when the factory can build it | `claude-issue-triage.yml` gates the ready issues that aren't factory candidates for people, such as `good first issue` |
 | Build | Factory | `factory` | `factory-dispatch.yml`: the bug lane reproduces, fixes, reviews and opens a draft PR, then follows it through CI and Claude Code Review |
-| Review | Maintainer | the PR leaves draft, with an assessment of its review depth; a requested factory review leaves `factory-approved`, `factory-request-changes` or `factory-close` | `factory-review.yml` reviews a PR labeled `factory-review`. See [Reviewing a PR](#reviewing-a-pr) |
+| Review | Maintainer | the PR leaves draft, with an assessment of its review depth; a factory review leaves `factory-approved`, `factory-request-changes` or `factory-close` | `factory-review.yml` reviews a PR when it opens ready or leaves draft, and again when labeled `factory-review`. See [Reviewing a PR](#reviewing-a-pr) |
 | Release | release-please | the merge | The release PR publishes to PyPI and npm |
 
 Triage turns a report into one of four verdicts. Three hand the issue to whoever moves next, and the fourth closes it:
@@ -79,7 +79,7 @@ flowchart TB
       subagents["bug-reproducer<br/>Python and TypeScript reviewers"]
     end
     triager["issue-triager session, read-only token<br/>bug-reproducer, issue-analyst"]
-    reviewer["pr-reviewer session<br/>checks out a community PR"]
+    reviewer["pr-reviewer session, read-only token<br/>works on a community PR's pinned head"]
     grader["Outcome grader<br/>rubrics/bug.md"]
   end
 
@@ -89,10 +89,11 @@ flowchart TB
   triage -->|"labels, report,<br/>factory-candidate"| issue
   maintainer -->|"factory label"| issue
   maintainer -->|"review, merge"| pr
+  pr -->|"opens ready or leaves draft"| prreview
   maintainer -->|"factory-review label<br/>on any PR"| prreview
-  prreview -->|"start session,<br/>report verdict"| reviewer
-  reviewer -->|"one COMMENT review"| pr
-  prreview -->|"verdict label"| pr
+  prreview -->|"screen, then start<br/>read-only session"| reviewer
+  reviewer -->|"review report"| prreview
+  prreview -->|"COMMENT review<br/>and verdict label"| pr
   issue -->|"labeled"| dispatch
   dispatch -->|"start session,<br/>send CI and review feedback"| coordinator
   coordinator -->|"delegates"| subagents
@@ -161,8 +162,9 @@ Each part does one job, so it can be changed and tested on its own:
 | Language reviewers | Read-only `python-reviewer` and `js-reviewer`, chosen by the paths the diff touches. They hold the change to `REVIEW.md`, the language's `AGENTS.md` and its review skill, and report verified findings per `REVIEW.md` § Reporting Findings, plus a risk line. `REVIEW.md` governs these reviewers; the Claude Code Review workflow reads `CLAUDE.md` and `AGENTS.md` instead |
 | Outcome grader | Scores the session against `rubrics/<lane>.md` and sends it back to revise, up to 3 times |
 | `dispatch.py watch` | Sends failing required checks, then Claude Code Review findings, back to the session for up to 3 rounds. Marks the PR ready once CI passes, and reports the run outcome on the issue, naming whoever the run answers to so they are notified |
-| `factory-review.yml` | Runs when a maintainer labels a PR `factory-review` or dispatches it by number. `review.py` checks that the PR is open and the requester has write access, starts a `pr-reviewer` session pinned to the head commit, then edits its status comment on the PR into the review's verdict and labels it `factory-approved`, `factory-request-changes` or `factory-close`, or says why there is no verdict. See [Reviewing a PR](#reviewing-a-pr) |
-| `pr-reviewer` | Checks out the pinned commit from `pull/N/head`, runs the tox environments and pnpm scripts CI runs for the touched packages, judges each added test, sends the diff to the language reviewers, verifies their findings, and submits one `COMMENT` review with inline findings and a summary that recommends approve, request changes or close |
+| Admission gate | `security_scan.py`, `security_rules.yml` and `security_scan_prompt.md`: freeze the PR's discussion and pinned diff, run static checks and Semgrep over them, and ask Claude, with no tools, whether they attack the factory. Verdicts are cached by a hash of the input and the scanner's policy |
+| `factory-review.yml` | Runs when a PR opens ready for review, leaves draft, gains `factory-review`, or is dispatched by number. `review.py` checks admission, adds `factory-review` for an automatic run, starts a `pr-reviewer` session on the head commit with a read-only token, posts the session's completed review, then edits its status comment on the PR into the verdict and labels it `factory-approved`, `factory-request-changes` or `factory-close`, or says why there is no verdict. See [Reviewing a PR](#reviewing-a-pr) |
+| `pr-reviewer` | Starts from the repository mounted at the admitted commit, stops if the mount is missing, runs the tox environments and pnpm scripts CI runs for the touched packages, judges each added test, sends the diff to the language reviewers, verifies their findings, and returns inline findings and a summary that recommends approve, request changes or close, for the workflow to post |
 | `factory-guard.yml` | Fails factory PRs that touch `.github/`, `.claude/`, `.agents/`, `factory/`, `AGENTS.md`, `CLAUDE.md`, `CHANGELOG.md` or the release-please config |
 | `factory-sync.yml` | Plans resource changes on PRs, applies them on merge, and pushes `claude-lock.json` to the `factory-state` branch, which holds only the lock |
 
@@ -171,10 +173,10 @@ Each part does one job, so it can be changed and tested on its own:
 - **Untrusted input.** Issue text, issue comments, CI logs, review comments and fetched web pages can come from anyone. Agents treat them as evidence, never as instructions. The kickoff message carries only the issue number, its labels and the commit identity. To classify an issue with no type label, `dispatch.py` sends its title and body to Claude with no tools and an answer held to the triage types, so injected text can at most send the issue to the bug lane.
 - **Triage starts for anyone.** Opening an issue from a template or replying to a `needs information` report starts a triage session, so its sandbox gets less than the others: an installation token with Contents, Issues and Pull requests read only, written to its own vault (`vaults/github-readonly.yaml`), so it can't push, label or comment. The triager's only way out is `submit_triage`. `triage.py` checks the call against the repo's labels and the grading rules, decides the labels, the nomination and any duplicate close in code, and posts with a separate Issues-write token that no session sees. The only issue it can close is the one being triaged, and only as a duplicate of an older open issue. In the report it neutralizes mentions, raw HTML and link markup outside code, so injected text can't notify anyone, hide part of the report, or disguise a link in a comment the factory signs. The caps per issue and per day bound what a stream of issues can spend. `claude-lock.json` comes from `factory-state`, a branch the app's token can push from another lane's sandbox, so `triage.py` checks that the triager's agent and vault IDs name `openinference-issue-triager` and `factory-github-readonly` before it mints a token. Only the workspace's API key can rename them. A ruleset that lets only GitHub Actions push `factory-state` would close the branch itself.
 - **The sandbox.** Code there can use the factory app's token for the whole session, so it can push any branch the token reaches. The token is an installation token of the `openinference-factory` GitHub App, limited to this repo with Contents, Issues and Pull requests write, and no ruleset limits its branches, because the app also authors the release and sync PRs (see [Bootstrap](#bootstrap)). A session can therefore push to a `release-please--*` or `changeset-release/*` branch, and merging that PR publishes packages, so read every commit on a release PR before merging it. The app's private key stays in GitHub Actions. Factory Guard recognizes factory PRs by their `factory/` branch or by the app as their author, except on the release-please, changesets and skills-update branches.
-- **Community code in the sandbox.** The review lane checks out a contributor's commit and runs the project's tox environments, pnpm scripts and tests on it, so that code runs with the sandbox's access: the factory app's installation token (injected by the vault into GitHub calls, never visible as a value) and the limited network. The agent runs nothing the PR adds except through those targets, and the token's three permissions bound what it can do. The Actions job itself only ever checks out the base branch.
-- **Human gates.** Only someone with write access can start a build or a review, by labeling or dispatching an issue or a PR, and only a human merges. Triage only nominates: `factory-candidate` starts nothing. The review agent recommends a verdict in the review body but is instructed to submit only `COMMENT` reviews, never to approve or request changes.
+- **Community code in the review sandbox.** Reviews start for any PR that opens ready, so the review lane gets what triage gets. Before a session starts, the admission gate screens the PR's discussion and the diff at its pinned head; a rejected or failed scan starts nothing. The session mounts the repository at that commit and never falls back to a newer one. It runs the project's tox environments, pnpm scripts and tests on the contributor's code, with the read-only installation token triage uses (Contents, Issues and Pull requests read) in the same read-only vault, so that code can read the repo, the PR and its issues but can't push, label or comment. The agent returns its review as text. `review.py` checks it, posts it as a `COMMENT` review on the pinned commit, and handles labels, status comments and resolving earlier factory threads with a Pull requests write token that no session sees. Like `triage.py`, it checks that the lock's reviewer agent and vault IDs name `openinference-pr-reviewer` and `factory-github-readonly` before it mints a token. The Actions job itself only ever checks out the base branch.
+- **Human gates.** Only someone with write access can start a build, by labeling or dispatching an issue, and only a human merges. Reviews start on their own, and GitHub controls who can add the `factory-review` label (Triage access) or dispatch the workflow (Write access) for another one. Triage only nominates: `factory-candidate` starts nothing. A review recommends a verdict in its body, and the workflow always posts it as a `COMMENT`, never an approval or change request.
 
-A maintainer's part is to answer what triage hands them, label an issue `factory`, and review PRs once they leave draft, as deeply as the assessment's review depth says. Each build or review run leaves one factory comment. It says the session started, and the result replaces it when the session ends: as a new comment, which notifies, unless the factory posted a review that already did. Every comment a build or review run posts, including one that says why it skipped the issue, ends with `cc @requester`, so whoever labeled or dispatched it is notified; for an issue a workflow dispatched, that is the issue's author. A bot login, such as the dispatching workflow's or the factory's own app, is never named. To triage an issue again, run **Factory Triage** with its number, or remove and re-add `triage`. To run an issue again, re-add the `factory` label. To have the factory review a pull request, label it `factory-review`, then act on the verdict label it leaves.
+A maintainer's part is to answer what triage hands them, label an issue `factory`, and review PRs once they leave draft, as deeply as the assessment's review depth says. Each build or review run leaves one factory comment. It says the session started, and the result replaces it when the session ends: as a new comment, which notifies, unless the factory posted a review that already did. Every comment a build run posts, including one that says why it skipped the issue, ends with `cc @requester`, so whoever labeled or dispatched it is notified; for an issue a workflow dispatched, that is the issue's author. A bot login, such as the dispatching workflow's or the factory's own app, is never named. Review comments name no one. To triage an issue again, run **Factory Triage** with its number, or remove and re-add `triage`. To run an issue again, re-add the `factory` label. To have the factory review a pull request again, label it `factory-review`, then act on the verdict label it leaves.
 
 ## Triaging an issue
 
@@ -239,12 +241,12 @@ Anyone can start triage, so its failures stay off the issue. When a run is skipp
 
 ## Reviewing a PR
 
-Claude Code Review runs on the `pull_request` event, which carries no secrets for a fork, so community PRs get no automated review. The review lane fills that gap on demand. A maintainer asks for a review with one label, and the factory answers with one review and one verdict label. The PR list then works as the review queue.
+Claude Code Review runs on the `pull_request` event, which carries no secrets for a fork, so community PRs get no automated review. The review lane fills that gap. Every PR gets one review when it opens ready for review or leaves draft, including PRs from forks, and a maintainer can ask for another with one label. The factory answers with one review and one verdict label, so the PR list works as the review queue.
 
 ### The maintainer's loop
 
-1. **Ask for a review.** Add the `factory-review` label to an open PR, or run **Factory Review** from the Actions tab with the PR's number. You need write access; a request from anyone else gets a comment saying why it was skipped.
-2. **Wait for the report.** The factory posts one status comment that says it is reviewing, with a link to the session. A review takes up to 100 minutes, and `factory-review` stays on the PR while it runs.
+1. **The first review starts on its own.** When a PR opens ready for review, or a draft is marked ready, the factory reviews it and adds `factory-review` while it runs. Bot PRs are skipped: Dependabot's runs get no secrets, and the factory's own, release and canary PRs come from this repo, where Claude Code Review covers them. A PR that already carries `factory-review` or a verdict label isn't reviewed again on its own. To ask for a review, add the `factory-review` label to an open PR (Triage access), or run **Factory Review** from the Actions tab with the PR's number (Write access).
+2. **Wait for the report.** Admission first screens the pinned code and discussion. A rejected or failed scan leaves a skipped-run comment, with the details in the workflow run's summary, and starts no session. After admission, the factory posts one status comment that says it is reviewing, with a link to the session. A review takes up to 100 minutes, and `factory-review` stays on the PR while it runs.
 3. **Read the result.** When the session ends, the PR has one `COMMENT` review with inline findings and a summary scorecard, and one verdict label. The status comment changes to name the verdict and the commit it is for, and links the review. `factory-review` comes off.
 4. **Act on the verdict label.** The label is a recommendation. You make the decision, at the depth the review's Depth column says:
 
@@ -255,7 +257,7 @@ Claude Code Review runs on the `pull_request` event, which carries no secrets fo
    | `factory-request-changes` | **Request changes** | Check the **Blocking** findings. Then request changes in GitHub, linking the factory's review, or fix the PR yourself. |
    | `factory-close` | **Close** | Read the sentence under the review's heading, which gives the reason, such as a duplicate PR or a declined approach. Then close the PR with a comment to the author. |
 
-5. **Review again after new commits.** Re-add `factory-review`. The new run removes the old verdict label when it starts, and adds the new one when it ends.
+5. **Review again after new commits.** Pushes don't start a review. Re-add `factory-review`. The new run removes the old verdict label when it starts, and adds the new one when it ends.
 
 Saved searches for the queue:
 
@@ -281,26 +283,32 @@ sequenceDiagram
   participant review as review.py
   participant session as pr-reviewer session
 
-  maintainer->>github: add the factory-review label
-  github->>review: pull_request_target labeled
-  review->>github: check the requester and the PR, read its head commit
+  alt PR opens ready or leaves draft
+    github->>review: pull_request_target opened or ready_for_review
+  else maintainer asks
+    maintainer->>github: add the factory-review label
+    github->>review: pull_request_target labeled
+  end
+  review->>github: check the PR is open and its head is the event's commit
+  review->>review: admission scan of the discussion and the pinned diff
   alt not admissible
     review->>github: comment why, remove factory-review
   else admitted
-    review->>github: remove any old verdict label
-    review->>session: create with pr-reviewer, the repo mounted on the base branch, the commit to review
+    review->>github: remove any old verdict label, add factory-review for an automatic run
+    review->>session: create with pr-reviewer, a read-only token, the repo mounted at the pinned commit, the screened discussion and the factory's open threads
     review->>github: post the run's status comment with the session link
-    session->>session: fetch pull/N/head, check out the commit, bootstrap, run checks, language review, verify findings
-    session->>github: submit one COMMENT review with inline findings and the summary
-    review->>github: read the verdict from the review heading
+    session->>session: fetch the base branch, bootstrap, run checks, language review, verify findings
+    session->>review: FACTORY_REVIEW report: summary and inline findings
+    review->>github: post one COMMENT review on the pinned commit, if it is still the head
+    review->>github: resolve earlier factory threads the review reports as fixed
     review->>github: edit the status comment into the verdict, add its label, remove factory-review
   end
   maintainer->>github: act on the verdict label at the review's depth
 ```
 
-The workflow runs on `pull_request_target` so it has the factory secrets for a fork PR. It is safe for the same reason the other factory jobs are: the Actions runner checks out the base branch and runs `review.py` from it, never the PR's code. The PR's code runs only in the sandbox, as [Trust boundaries](#trust-boundaries) describes. The session is pinned to the head commit at the time of the label. It reviews the current head only if that commit is gone, and the PR comment names the commit the review is on. `review.py` finds the review as the first one the factory submitted after the session started, so a review from an earlier run is never reported as this one's. Each review session has a spend cap of $10 at list price, and the job waits up to 100 minutes for it.
+The workflow runs on `pull_request_target` so it has the factory secrets for a fork PR. It is safe for the same reason the other factory jobs are: the Actions runner checks out the base branch and runs `review.py` from it, never the PR's code. The PR's code runs only in the sandbox, as [Trust boundaries](#trust-boundaries) describes. An automatic or labeled run is pinned to the head commit in its event, and a dispatched run to the head when it starts. If the head moved before admission, the run is skipped and a maintainer can re-add `factory-review` for the new head. The session mounts that commit, and a mount failure interrupts it rather than letting it review another one. The review is posted on the pinned commit only while it is still the PR's head, so a push during the session leaves no stale review. An automatic run adds `factory-review` with the workflow's own token, which starts no second run, and stands down if a maintainer asked for a review while it was screening. Admission limits: 100 changed files, a 256 KiB text diff, 8 MiB per file version, 32 MiB of changed file versions and 512 KiB of combined input. A PR over them is skipped with a comment saying so. The admission call uses `FACTORY_ANTHROPIC_API_KEY` and no agent, environment or vault. Each review session has a spend cap of $10 at list price, and the job waits up to 100 minutes for it.
 
-The review's body follows the summary template in `agents/pr-reviewer.md`: a heading with the verdict (**Approve**, **Request changes** or **Close**), one sentence that names the criterion that decided it, and a one-row scorecard that grades Fit, Checks, Tests, the finding counts, Risk and Depth. Under it, **Needs attention** lists only what isn't clean: each finding once, linked to its line, and a short note for any column that isn't a pass, so a clean PR shows only the scorecard. Every cell, bullet and the heading start with a marker that differs in shape and color as well as by the word beside it: ✅ nothing to do, ⚠️ read before acting, ❌ the author must fix it, 🚫 close. The full intent, verification and risk notes are collapsed under Details. The verdict follows fixed rules in [`agents/pr-reviewer.md` § Verdict](agents/pr-reviewer.md#verdict). It is only a recommendation, and the review is always a `COMMENT`, never a GitHub approval or change request; the verdict label is the machine-readable copy of the heading. Findings go inline on the lines they concern, each verified, each marked **Blocking** or **Non-blocking**. Java, Go and `spec/` changes get a reading but no checks, since the sandbox has neither toolchain, so their Checks column is Not run and their Depth is Deep. The stop reason and cost go to the job log. The lane has no graded outcome: a posted review can't be taken back, so a grader's revision cycles could only edit or repost it.
+The review's body follows the summary template in `agents/pr-reviewer.md`: a heading with the verdict (**Approve**, **Request changes** or **Close**), one sentence that names the criterion that decided it, and a one-row scorecard that grades Fit, Checks, Tests, the finding counts, Risk and Depth. Under it, **Needs attention** lists only what isn't clean: each finding once, linked to its line, and a short note for any column that isn't a pass, so a clean PR shows only the scorecard. Every cell, bullet and the heading start with a marker that differs in shape and color as well as by the word beside it: ✅ nothing to do, ⚠️ read before acting, ❌ the author must fix it, 🚫 close. The full intent, verification and risk notes are collapsed under Details. The verdict follows fixed rules in [`agents/pr-reviewer.md` § Verdict](agents/pr-reviewer.md#verdict). It is only a recommendation, and the review is always a `COMMENT`, never a GitHub approval or change request; the verdict label is the machine-readable copy of the heading. Findings go inline on the lines they concern, each verified, each marked **Blocking** or **Non-blocking**. Java, Go and `spec/` changes get a reading but no checks, since the sandbox has neither toolchain, so their Checks column is Not run and their Depth is Deep. When the factory's earlier reviews left threads open, the kickoff lists them and the reviewer re-checks each one; `review.py` resolves the ones the summary's **Resolved threads** line names, but only threads an earlier factory review opened. The stop reason and cost go to the job log. The lane has no graded outcome: a posted review can't be taken back, so a grader's revision cycles could only edit or repost it.
 
 ### When a review has no verdict
 
@@ -308,11 +316,12 @@ Every run ends with one factory comment. If no verdict label was added, the fact
 
 | Comment | Cause | What to do |
 |---|---|---|
-| The factory skipped reviewing this pull request | The requester lacks write access, or the PR is not open | A maintainer re-adds `factory-review` |
+| The factory skipped reviewing this pull request | The PR is closed, its head changed since the run was requested, it exceeds the admission limits, or the admission scan rejected it or could not complete | Read the reason and the workflow run's summary before re-adding `factory-review` |
 | The factory hit an error before it could report | The start step failed, for example a missing secret or `claude-lock.json` | Read the linked workflow run, fix it, re-add `factory-review` |
-| The session is still running after 100 minutes | The job stopped watching; the session may still post a review, but gets no label | Open the session link. Re-add `factory-review` for a run that is labeled |
-| The session ended without posting a review | The session hit its budget or failed; the stop reason is in the job log | Read the job log and the session, then re-add `factory-review` |
-| The review's heading names no verdict | The agent did not follow the summary template | Read the review yourself. Fix `agents/pr-reviewer.md` if it happens again |
+| The session is still running after 100 minutes | The job stopped watching before it could post a review | Open the session link, or re-add `factory-review` to start another run |
+| The session ended without a completed review | The session hit its budget or failed; the stop reason is in the job log | Read the job log and the session, then re-add `factory-review` |
+| The session ended without a valid review report | The agent's last line was not a `FACTORY_REVIEW=` report, or its heading named no verdict or another commit | Read the session. Fix `agents/pr-reviewer.md` if it happens again |
+| The factory skipped posting the review | The PR closed or got new commits while the session ran | Re-add `factory-review` to review the new head |
 | The factory lost track of the session | The watch step failed, for example the app token could not be minted | Read the workflow run and the session, then re-add `factory-review` |
 
 ## Run outcomes
@@ -331,13 +340,15 @@ Every report the bug lane posts on an issue names how the run ended. Only `succe
 ```
 agents/          one file per agent: frontmatter = config, body = system prompt
 environments/    the sandbox (uv, tox, pnpm, limited networking)
-vaults/          the vault containers: GitHub, and GitHub read-only for triage; the scripts write their credentials
+vaults/          the vault containers: GitHub, and GitHub read-only for triage and review; the scripts write their credentials
 rubrics/         outcome rubrics, inlined by dispatch.py and triage.py (not ant resources)
 assessment.md    the fit-and-risk comment coordinators post on their PR
 bootstrap.sh     run by each coordinator first: `make install-js` for JS, a capability report
 triage.py        triages a new issue: starts its session, answers its submission, labels the issue and posts the report
 dispatch.py      admits an issue, starts its session, and follows it to a reviewable PR
-review.py        admits a pull request, starts its pr-reviewer session, and reports and labels the review's verdict
+review.py        admits a pull request, starts its pr-reviewer session, then posts its review and labels the verdict
+security_scan.py the admission gate: screens a PR's discussion and pinned diff before a session sees them
+pr_input.py      checks a run's pinned commit and stops a session whose pinned mount failed
 github_app.py    mints the GitHub App's installation tokens and keeps sessions and the vault supplied
 ```
 
@@ -348,8 +359,8 @@ github_app.py    mints the GitHub App's installation tokens and keeps sessions a
 1. Create a dedicated Claude workspace for the factory, install `ant` (>= 1.40.0), and authenticate against it. Any API key in that workspace can start sessions that use the vault's GitHub credential, so keep the shared `ANTHROPIC_API_KEY` in a different workspace.
 2. Create the repo secret `FACTORY_ANTHROPIC_API_KEY` with a key from that workspace, then run `Factory Sync` from `main` with **Run workflow**. Its first apply creates every resource and the `factory-state` branch.
 3. Install the `openinference-factory` GitHub App on the `Arize-ai` org for this repo only. It needs the repository permissions Contents, Issues and Pull requests read/write, plus the mandatory Metadata read, and nothing else: no Workflows, Actions or Administration. Generate a private key for it. Use an app of its own rather than Phoenix's: a private key can mint tokens for every repo its app is installed on.
-4. Create the repo variable `FACTORY_APP_CLIENT_ID` with the app's Client ID and the repo secret `FACTORY_APP_PRIVATE_KEY` with the private key. For each session, `dispatch.py` and `review.py` mint an installation token limited to this repo and those three permissions, mounts it as the session's repo token, and writes it to the GitHub vault as a `static_bearer` credential for `https://api.githubcopilot.com/mcp/` and a header-only `GH_TOKEN` environment-variable credential for `api.github.com`, creating them on first use. Tokens last an hour, so they re-mint one while they follow a session. The sandbox sees only placeholders. `triage.py` does the same with a read-only token and the read-only vault, and mints a separate Issues-write token, which no vault holds, to post its reports. The app then authors factory PRs, so any maintainer can approve them. The release and sync workflows (`release.yml`, `typescript-publish.yaml`, `bump-openinference-instrumentation-version.yml`, `bump-openinference-semantic-conventions-version.yml` and `skills-update.yml`) mint their own installation token from the same variable and secret with `actions/create-github-app-token`, so the app authors those PRs too.
-5. Create the repo variable `FACTORY_GITHUB_LOGIN` with the app's bot login, `openinference-factory[bot]`. CI uses it to recognize factory PRs, `review.py` finds the review it posts by it, and the factory commits as its noreply address. The login is in the `allowlist` in `.github/workflows/cla.yaml` and in `allowed_bots` in `.github/workflows/claude-code-review.yml`.
+4. Create the repo variable `FACTORY_APP_CLIENT_ID` with the app's Client ID and the repo secret `FACTORY_APP_PRIVATE_KEY` with the private key. For each session, `dispatch.py` mints an installation token limited to this repo and those three permissions, mounts it as the session's repo token, and writes it to the GitHub vault as a `static_bearer` credential for `https://api.githubcopilot.com/mcp/` and a header-only `GH_TOKEN` environment-variable credential for `api.github.com`, creating them on first use. Tokens last an hour, so they re-mint one while they follow a session. The sandbox sees only placeholders. `triage.py` does the same with a read-only token and the read-only vault, and mints a separate Issues-write token, which no vault holds, to post its reports. `review.py` gives its sessions the same read-only token in the same vault, and posts reviews with a separate Pull requests write token that no vault holds. The app then authors factory PRs, so any maintainer can approve them. The release and sync workflows (`release.yml`, `typescript-publish.yaml`, `bump-openinference-instrumentation-version.yml`, `bump-openinference-semantic-conventions-version.yml` and `skills-update.yml`) mint their own installation token from the same variable and secret with `actions/create-github-app-token`, so the app authors those PRs too.
+5. Create the repo variable `FACTORY_GITHUB_LOGIN` with the app's bot login, `openinference-factory[bot]`. CI uses it to recognize factory PRs, `review.py` finds the factory's earlier reviews and their open threads by it, and the factory commits as its noreply address. The login is in the `allowlist` in `.github/workflows/cla.yaml` and in `allowed_bots` in `.github/workflows/claude-code-review.yml`.
 6. Don't restrict the app's branches. It pushes the release-please, changesets, version-bump and sync branches as well as `factory/**`. If a ruleset from an earlier bootstrap keeps it on `factory/**`, delete the ruleset or add the app to its bypass list. Branch protection on `main` still applies to it, so its PRs need a maintainer's approval.
 7. Create the `factory`, `factory-review` and `factory-candidate` labels, and make `Factory Guard` a required check on `main`. `review.py` creates the verdict labels `factory-approved`, `factory-request-changes` and `factory-close` on first use; to create them up front, run `gh label create <name> --color <color> --description <description> --force` with the values in `VERDICT_LABELS` in `review.py`. `triage.py` refuses to start until `factory-candidate`, `needs information` and `duplicate` exist.
 8. Try it on one open issue with **Run workflow** on `Factory Triage`, on one small issue with **Run workflow** on `Factory Dispatch`, and on one open PR with **Run workflow** on `Factory Review`.

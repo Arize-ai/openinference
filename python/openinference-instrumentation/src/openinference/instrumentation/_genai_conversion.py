@@ -33,6 +33,7 @@ from ._genai_attributes import (
     GenAIRoleValues,
     GenAIToolTypeValues,
 )
+from .config import REDACTED_VALUE
 from .helpers import safe_json_dumps
 
 _DATA_URL_PATTERN = re.compile(r"^data:(?P<mime>[^;]+);base64,(?P<content>.+)$")
@@ -116,7 +117,7 @@ def get_genai_usage_attributes(
         ),
         (
             SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE,
-            GenAIAttributes.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS,
+            GenAIAttributes.GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS,
         ),
     ):
         value = attributes.get(oi_key)
@@ -138,7 +139,7 @@ def get_genai_message_attributes(
         _output_messages if _output_messages is not None else _get_output_messages(attributes)
     )
 
-    # `any`-typed OTel GenAI attrs are JSON-string-encoded on spans per semconv v1.41.1;
+    # `any`-typed OTel GenAI attrs are JSON-string-encoded on spans per the GenAI semconv;
     # span attribute values can't be nested structures.
     if input_messages:
         genai_attributes[GenAIAttributes.GEN_AI_INPUT_MESSAGES] = safe_json_dumps(input_messages)
@@ -1027,6 +1028,20 @@ def _with_default_tool_type(tool_definition: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _get_tool_call_arguments(attributes: Mapping[str, AttributeValue]) -> Optional[str]:
+    input_value = attributes.get(SpanAttributes.INPUT_VALUE)
+    # tool_call.function.arguments holds only this call's arguments where a writer puts it on
+    # the tool span (ag2, agentspec). hide_inputs does not mask it, so it is skipped once
+    # input.value has been redacted.
+    call_arguments = attributes.get(ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON)
+    if call_arguments is not None and input_value != REDACTED_VALUE:
+        return _serialize_jsonish_attribute_value(call_arguments)
+
+    # A JSON object in input.value holds the arguments of this call. tool.parameters is the
+    # tool's definition for most writers, so it is read only when input.value has no object.
+    input_arguments = _maybe_parse_json(input_value)
+    if isinstance(input_arguments, Mapping):
+        return safe_json_dumps(input_arguments)
+
     if SpanAttributes.TOOL_PARAMETERS in attributes:
         return _serialize_jsonish_attribute_value(attributes[SpanAttributes.TOOL_PARAMETERS])
 
@@ -1267,7 +1282,7 @@ def _coerce_string_sequence(value: Any) -> Optional[Tuple[str, ...]]:
 _PARAMETER_MAPPINGS: Tuple[Tuple[str, Tuple[str, ...], Any], ...] = (
     (GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE, ("temperature",), _coerce_float),
     (GenAIAttributes.GEN_AI_REQUEST_TOP_P, ("top_p",), _coerce_float),
-    (GenAIAttributes.GEN_AI_REQUEST_TOP_K, ("top_k",), _coerce_float),
+    (GenAIAttributes.GEN_AI_REQUEST_TOP_K, ("top_k",), _coerce_int),
     (
         GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS,
         ("max_tokens", "max_completion_tokens", "max_output_tokens"),
