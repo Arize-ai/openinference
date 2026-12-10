@@ -8,7 +8,6 @@ import pytest
 from agno.workflow.step import Step
 from agno.workflow.types import StepOutput
 from agno.workflow.workflow import Workflow
-from openinference.semconv.trace import SpanAttributes
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -18,6 +17,7 @@ from openinference.instrumentation.agno import AgnoInstrumentor
 from openinference.instrumentation.agno._workflow_wrapper import (
     _get_input_from_args,
 )
+from openinference.semconv.trace import SpanAttributes
 
 
 @pytest.mark.parametrize(
