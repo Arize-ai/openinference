@@ -1,5 +1,72 @@
 # @arizeai/openinference-instrumentation-anthropic
 
+## 1.0.9
+
+### Patch Changes
+
+- 2cf90a3: The instrumentor works in browser bundles, such as web apps and Electron renderer processes. Bundlers give these the browser build of `@opentelemetry/instrumentation`, which has no `enable()`, `disable()` or `isEnabled()`. The instrumentor now defines all three, so it no longer throws `enable is not a function` when it is constructed, and `isEnabled()` reports the same state in Node.js and in a browser bundle. Patch the SDK with `manuallyInstrument`.
+- Updated dependencies [2cf90a3]
+  - @arizeai/openinference-core@2.9.3
+
+## 1.0.8
+
+### Patch Changes
+
+- 0d1c599: End the LLM span of each streamed turn of an `@anthropic-ai/sdk` 1.x message thread, which streaming `beta.messages.toolRunner()` runs use. These spans end once the response headers arrive and carry the request attributes only: their status is left unset, and the output messages and token counts of the streamed reply are not recorded yet.
+
+## 1.0.7
+
+### Patch Changes
+
+- Updated dependencies [2d10c59]
+  - @arizeai/openinference-semantic-conventions@2.18.1
+  - @arizeai/openinference-core@2.9.2
+
+## 1.0.6
+
+### Patch Changes
+
+- Updated dependencies [15a4c5e]
+  - @arizeai/openinference-semantic-conventions@2.18.0
+  - @arizeai/openinference-core@2.9.1
+
+## 1.0.5
+
+### Patch Changes
+
+- Updated dependencies [5f72487]
+  - @arizeai/openinference-core@2.9.0
+
+## 1.0.4
+
+### Patch Changes
+
+- Updated dependencies [3154e2b]
+  - @arizeai/openinference-core@2.8.4
+  - @arizeai/openinference-semantic-conventions@2.17.1
+
+## 1.0.3
+
+### Patch Changes
+
+- Updated dependencies [7f295ae]
+  - @arizeai/openinference-semantic-conventions@2.17.0
+  - @arizeai/openinference-core@2.8.3
+
+## 1.0.2
+
+### Patch Changes
+
+- Updated dependencies [10bb8cc]
+  - @arizeai/openinference-semantic-conventions@2.16.0
+  - @arizeai/openinference-core@2.8.2
+
+## 1.0.1
+
+### Patch Changes
+
+- 7abd8ec: Stop `@anthropic-ai/sdk` >= 0.134.0 from adding a second span to each traced Messages call. The SDK now starts a span of its own for every API call, so `messages.create()`, `messages.stream()` and `countTokens()` (stable and beta) each exported an OpenInference LLM span and an SDK `anthropic.messages.*` span, and the `messages.stream()` span was not under the LLM span. A traced call now hands the SDK a non-recording span with the LLM span's context, so only the LLM span is recorded, the request still carries the trace context, and HTTP instrumentation spans nest under the LLM span. SDK calls that are not traced keep their spans.
+
 ## 1.0.0
 
 ### Major Changes

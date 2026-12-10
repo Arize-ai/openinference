@@ -307,6 +307,41 @@ describe("BedrockInstrumentation", () => {
           false,
         );
       });
+
+      it("should record the system prompt of an Amazon Nova request", async () => {
+        const novaModelId = "us.amazon.nova-micro-v1:0";
+        createNockMock(
+          {
+            output: { message: { role: "assistant", content: [{ text: "Hi." }] } },
+            stopReason: "end_turn",
+            usage: { inputTokens: 5, outputTokens: 2 },
+          },
+          novaModelId,
+        );
+        const client = createTestClient(false);
+        await client.send(
+          new InvokeModelCommand({
+            modelId: novaModelId,
+            body: JSON.stringify({
+              schemaVersion: "messages-v1",
+              system: [{ text: "Be brief." }, { text: "" }, { text: "Use plain words." }],
+              messages: [{ role: "user", content: [{ text: "Hi" }] }],
+              inferenceConfig: { maxTokens: TEST_MAX_TOKENS },
+            }),
+            contentType: "application/json",
+            accept: "application/json",
+          }),
+        );
+
+        const { attributes } = verifySpanBasics(spanExporter);
+        expect(attributes).toMatchObject({
+          "llm.input_messages.0.message.role": "system",
+          "llm.input_messages.0.message.content": "Be brief.\n\nUse plain words.",
+          "llm.input_messages.1.message.role": "user",
+          "llm.input_messages.1.message.contents.0.message_content.text": "Hi",
+        });
+        expect(attributes["llm.input_messages.2.message.role"]).toBeUndefined();
+      });
     });
     describe("Tool Calling", () => {
       it("should handle tool calling with function definitions", async () => {
@@ -1579,7 +1614,7 @@ In the year 2154, the world was on the brink of a new era of human-AI collaborat
   "llm.input_messages.0.message.contents.0.message_content.type": "text",
   "llm.input_messages.0.message.role": "user",
   "llm.invocation_parameters": "{"max_new_tokens":150,"temperature":0.7}",
-  "llm.model_name": "amazon",
+  "llm.model_name": "nova-micro-v1:0",
   "llm.output_messages.0.message.content": "In the year 2145, humanity launched the starship *Odyssey* to explore the Andromeda Galaxy. After a decade of travel, the crew discovered a planet, Zeta-9, teeming with vibrant bioluminescent flora and strange, intelligent creatures. The explorers established a peaceful contact, sharing knowledge and technology. As they prepared to return home, the Zeta-9 inhabitants gifted them a crystal containing the planet's energy, a symbol of their newfound friendship. The *Odyssey* departed, leaving behind a legacy of unity among the stars.",
   "llm.output_messages.0.message.role": "assistant",
   "llm.provider": "aws",

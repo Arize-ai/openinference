@@ -19,12 +19,15 @@ import anyio
 from opentelemetry import context as context_api
 from opentelemetry import trace as trace_api
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
+from opentelemetry.semconv.attributes.server_attributes import SERVER_ADDRESS, SERVER_PORT
 from opentelemetry.trace import INVALID_SPAN
 from opentelemetry.util.types import AttributeValue
 from typing_extensions import TypeAlias
 
 from openinference.instrumentation import (
+    TraceConfig,
     get_attributes_from_context,
+    get_current_trace_config,
     infer_llm_provider_from_host,
 )
 from openinference.instrumentation.openai._image_utils import (
@@ -49,7 +52,9 @@ from openinference.instrumentation.openai._utils import (
     _as_output_attributes,
     _finish_tracing,
     _get_decision_type,
+    _get_failed_response_status,
     _io_value_and_type,
+    _without_generated_image_results,
 )
 from openinference.instrumentation.openai._with_span import _WithSpan
 from openinference.semconv.trace import (
@@ -73,6 +78,11 @@ class _WithTracer(ABC):
     def __init__(self, tracer: trace_api.Tracer, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._tracer = tracer
+
+    def _current_trace_config(self) -> Optional[TraceConfig]:
+        """The tracer's config with any active ``using_trace_config`` override applied."""
+        config = getattr(self._tracer, "_self_config", None)
+        return get_current_trace_config(config) if isinstance(config, TraceConfig) else None
 
     @contextmanager
     def _start_as_current_span(
@@ -171,11 +181,17 @@ class _WithOpenAI(ABC):
             or not isinstance(host, str)
         ):
             return
+        # The host is recorded for every call, so a span shows which endpoint it went to
+        # (e.g. a gateway or self-hosted proxy) even when no provider can be inferred from it.
+        # Only the host and port are recorded: the path and query can carry tenant identifiers.
+        yield SERVER_ADDRESS, host
+        if port := _get_port(base_url):
+            yield SERVER_PORT, port
         if provider := infer_llm_provider_from_host(host):
             # DECISION spans identify the model under `decision.*` rather than `llm.*`, so
             # decision model usage is not counted as LLM usage. The well-known values are
             # shared between the two namespaces, so the inferred value carries over as is.
-            # See https://github.com/Arize-ai/openinference/blob/main/spec/decision_spans.md
+            # See https://github.com/Arize-ai/openinference/blob/main/spec/spans/decision.md
             if self._is_decision(cast_to):
                 yield SpanAttributes.DECISION_PROVIDER, provider.value
             else:
@@ -197,8 +213,8 @@ class _WithOpenAI(ABC):
         try:
             # Get the configuration from the tracer to check image hiding settings
             if TYPE_CHECKING:
-                assert hasattr(self, "_tracer")
-            config = getattr(getattr(self, "_tracer", None), "_self_config", None)
+                assert isinstance(self, _WithTracer)
+            config = self._current_trace_config()
 
             # Apply image redaction if configured
             hide_inputs = bool(config and getattr(config, "hide_inputs", False))
@@ -215,7 +231,9 @@ class _WithOpenAI(ABC):
             else:
                 processed_params = dict(request_parameters)
 
-            yield from _as_input_attributes(_io_value_and_type(processed_params))
+            yield from _as_input_attributes(
+                _io_value_and_type(_without_generated_image_results(processed_params))
+            )
             if (
                 extract_image_files
                 and cast_to is self._openai.types.ImagesResponse
@@ -344,14 +362,15 @@ class _WithOpenAI(ABC):
                 # Not parsed (e.g. binary audio, which is left unread so it stays streamed).
                 with_span.finish_tracing(status=trace_api.Status(trace_api.StatusCode.OK))
                 return response
+        response_attributes = _ResponseAttributes(
+            request_parameters=request_parameters,
+            response=parsed,
+            response_attributes_extractor=self._response_attributes_extractor,
+        )
         _finish_tracing(
-            status=trace_api.Status(status_code=trace_api.StatusCode.OK),
+            status=response_attributes.get_status(),
             with_span=with_span,
-            has_attributes=_ResponseAttributes(
-                request_parameters=request_parameters,
-                response=parsed,
-                response_attributes_extractor=self._response_attributes_extractor,
-            ),
+            has_attributes=response_attributes,
         )
         return response
 
@@ -440,7 +459,7 @@ class _AsyncRequest(_WithTracer, _WithOpenAI):
             logger.exception("Failed to parse request args")
             return await wrapped(*args, **kwargs)
         image_file_attributes: Optional[Tuple[Tuple[str, AttributeValue], ...]] = None
-        config = getattr(self._tracer, "_self_config", None)
+        config = self._current_trace_config()
         if cast_to is self._openai.types.ImagesResponse and not (
             config
             and (
@@ -531,6 +550,18 @@ def _finish_tracing_on_close(response: Any, stream: _Stream) -> None:
     response.close = close_and_finish
 
 
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _get_port(base_url: Any) -> Optional[int]:
+    """The base URL's port, or its scheme's default port when the URL leaves it out."""
+    port = getattr(base_url, "port", None)
+    if isinstance(port, int):
+        return port
+    scheme = getattr(base_url, "scheme", None)
+    return _DEFAULT_PORTS.get(scheme) if isinstance(scheme, str) else None
+
+
 def _parse_request_args(args: Tuple[type, Any]) -> Tuple[type, Mapping[str, Any], Any]:
     # We don't use `signature(request).bind()` because `request` could have been monkey-patched
     # (incorrectly) by others and the signature at runtime may not match the original.
@@ -576,6 +607,11 @@ class _ResponseAttributes:
         self._request_parameters = request_parameters
         self._response = response
         self._response_attributes_extractor = response_attributes_extractor
+
+    def get_status(self) -> trace_api.Status:
+        return _get_failed_response_status(self._response) or trace_api.Status(
+            status_code=trace_api.StatusCode.OK
+        )
 
     def get_attributes(self) -> Iterator[Tuple[str, AttributeValue]]:
         yield from _as_output_attributes(
