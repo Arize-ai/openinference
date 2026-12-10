@@ -2132,6 +2132,7 @@ def test_generate_content_with_automatic_tool_calling(
         f"{tool_call}.{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}": json.dumps(
             {"location": "San Francisco"}
         ),
+        f"{tool_call}.{ToolCallAttributes.TOOL_CALL_ID}": function_call_part.function_call.id,
         f"{tool_call}.{ToolCallAttributes.TOOL_CALL_REASONING_SIGNATURE}": base64.b64encode(
             function_call_part.thought_signature
         ).decode(),
@@ -2595,6 +2596,68 @@ def test_generate_content_with_mixed_text_and_function_response(
         assert attributes.get(key) == expected_value, (
             f"Attribute {key} does not match expected value"
         )
+
+
+@pytest.mark.parametrize("use_stream", [False, True])
+def test_response_function_calls_keep_their_ids(
+    use_stream: bool,
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    setup_google_genai_instrumentation: None,
+    mock_gemini_api: Any,
+) -> None:
+    calls = [
+        {"id": "call-paris", "name": "get_weather", "args": {"city": "Paris"}},
+        {"id": "call-rome", "name": "get_weather", "args": {"city": "Rome"}},
+    ]
+    if use_stream:
+        chunks = [
+            {"candidates": [{"content": {"role": "model", "parts": [{"functionCall": call}]}}]}
+            for call in calls
+        ]
+        chunks[-1]["candidates"][0]["finishReason"] = "STOP"
+        body = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks)
+        mock_gemini_api.post(
+            r"/v1/models/gemini-2\.5-flash:streamGenerateContent.*",
+            Response(200, text=body, headers={"content-type": "text/event-stream"}),
+        )
+    else:
+        mock_response = {
+            "candidates": [
+                {
+                    "content": {
+                        "role": "model",
+                        "parts": [{"functionCall": call} for call in calls],
+                    },
+                    "finishReason": "STOP",
+                }
+            ]
+        }
+        mock_gemini_api.post(
+            r"/v1/models/gemini-2\.5-flash:generateContent.*", Response(200, json=mock_response)
+        )
+
+    client = genai.Client(api_key="fake-key")
+    contents = "What's the weather in Paris and in Rome?"
+    if use_stream:
+        for _ in client.models.generate_content_stream(model="gemini-2.5-flash", contents=contents):
+            pass
+    else:
+        client.models.generate_content(model="gemini-2.5-flash", contents=contents)
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(spans[0].attributes or {})
+    tool_calls = f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_TOOL_CALLS}"
+    for index, call in enumerate(calls):
+        prefix = f"{tool_calls}.{index}"
+        assert attributes.get(f"{prefix}.{ToolCallAttributes.TOOL_CALL_ID}") == call["id"]
+        assert (
+            attributes.get(f"{prefix}.{ToolCallAttributes.TOOL_CALL_FUNCTION_NAME}") == call["name"]
+        )
+        assert attributes.get(
+            f"{prefix}.{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}"
+        ) == json.dumps(call["args"])
 
 
 def test_cancelled_generate_content_ends_span(

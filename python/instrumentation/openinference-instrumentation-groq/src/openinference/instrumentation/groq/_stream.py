@@ -309,7 +309,10 @@ class _Stream(ObjectProxy):  # type: ignore[misc,type-arg,unused-ignore]
             close = getattr(self.__wrapped__, "close", None)
             if callable(close):
                 close()
-        finally:
+        except BaseException as exception:
+            self._finish_error(exception)
+            raise
+        else:
             self._finish()
 
     def __del__(self) -> None:
@@ -406,7 +409,10 @@ class _AsyncStream(ObjectProxy):  # type: ignore[misc,type-arg,unused-ignore]
             close = getattr(self.__wrapped__, "close", None)
             if callable(close):
                 await close()
-        finally:
+        except BaseException as exception:
+            self._finish_error(exception)
+            raise
+        else:
             self._finish()
 
     def __del__(self) -> None:

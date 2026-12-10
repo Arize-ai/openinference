@@ -1,0 +1,82 @@
+name: Typescript Web CI
+
+# Runs each JS instrumentor whose SDK works in a browser bundle (a web app or an
+# Electron renderer process) in headless Chromium, under the browser build of
+# @opentelemetry/instrumentation that bundlers pick.
+# See js/testing/web-compat-check/README.md.
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+    # Allows you to run this workflow manually from the Actions tab
+    workflow_dispatch:
+
+# Least-privilege GITHUB_TOKEN: this workflow only needs to read the repo.
+permissions:
+    contents: read
+
+concurrency:
+    group: test-typescript-web-${{ github.head_ref }}
+    cancel-in-progress: true
+
+jobs:
+    changes:
+        name: Filter Changes
+        runs-on: ubuntu-latest
+        outputs:
+            diff: ${{ steps.filter.outputs.diff }}
+        steps:
+            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              with:
+                  persist-credentials: false
+            - uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
+              id: filter
+              with:
+                  filters: |
+                      diff:
+                        - ".github/workflows/typescript-web-CI.yaml"
+                        - "js/package.json"
+                        - "js/pnpm-lock.yaml"
+                        - "js/pnpm-workspace.yaml"
+                        - "js/tsconfig.*.json"
+                        - "js/packages/**/*.ts"
+                        - "js/packages/**/package.json"
+                        - "js/packages/**/tsconfig.*"
+                        - "js/testing/web-compat-check/**"
+
+    web:
+        name: Browser Bundle Instrumentation
+        needs: changes
+        if: ${{ needs.changes.outputs.diff == 'true' }}
+        runs-on: ubuntu-latest
+        env:
+            NODE_OPTIONS: "--max-old-space-size=8192"
+        steps:
+            - name: Checkout Repository
+              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              with:
+                  persist-credentials: false
+            - name: Set up Nodejs
+              uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+              with:
+                  node-version: 20
+            - name: Setup PNPM
+              uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+              with:
+                  version: 10.29.3
+            - name: Install Dependencies
+              working-directory: ./js
+              run: pnpm install --frozen-lockfile -r
+            - name: Pre-Build
+              working-directory: ./js
+              run: pnpm run -r prebuild
+            - name: Build
+              working-directory: ./js
+              run: pnpm run -r build
+            - name: Install Chromium
+              working-directory: ./js/testing/web-compat-check
+              run: pnpm run test:browser:install
+            - name: Test in Chromium
+              working-directory: ./js/testing/web-compat-check
+              run: pnpm run test:browser

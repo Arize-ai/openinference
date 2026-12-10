@@ -380,6 +380,11 @@ class _ResponseExtractor:
                                         f"{tc}.{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}",
                                         safe_json_dumps(function_args),
                                     )
+                                if function_call_id := function_call.get("id"):
+                                    yield (
+                                        f"{tc}.{ToolCallAttributes.TOOL_CALL_ID}",
+                                        function_call_id,
+                                    )
                                 if sig_str is not None:
                                     yield (
                                         f"{tc}.{ToolCallAttributes.TOOL_CALL_REASONING_SIGNATURE}",
