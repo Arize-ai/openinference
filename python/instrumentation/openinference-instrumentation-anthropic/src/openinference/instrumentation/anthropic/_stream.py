@@ -253,8 +253,6 @@ class _MessagesStream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,u
         except StopIteration:
             self._finish_tracing(status=trace_api.Status(status_code=trace_api.StatusCode.OK))
             raise
-        except GeneratorExit:
-            raise
         except BaseException as exception:
             self._with_span.record_exception(exception)
             self._finish_tracing(
@@ -272,8 +270,6 @@ class _MessagesStream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,u
             return item
         except StopAsyncIteration:
             self._finish_tracing(status=trace_api.Status(status_code=trace_api.StatusCode.OK))
-            raise
-        except GeneratorExit:
             raise
         except BaseException as exception:
             self._with_span.record_exception(exception)

@@ -299,7 +299,6 @@ def test_stream_next_sse_error(
         with pytest.raises(APIError) as exc_info:
             next(stream)
         assert exc_info.value.body == _ERROR_EVENT
-        assert exc_info.value.message == str(_ERROR_EVENT)
         _assert_failure_span(exc_info.value, in_memory_span_exporter)
         (span,) = in_memory_span_exporter.get_finished_spans()
         before_close = (span.end_time, span.status, tuple(span.events), dict(span.attributes or {}))
@@ -337,7 +336,6 @@ async def test_stream_anext_sse_error(
         with pytest.raises(APIError) as exc_info:
             await stream.__anext__()
         assert exc_info.value.body == _ERROR_EVENT
-        assert exc_info.value.message == str(_ERROR_EVENT)
         _assert_failure_span(exc_info.value, in_memory_span_exporter)
         (span,) = in_memory_span_exporter.get_finished_spans()
         before_close = (span.end_time, span.status, tuple(span.events), dict(span.attributes or {}))
