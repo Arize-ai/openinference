@@ -3,7 +3,9 @@ from importlib import import_module
 from typing import Any, Collection
 
 from opentelemetry import trace as trace_api
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
+from opentelemetry.instrumentation.instrumentor import (  # type: ignore[import-untyped,unused-ignore]
+    BaseInstrumentor,
+)
 from opentelemetry.instrumentation.utils import unwrap
 from wrapt import wrap_function_wrapper
 
@@ -16,7 +18,7 @@ logger.addHandler(logging.NullHandler())
 _instruments = ("cohere >= 5.13.0",)
 
 
-class CohereInstrumentor(BaseInstrumentor):  # type: ignore[misc]
+class CohereInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
     """An instrumentor for the Cohere Python client's v2 chat, embed, and rerank APIs."""
 
     __slots__ = ("_tracer",)

@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.9.0](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-agents-v2.8.7...python-openinference-instrumentation-openai-agents-v2.9.0) (2026-12-03)
+
+
+### Features
+
+* **instrumentation:** add using_trace_config for context-scoped TraceConfig overrides ([#4440](https://github.com/Arize-ai/openinference/issues/4440)) ([7c92ae3](https://github.com/Arize-ai/openinference/commit/7c92ae3f7066031fcb6fb296f30260d5e8424423))
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.83 ([#4429](https://github.com/Arize-ai/openinference/issues/4429)) ([1d6cf21](https://github.com/Arize-ai/openinference/commit/1d6cf21550b91f8d136db94d4bf81a50fbdc5c16))
+* keep response attributes on long openai-agents spans ([#4467](https://github.com/Arize-ai/openinference/issues/4467)) ([b4e0ac1](https://github.com/Arize-ai/openinference/commit/b4e0ac1bf4a9f4ef8af84c860c6a554b0d7cc420))
+* **openai-agents:** keep llm.model_name on long generation spans ([#4447](https://github.com/Arize-ai/openinference/issues/4447)) ([6be334d](https://github.com/Arize-ai/openinference/commit/6be334d209bd4bd8db9b3ec0140cb984bcf5ece9))
+* **openai-agents:** restart chat completions tool call indices for each message ([#4323](https://github.com/Arize-ai/openinference/issues/4323)) ([3281cf4](https://github.com/Arize-ai/openinference/commit/3281cf46ad5da060ae2b174f1cc3f604531a01b1))
+
 ## [2.8.7](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-agents-v2.8.6...python-openinference-instrumentation-openai-agents-v2.8.7) (2026-11-21)
 
 

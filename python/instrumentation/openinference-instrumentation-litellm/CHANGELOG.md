@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.62](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.61...python-openinference-instrumentation-litellm-v0.1.62) (2026-12-03)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.83 ([#4429](https://github.com/Arize-ai/openinference/issues/4429)) ([1d6cf21](https://github.com/Arize-ai/openinference/commit/1d6cf21550b91f8d136db94d4bf81a50fbdc5c16))
+* **litellm:** handle image_url given as a plain string ([#4479](https://github.com/Arize-ai/openinference/issues/4479)) ([3c992ae](https://github.com/Arize-ai/openinference/commit/3c992ae6a372fcfc0ee4745e1630cc354f4fe312))
+* **litellm:** map well-known LiteLLM providers to OpenInference llm.provider ([#4504](https://github.com/Arize-ai/openinference/issues/4504)) ([b056dba](https://github.com/Arize-ai/openinference/commit/b056dbae4b8cb846f3cb4c93acd4da501ffebdc5))
+
 ## [0.1.61](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.60...python-openinference-instrumentation-litellm-v0.1.61) (2026-11-21)
 
 

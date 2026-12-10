@@ -3,7 +3,9 @@ from typing import TYPE_CHECKING, Any, Callable, Collection, List, Optional
 from uuid import UUID
 
 from opentelemetry import trace as trace_api
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
+from opentelemetry.instrumentation.instrumentor import (  # type: ignore[attr-defined,unused-ignore]
+    BaseInstrumentor,
+)
 from opentelemetry.trace import Span
 from wrapt import wrap_function_wrapper
 
@@ -23,10 +25,15 @@ logger.addHandler(logging.NullHandler())
 _MODULE = "langchain_core"
 
 
-class LangChainInstrumentor(BaseInstrumentor):  # type: ignore
+class LangChainInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
     """
     An instrumentor for LangChain
     """
+
+    if TYPE_CHECKING:
+        # opentelemetry-instrumentation>=0.67b0 exposes BaseInstrumentor to type checkers, but
+        # its __new__ is unannotated, so mypy flags `LangChainInstrumentor()` as an untyped call.
+        def __init__(self) -> None: ...
 
     def instrumentation_dependencies(self) -> Collection[str]:
         return _instruments
