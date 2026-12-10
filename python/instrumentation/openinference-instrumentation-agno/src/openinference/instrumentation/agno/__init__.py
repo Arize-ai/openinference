@@ -1,7 +1,9 @@
 from typing import Any, Callable, Collection, List, Optional, Type
 
 from opentelemetry import trace as trace_api
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
+from opentelemetry.instrumentation.instrumentor import (  # type: ignore[import-untyped, unused-ignore]
+    BaseInstrumentor,
+)
 from wrapt import wrap_function_wrapper
 
 from openinference.instrumentation import (
@@ -62,7 +64,7 @@ def find_model_subclasses() -> List[Type[Any]]:
     return sorted_models
 
 
-class AgnoInstrumentor(BaseInstrumentor):  # type: ignore
+class AgnoInstrumentor(BaseInstrumentor):  # type: ignore[misc, unused-ignore]
     __slots__ = (
         "_original_run_method",
         "_original_run_stream_method",
@@ -88,6 +90,10 @@ class AgnoInstrumentor(BaseInstrumentor):  # type: ignore
         "_original_parallel_methods",
         "_tracer",
     )
+
+    # BaseInstrumentor.__new__ is untyped; a typed __init__ keeps construction type-checked.
+    def __init__(self) -> None:
+        super().__init__()
 
     def instrumentation_dependencies(self) -> Collection[str]:
         return _instruments
