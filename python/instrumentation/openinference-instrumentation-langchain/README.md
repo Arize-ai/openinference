@@ -114,6 +114,19 @@ print(completion)
 
 Visit the Phoenix app at `http://localhost:6006` to see the traces.
 
+## Composing with Other Instrumentation
+
+While the body of a LangChain run executes (a tool, a chat model or LLM call, a retriever, a `RunnableLambda`, a LangGraph node), the span of that run is the current OpenTelemetry span. Spans created inside it, whether by another instrumentor (e.g. `httpx`, `requests`, an LLM SDK) or by your own `tracer.start_as_current_span(...)`, are therefore children of the LangChain span:
+
+```
+fetch (TOOL)
+└── GET (httpx)
+```
+
+LangChain reports runs through callbacks, which may start and end a run in different threads or tasks, so the context is not attached there. Instead the instrumentor wraps the LangChain functions that execute a run, and attaches and detaches the context around that execution. This relies on LangChain internals; where one of them is missing in the installed version, that boundary is skipped and spans created inside it fall back to the enclosing span.
+
+Before Python 3.11, asyncio tasks cannot be given a context, so coroutines that LangChain or LangGraph schedule as tasks (e.g. async LangGraph nodes) do not see the span, just as they do not see LangChain's own config.
+
 ## More Info
 
 * [More info on OpenInference and Phoenix](https://docs.arize.com/phoenix)

@@ -13,3 +13,4 @@ portpicker
 starlette
 uvicorn
 vcrpy
+opentelemetry-instrumentation-httpx
