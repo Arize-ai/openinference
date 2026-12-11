@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.3.12](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.3.11...python-openinference-instrumentation-mistralai-v2.3.12) (2026-12-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.85 ([#4657](https://github.com/Arize-ai/openinference/issues/4657)) ([1ea1231](https://github.com/Arize-ai/openinference/commit/1ea1231bdb29fbbbf7e11c79a92e1d5c2bceec1c))
+
 ## [2.3.11](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.3.10...python-openinference-instrumentation-mistralai-v2.3.11) (2026-12-10)
 
 

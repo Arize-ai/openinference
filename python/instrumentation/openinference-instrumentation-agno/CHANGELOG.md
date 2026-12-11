@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.8](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.2.7...python-openinference-instrumentation-agno-v1.2.8) (2026-12-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.85 ([#4657](https://github.com/Arize-ai/openinference/issues/4657)) ([1ea1231](https://github.com/Arize-ai/openinference/commit/1ea1231bdb29fbbbf7e11c79a92e1d5c2bceec1c))
+
 ## [1.2.7](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.2.6...python-openinference-instrumentation-agno-v1.2.7) (2026-12-10)
 
 
