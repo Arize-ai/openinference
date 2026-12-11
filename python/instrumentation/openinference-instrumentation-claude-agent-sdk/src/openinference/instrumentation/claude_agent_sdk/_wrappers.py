@@ -8,6 +8,15 @@ from collections.abc import Mapping as MappingABC
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Tuple
 
 import opentelemetry.context as context_api
+from opentelemetry import trace as trace_api
+
+from openinference.instrumentation import (
+    get_attributes_from_context,
+    get_input_attributes,
+    get_output_attributes,
+    get_tool_attributes,
+    safe_json_dumps,
+)
 from openinference.semconv.trace import (
     MessageAttributes,
     MessageContentAttributes,
@@ -17,15 +26,6 @@ from openinference.semconv.trace import (
     OpenInferenceSpanKindValues,
     SpanAttributes,
     ToolCallAttributes,
-)
-from opentelemetry import trace as trace_api
-
-from openinference.instrumentation import (
-    get_attributes_from_context,
-    get_input_attributes,
-    get_output_attributes,
-    get_tool_attributes,
-    safe_json_dumps,
 )
 
 if TYPE_CHECKING:

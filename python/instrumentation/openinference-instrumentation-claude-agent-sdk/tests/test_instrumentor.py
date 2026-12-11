@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import inspect
 import json
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import Any, Callable
 
@@ -295,6 +295,99 @@ async def test_query_uses_per_turn_message_usage_instead_of_session_totals(
     subagent_attributes = dict(subagent_span.attributes or {})
     assert subagent_attributes[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 1000
     assert SpanAttributes.LLM_COST_TOTAL not in subagent_attributes
+
+
+@pytest.mark.parametrize("entrypoint", ["query", "receive_response"])
+@pytest.mark.parametrize(
+    "root_message",
+    ["assistant", "init", "subagent_only"],
+)
+@pytest.mark.asyncio
+async def test_session_model_usage_preserves_only_assistant_models(
+    entrypoint: str,
+    root_message: str,
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: Any,
+) -> None:
+    from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
+
+    from openinference.instrumentation import TraceConfig
+    from openinference.instrumentation.claude_agent_sdk._wrappers import (
+        _ClientReceiveResponseWrapper,
+        _QueryWrapper,
+    )
+
+    root_model = "claude-haiku-4-5"
+    child_model = "claude-sonnet-4-6"
+    session_model = "claude-opus-4-6"
+    session_usage: dict[str, Any] = {session_model: {"outputTokens": 400}}
+    messages: list[Any] = [
+        AssistantMessage(
+            content=[TextBlock(text="child reply")], model=child_model, parent_tool_use_id="task-1"
+        ),
+        {
+            "type": "result",
+            "subtype": "success",
+            "parent_tool_use_id": "task-1",
+            "result": "child done",
+            "model_usage": session_usage,
+        },
+    ]
+    if root_message == "assistant":
+        messages.insert(0, AssistantMessage(content=[TextBlock(text="reply")], model=root_model))
+    elif root_message == "init":
+        messages.insert(0, {"type": "system", "subtype": "init", "model": root_model})
+    messages.append(
+        ResultMessage(
+            subtype="success",
+            duration_ms=1,
+            duration_api_ms=1,
+            is_error=False,
+            num_turns=1,
+            session_id="session-1",
+            total_cost_usd=0.1,
+            usage={"input_tokens": 10, "output_tokens": 20},
+            result="done",
+            model_usage=session_usage,
+        )
+    )
+
+    async def message_stream(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        del args, kwargs
+        for message in messages:
+            yield message
+
+    tracer: Any = OITracer(tracer_provider.get_tracer(__name__), config=TraceConfig())
+    if entrypoint == "query":
+        async for _ in _QueryWrapper(tracer)(message_stream, None, (), {"prompt": "hello"}):
+            pass
+    else:
+
+        class Client:
+            pass
+
+        async for _ in _ClientReceiveResponseWrapper(tracer)(message_stream, Client(), (), {}):
+            pass
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 2
+    root_span_name = (
+        "ClaudeAgentSDK.query"
+        if entrypoint == "query"
+        else "ClaudeAgentSDK.ClaudeSDKClient.receive_response"
+    )
+    root = _span_by_name(spans, root_span_name)
+    child = _span_by_name(spans, "ClaudeAgentSDK.Subagent")
+    assert child.parent is not None
+    assert child.parent.span_id == root.context.span_id
+    root_attrs = dict(root.attributes or {})
+    child_attrs = dict(child.attributes or {})
+    assert root_attrs.pop(SpanAttributes.LLM_MODEL_NAME) == (
+        root_model if root_message == "assistant" else session_model
+    )
+    assert child_attrs.pop(SpanAttributes.LLM_MODEL_NAME) == child_model
+    assert root_attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == AGENT_KIND
+    assert child_attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == AGENT_KIND
 
 
 @pytest.mark.asyncio
