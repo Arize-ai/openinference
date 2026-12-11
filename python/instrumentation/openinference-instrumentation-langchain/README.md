@@ -125,6 +125,8 @@ fetch (TOOL)
 
 LangChain reports runs through callbacks, which may start and end a run in different threads or tasks, so the context is not attached there. Instead the instrumentor wraps the LangChain functions that execute a run, and attaches and detaches the context around that execution. This relies on LangChain internals; where one of them is missing in the installed version, that boundary is skipped and spans created inside it fall back to the enclosing span.
 
+[`examples/compose_with_other_instrumentors.py`](examples/compose_with_other_instrumentors.py) runs an agent with this instrumentor, the OpenInference OpenAI instrumentor and the OpenTelemetry httpx instrumentor together. It needs no API key.
+
 Before Python 3.11, asyncio tasks cannot be given a context, so coroutines that LangChain or LangGraph schedule as tasks (e.g. async LangGraph nodes) do not see the span, just as they do not see LangChain's own config.
 
 ## More Info
