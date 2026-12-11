@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.7.14](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-llama-index-v4.7.13...python-openinference-instrumentation-llama-index-v4.7.14) (2026-12-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.85 ([#4657](https://github.com/Arize-ai/openinference/issues/4657)) ([1ea1231](https://github.com/Arize-ai/openinference/commit/1ea1231bdb29fbbbf7e11c79a92e1d5c2bceec1c))
+
 ## [4.7.13](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-llama-index-v4.7.12...python-openinference-instrumentation-llama-index-v4.7.13) (2026-12-10)
 
 

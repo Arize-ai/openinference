@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.93](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-langchain-v0.1.92...python-openinference-instrumentation-langchain-v0.1.93) (2026-12-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.85 ([#4657](https://github.com/Arize-ai/openinference/issues/4657)) ([1ea1231](https://github.com/Arize-ai/openinference/commit/1ea1231bdb29fbbbf7e11c79a92e1d5c2bceec1c))
+* **langchain:** make the run span current while the run executes ([#4665](https://github.com/Arize-ai/openinference/issues/4665)) ([ca5c813](https://github.com/Arize-ai/openinference/commit/ca5c813302079ef9fac2599544b18d1ee857d69c))
+
 ## [0.1.92](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-langchain-v0.1.91...python-openinference-instrumentation-langchain-v0.1.92) (2026-12-10)
 
 

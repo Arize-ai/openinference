@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.86](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-v0.1.85...python-openinference-instrumentation-v0.1.86) (2026-12-11)
+
+
+### Features
+
+* **instrumentation:** add genai_semconv_only to emit gen_ai.* in place of OpenInference attributes ([#4526](https://github.com/Arize-ai/openinference/issues/4526)) ([8626d1e](https://github.com/Arize-ai/openinference/commit/8626d1e86c5c1171e33c82831f850cf51c839bb1))
+
+
+### Bug Fixes
+
+* **instrumentation:** map llm.response.model_name to gen_ai.response.model and omit unknown finish reasons ([#4402](https://github.com/Arize-ai/openinference/issues/4402)) ([c63d879](https://github.com/Arize-ai/openinference/commit/c63d879d4fe84ec7199797fee76da002c57e905e))
+
 ## [0.1.85](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-v0.1.84...python-openinference-instrumentation-v0.1.85) (2026-12-10)
 
 
