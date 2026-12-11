@@ -8,12 +8,14 @@ the other two are children of the LangChain span they were created in:
     ├── model [CHAIN]
     │   └── ChatOpenAI [LLM]              <- LangChain
     │       └── ChatCompletion [LLM]      <- OpenAI instrumentor
+    │           └── POST                  <- httpx instrumentor
     ├── tools [CHAIN]
     │   └── get_weather [TOOL]            <- LangChain
     │       └── GET                       <- httpx instrumentor
     └── model [CHAIN]
         └── ChatOpenAI [LLM]
             └── ChatCompletion [LLM]
+                └── POST
 
 It needs no API key: a local server stands in for both the OpenAI API and the weather service.
 
@@ -111,7 +113,14 @@ def main() -> None:
         response = httpx.get(f"{base_url}/weather", params={"city": city})
         return str(response.json()["conditions"])
 
-    model = ChatOpenAI(model="gpt-4o-mini", base_url=f"{base_url}/v1", api_key="not-needed")
+    model = ChatOpenAI(
+        model="gpt-4o-mini",
+        base_url=f"{base_url}/v1",
+        api_key="not-needed",
+        # From openai 3 the SDK sends through `httpx2` by default, which the httpx
+        # instrumentor does not patch. Passing an `httpx` client keeps the POST span.
+        http_client=httpx.Client(),
+    )
     agent = create_agent(model, tools=[get_weather])
     result = agent.invoke(
         {"messages": [{"role": "user", "content": "How is the weather in Paris?"}]}

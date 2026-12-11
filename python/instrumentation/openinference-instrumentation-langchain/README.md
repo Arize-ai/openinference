@@ -127,6 +127,8 @@ LangChain reports runs through callbacks, which may start and end a run in diffe
 
 [`examples/compose_with_other_instrumentors.py`](examples/compose_with_other_instrumentors.py) runs an agent with this instrumentor, the OpenInference OpenAI instrumentor and the OpenTelemetry httpx instrumentor together. It needs no API key.
 
+The OpenTelemetry httpx instrumentor only patches `httpx`. From `openai` 3 the OpenAI SDK sends through `httpx2` by default, so to get an HTTP span under a model call, give the model an `httpx` client: `ChatOpenAI(..., http_client=httpx.Client())`.
+
 Before Python 3.11, asyncio tasks cannot be given a context, so coroutines that LangChain or LangGraph schedule as tasks (e.g. async LangGraph nodes) do not see the span, just as they do not see LangChain's own config.
 
 ## More Info
