@@ -1488,11 +1488,36 @@ async def test_asynchronous_stream_records_chunks_after_first_choice_finishes(
     span = spans[0]
     assert span.status.status_code == trace_api.StatusCode.OK
     attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
-    assert attributes[f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}"] == "France"
-    assert attributes[f"{LLM_OUTPUT_MESSAGES}.1.{MESSAGE_CONTENT}"] == "France won"
-    assert attributes[LLM_TOKEN_COUNT_PROMPT] == 12
-    assert attributes[LLM_TOKEN_COUNT_COMPLETION] == 3
-    assert attributes[LLM_TOKEN_COUNT_TOTAL] == 15
+    assert attributes.pop(OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.LLM.value
+    assert isinstance(attributes.pop(INPUT_VALUE), str)
+    assert (
+        OpenInferenceMimeTypeValues(attributes.pop(INPUT_MIME_TYPE))
+        == OpenInferenceMimeTypeValues.JSON
+    )
+    assert isinstance(invocation_parameters_str := attributes.pop(LLM_INVOCATION_PARAMETERS), str)
+    assert json.loads(invocation_parameters_str)["n"] == 2
+    assert attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "user"
+    assert (
+        attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_CONTENT}")
+        == "Who won the World Cup in 2018?"
+    )
+    assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
+    assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}") == "France"
+    assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.1.{MESSAGE_ROLE}") == "assistant"
+    assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.1.{MESSAGE_CONTENT}") == "France won"
+    assert isinstance(attributes.pop(OUTPUT_VALUE), str)
+    assert (
+        OpenInferenceMimeTypeValues(attributes.pop(OUTPUT_MIME_TYPE))
+        == OpenInferenceMimeTypeValues.JSON
+    )
+    assert attributes.pop(LLM_TOKEN_COUNT_PROMPT) == 12
+    assert attributes.pop(LLM_TOKEN_COUNT_COMPLETION) == 3
+    assert attributes.pop(LLM_TOKEN_COUNT_TOTAL) == 15
+    assert attributes.pop(LLM_MODEL_NAME, None) == "mistral-small-latest"
+    assert attributes.pop(LLM_FINISH_REASON, None) == "stop"
+    assert attributes.pop(LLM_PROVIDER, None) == OpenInferenceLLMProviderValues.MISTRALAI.value
+    assert attributes.pop(LLM_SYSTEM, None) == OpenInferenceLLMSystemValues.MISTRALAI.value
+    assert not attributes
 
 
 @pytest.mark.parametrize(
