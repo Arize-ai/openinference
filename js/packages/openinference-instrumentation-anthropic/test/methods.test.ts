@@ -190,120 +190,168 @@ describe("AnthropicInstrumentation - other Messages methods", () => {
       vi.unstubAllEnvs();
     });
 
-    it("records the output of a streamed turn", async () => {
-      const client = new Anthropic({
-        apiKey: "fake-api-key",
-        fetch: async () =>
-          new Response(
-            toSSE([
-              messageStart(),
-              { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-              {
-                type: "content_block_delta",
-                index: 0,
-                delta: { type: "text_delta", text: "It is sunny." },
-              },
-              { type: "content_block_stop", index: 0 },
-              messageDelta(),
-              { type: "message_stop" },
-            ]),
-            { status: 200, headers: { "content-type": "text/event-stream" } },
-          ),
+    const sunnyEvents: StreamEvent[] = [
+      messageStart(),
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "It is" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: " sunny." } },
+      { type: "content_block_stop", index: 0 },
+      messageDelta(),
+      { type: "message_stop" },
+    ];
+
+    function sseResponse(body: string | ReadableStream<Uint8Array>) {
+      return new Response(body, {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
       });
-      const thread = client.beta.messages.thread({
+    }
+
+    /**
+     * A `fetch` whose body sends one event per read, so a turn can be left
+     * before the body ends, and fails when the request is aborted, as a real
+     * connection does.
+     */
+    const eventPerReadFetch: typeof fetch = async (_url, init) => {
+      const encoder = new TextEncoder();
+      let next = 0;
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          init?.signal?.addEventListener("abort", () => controller.error(init.signal?.reason));
+        },
+        pull(controller) {
+          if (next < sunnyEvents.length) {
+            controller.enqueue(encoder.encode(toSSE([sunnyEvents[next++]])));
+          } else {
+            controller.close();
+          }
+        },
+      });
+      return sseResponse(body);
+    };
+
+    function createThread(fetch: typeof fetch) {
+      const client = new Anthropic({ apiKey: "fake-api-key", maxRetries: 0, fetch });
+      return client.beta.messages.thread({
         model: request.model,
         max_tokens: request.max_tokens,
       });
+    }
+
+    function getLLMSpan() {
+      const [llm] = byKind(memoryExporter.getFinishedSpans(), OpenInferenceSpanKind.LLM);
+      return llm;
+    }
+
+    const outputText = `${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_CONTENTS}.0.${MESSAGE_CONTENT_TEXT}`;
+
+    it("records the output of a streamed turn", async () => {
+      const thread = createThread(async () => sseResponse(toSSE(sunnyEvents)));
 
       const reply = await thread.stream(request.messages).finalMessage();
       expect(reply.content[0]).toMatchObject({ type: "text", text: "It is sunny." });
 
       await waitForSpans(1);
-      const [llm] = byKind(memoryExporter.getFinishedSpans(), OpenInferenceSpanKind.LLM);
+      const llm = getLLMSpan();
       expect(llm.status.code).toBe(SpanStatusCode.OK);
       expect(llm.attributes[LLM_MODEL_NAME]).toBe("claude-sonnet-4-6");
-      expect(
-        llm.attributes[`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_CONTENTS}.0.${MESSAGE_CONTENT_TEXT}`],
-      ).toBe("It is sunny.");
+      expect(llm.attributes[outputText]).toBe("It is sunny.");
       expect(llm.attributes[LLM_TOKEN_COUNT_PROMPT]).toBe(10);
       expect(llm.attributes[LLM_TOKEN_COUNT_TOTAL]).toBe(15);
     });
 
-    it("records an error event in a streamed turn", async () => {
-      const client = new Anthropic({
-        apiKey: "fake-api-key",
-        maxRetries: 0,
-        fetch: async () =>
-          new Response(
-            toSSE([
-              messageStart(),
-              { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-              {
-                type: "content_block_delta",
-                index: 0,
-                delta: { type: "text_delta", text: "It is" },
-              },
-              { type: "error", error: { type: "overloaded_error", message: "Overloaded" } },
-            ]),
-            { status: 200, headers: { "content-type": "text/event-stream" } },
-          ),
-      });
-      const thread = client.beta.messages.thread({
-        model: request.model,
-        max_tokens: request.max_tokens,
-      });
+    it("records an error event in a streamed turn as the SDK throws it", async () => {
+      const thread = createThread(async () =>
+        sseResponse(
+          toSSE([
+            ...sunnyEvents.slice(0, 3),
+            { type: "error", error: { type: "overloaded_error", message: "Overloaded" } },
+          ]),
+        ),
+      );
 
-      await expect(thread.stream(request.messages).finalMessage()).rejects.toThrow();
+      const error: unknown = await thread
+        .stream(request.messages)
+        .finalMessage()
+        .catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(Anthropic.APIError);
 
       await waitForSpans(1);
-      const [llm] = byKind(memoryExporter.getFinishedSpans(), OpenInferenceSpanKind.LLM);
+      const llm = getLLMSpan();
       expect(llm.status.code).toBe(SpanStatusCode.ERROR);
       expect(llm.status.message).toContain("Overloaded");
+      expect(llm.status.message).toBe(error instanceof Error ? error.message : undefined);
+      expect(llm.attributes[outputText]).toBe("It is");
+    });
+
+    it("ignores an unterminated event at the end of a streamed turn, as the SDK does", async () => {
+      const error = { type: "error", error: { type: "overloaded_error", message: "Overloaded" } };
+      const thread = createThread(async () =>
+        sseResponse(`${toSSE(sunnyEvents)}event: error\ndata: ${JSON.stringify(error)}\n`),
+      );
+
+      const reply = await thread.stream(request.messages).finalMessage();
+      expect(reply.content[0]).toMatchObject({ type: "text", text: "It is sunny." });
+
+      await waitForSpans(1);
+      expect(getLLMSpan().status.code).toBe(SpanStatusCode.OK);
     });
 
     it("leaves the status of an aborted streamed turn unset", async () => {
-      const events: StreamEvent[] = [
-        messageStart(),
-        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "It is" } },
-        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: " sunny." } },
-        { type: "content_block_stop", index: 0 },
-        messageDelta(),
-        { type: "message_stop" },
-      ];
-      const client = new Anthropic({
-        apiKey: "fake-api-key",
-        // One event per read, so the turn is aborted before the body ends.
-        fetch: async () => {
-          const encoder = new TextEncoder();
-          let next = 0;
-          const body = new ReadableStream<Uint8Array>({
-            pull(controller) {
-              if (next < events.length) {
-                controller.enqueue(encoder.encode(toSSE([events[next++]])));
-              } else {
-                controller.close();
-              }
-            },
-          });
-          return new Response(body, {
-            status: 200,
-            headers: { "content-type": "text/event-stream" },
-          });
-        },
-      });
-      const thread = client.beta.messages.thread({
-        model: request.model,
-        max_tokens: request.max_tokens,
-      });
+      const thread = createThread(eventPerReadFetch);
 
       const stream = thread.stream(request.messages);
       stream.on("text", () => stream.abort());
       await expect(stream.finalMessage()).rejects.toThrow();
 
       await waitForSpans(1);
-      const [llm] = byKind(memoryExporter.getFinishedSpans(), OpenInferenceSpanKind.LLM);
+      const llm = getLLMSpan();
       expect(llm.status.code).toBe(SpanStatusCode.UNSET);
+      expect(llm.attributes[outputText]).toBe("It is");
+    });
+
+    it("leaves the status of a streamed turn the caller leaves early unset", async () => {
+      const thread = createThread(eventPerReadFetch);
+
+      const stream = thread.stream(request.messages);
+      for await (const event of stream) {
+        if (event.type === "content_block_delta") {
+          break;
+        }
+      }
+
+      await waitForSpans(1);
+      const llm = getLLMSpan();
+      expect(llm.status.code).toBe(SpanStatusCode.UNSET);
+      // The thread reads on its own, so it may be a few events past the caller.
+      expect(llm.attributes[outputText]).toMatch(/^It is/);
+    });
+
+    it("ends the span of a streamed turn whose connect listener throws", async () => {
+      // The whole body is available at once, and the thread aborts the
+      // request without reading it.
+      const thread = createThread(async () => sseResponse(toSSE(sunnyEvents)));
+
+      const stream = thread.stream(request.messages);
+      stream.on("connect", () => {
+        throw new Error("boom");
+      });
+      await expect(stream.finalMessage()).rejects.toThrow("boom");
+
+      await waitForSpans(1);
+      const llm = getLLMSpan();
+      expect(llm).toBeDefined();
+      expect(llm.status.code).toBe(SpanStatusCode.UNSET);
+    });
+
+    it("leaves a streamed turn whose response cannot be changed to the SDK", async () => {
+      const thread = createThread(async () => Object.freeze(sseResponse(toSSE(sunnyEvents))));
+
+      const reply = await thread.stream(request.messages).finalMessage();
+      expect(reply.content[0]).toMatchObject({ type: "text", text: "It is sunny." });
+
+      await waitForSpans(1);
+      expect(getLLMSpan()).toBeDefined();
     });
 
     it("records the output of a turn that is not streamed", async () => {
