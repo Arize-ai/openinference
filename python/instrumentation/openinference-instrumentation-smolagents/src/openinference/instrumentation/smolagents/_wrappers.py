@@ -330,6 +330,7 @@ class _StepWrapper:
                 INPUT_VALUE: _get_input_value(wrapped, *args, **kwargs),
                 **dict(get_attributes_from_context()),
             },
+            record_exception=False,
         ) as span:
             try:
                 yield from wrapped(*args, **kwargs)
