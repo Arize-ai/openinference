@@ -211,13 +211,10 @@ class OpenInferenceTracer(BaseTracer):
             start_time=start_time_utc_nano,
         )
 
-        # The following line of code is commented out to serve as a reminder that in a system
-        # of callbacks, attaching the context can be hazardous because there is no guarantee
-        # that the context will be detached. An error could happen between callbacks leaving
-        # the context attached forever, and all future spans will use it as parent. What's
-        # worse is that the error could have also prevented the span from being exported,
-        # leaving all future spans as orphans. That is a very bad scenario.
-        # token = context_api.attach(context)
+        # The context is deliberately not attached here. In a system of callbacks there is no
+        # guarantee that it would be detached: an error could happen between callbacks, leaving
+        # the context attached forever, and all future spans would use it as parent. The span
+        # is instead made current around the code that executes the run. See `_context.py`.
         with self._lock:
             self._spans_by_run[run.id] = span
 

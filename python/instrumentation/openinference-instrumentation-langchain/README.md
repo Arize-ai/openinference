@@ -114,6 +114,29 @@ print(completion)
 
 Visit the Phoenix app at `http://localhost:6006` to see the traces.
 
+## Composing with Other Instrumentation
+
+While the body of a LangChain run executes (a tool, a chat model or LLM call, a retriever, a `RunnableLambda`, a LangGraph node), the span of that run is the current OpenTelemetry span. Spans created inside it, whether by another instrumentor (e.g. `httpx`, `requests`, an LLM SDK) or by your own `tracer.start_as_current_span(...)`, are therefore children of the LangChain span:
+
+```
+fetch (TOOL)
+└── GET (httpx)
+```
+
+LangChain reports runs through callbacks, which may start and end a run in different threads or tasks, so the context is not attached there. Instead the instrumentor wraps the LangChain functions that execute a run, and attaches and detaches the context around that execution. This relies on LangChain internals; where one of them is missing in the installed version, that boundary is skipped and spans created inside it fall back to the enclosing span.
+
+[`examples/compose_with_other_instrumentors.py`](examples/compose_with_other_instrumentors.py) runs an agent with this instrumentor, the OpenInference OpenAI instrumentor and the OpenTelemetry httpx instrumentor together. It needs no API key.
+
+### Token counts when an LLM SDK instrumentor is also active
+
+If the instrumentor of the model's SDK is active too (e.g. `openinference-instrumentation-openai`; `phoenix.otel.register(auto_instrument=True)` enables every installed instrumentor), its LLM span is a child of the LangChain LLM span, and both record the token counts of the same call. Each span's own counts are correct, but a backend that sums token counts over a span's descendants, as Phoenix does for cumulative token counts, reports twice the real usage on the LangChain LLM span and its ancestors. To avoid this, instrument either LangChain or the SDK, not both.
+
+### HTTP spans under a model call
+
+The OpenTelemetry httpx instrumentor only patches `httpx`, so it sees no requests from SDKs built on `httpx2`: `openai` 3 by default, and `anthropic` 2 always. For OpenAI, give the model an `httpx` client to get the HTTP span: `ChatOpenAI(..., http_client=httpx.Client())`. The Anthropic SDK rejects `httpx` clients, so there is no equivalent for it.
+
+Before Python 3.11, asyncio tasks cannot be given a context, so coroutines that LangChain or LangGraph schedule as tasks (e.g. async LangGraph nodes) do not see the span, just as they do not see LangChain's own config.
+
 ## More Info
 
 * [More info on OpenInference and Phoenix](https://docs.arize.com/phoenix)
