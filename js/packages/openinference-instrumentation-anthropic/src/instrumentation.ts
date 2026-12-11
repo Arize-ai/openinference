@@ -35,6 +35,8 @@ import {
   getMetadataAttributes,
   getOutputAttributes,
   getToolAttributes,
+  isRecord,
+  isString,
   OITracer,
   safelyJSONStringify,
 } from "@arizeai/openinference-core";
@@ -360,6 +362,7 @@ export class AnthropicInstrumentation extends InstrumentationBase<typeof Anthrop
               observeAnthropicResponseBody({
                 response,
                 signal,
+                APIError: anthropicModule.APIError,
                 observer: createAnthropicStreamObserver({
                   span,
                   endSpan,
@@ -814,28 +817,26 @@ function isPatchOf<Method extends (...args: never[]) => unknown>(
 
 /** Whether the response props of an `APIPromise` belong to a streaming request. */
 function isStreamingResponseProps(props: unknown): boolean {
-  if (props == null || typeof props !== "object") {
-    return false;
-  }
-  const options: unknown = Reflect.get(props, "options");
-  return options != null && typeof options === "object" && Reflect.get(options, "stream") === true;
+  return isRecord(props) && isRecord(props.options) && props.options.stream === true;
 }
 
 /** The abort signal of the request whose response props these are. */
 function getResponsePropsSignal(props: unknown): AbortSignal | undefined {
-  const controller: unknown = Reflect.get(Object(props), "controller");
-  const signal: unknown =
-    controller == null ? undefined : Reflect.get(Object(controller), "signal");
+  const controller = isRecord(props) ? props.controller : undefined;
+  const signal = isRecord(controller) ? controller.signal : undefined;
   return signal instanceof AbortSignal ? signal : undefined;
 }
 
+/**
+ * Whether a value of the response props is a fetch `Response`, whose body the
+ * SDK parses. A custom `fetch` may return any object of that shape, so this
+ * checks the shape rather than the class.
+ * @param value - the `response` of an `APIPromise`'s response props
+ * @returns true when the value has a body, headers and a numeric status
+ */
 function isFetchResponse(value: unknown): value is Response {
   return (
-    value != null &&
-    typeof value === "object" &&
-    "body" in value &&
-    "headers" in value &&
-    typeof Reflect.get(value, "status") === "number"
+    isRecord(value) && "body" in value && "headers" in value && typeof value.status === "number"
   );
 }
 
@@ -1044,16 +1045,29 @@ function isAsyncIterator(value: unknown): value is AsyncIterator<RawMessageStrea
   );
 }
 
+/** Receives the events of a message stream and how the stream ended. */
 interface AnthropicStreamObserver {
+  /** Applies one stream event to the recorded state. */
   onEvent: (event: RawMessageStreamEvent) => void;
+  /** The stream was read to its end: records the output and ends the span OK. */
   onDone: () => void;
+  /** The stream was left early or aborted: records the output so far and ends the span. */
   onReturn: () => void;
+  /** The stream failed: records the output so far and the error, and ends the span. */
   onError: (error: unknown) => void;
 }
 
 /**
  * Records the events of a stream on its LLM span and ends the span the way
  * `instrumentAnthropicStream` describes.
+ * @param params.span - the LLM span of the request
+ * @param params.endSpan - ends the span once, whichever path gets there first
+ * @param params.recordError - records an error on the span and ends it
+ * @param params.metadataSources - where the request's metadata comes from
+ * @param params.traceConfig - the trace config that masks inputs and outputs
+ * @param params.signal - the request's abort signal; an aborted stream that
+ *   still reaches its end does not get an OK status
+ * @returns the observer to report the stream's events to
  */
 function createAnthropicStreamObserver({
   span,
@@ -1119,58 +1133,83 @@ const MESSAGE_STREAM_EVENTS = new Set([
  * reader asks for more, so nothing is read ahead, and:
  *
  * - read to the end: the observer is done;
- * - cancelled by its reader, or aborted through the request's signal: the
- *   observer returns early;
- * - failed, or sent an `error` event: the observer records the error. The
- *   SDK throws for that event too, so the caller still gets it.
+ * - cancelled by its reader, or the request's signal aborts (whether or not
+ *   the body is being read at the time): the observer returns early;
+ * - failed, or sent an `error` event: the observer records the error, built
+ *   the way the SDK builds the one it throws to the caller.
  *
- * Returns false when the body cannot be replaced, and nothing is observed.
+ * @param params.response - the response of the streaming request
+ * @param params.signal - the request's abort signal
+ * @param params.APIError - the SDK's `APIError` class, when the module has one
+ * @param params.observer - receives the events and the way the stream ended
+ * @returns false when the body cannot be replaced (no body, an aborted
+ *   request, or a response that cannot be changed), and nothing is observed
  */
 function observeAnthropicResponseBody({
   response,
   signal,
+  APIError,
   observer,
 }: {
   response: Response;
   signal: AbortSignal | undefined;
+  APIError: typeof Anthropic.APIError | undefined;
   observer: AnthropicStreamObserver;
 }): boolean {
+  const body = response.body;
+  const ownBody = Object.getOwnPropertyDescriptor(response, "body");
+  if (
+    body == null ||
+    body.locked ||
+    signal?.aborted ||
+    !Object.isExtensible(response) ||
+    (ownBody != null && !ownBody.configurable)
+  ) {
+    return false;
+  }
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
   try {
-    const body = response.body;
-    if (body == null) {
-      return false;
+    reader = body.getReader();
+  } catch (error) {
+    diag.debug(`Failed to observe a ${MODULE_NAME} response body`, error);
+    return false;
+  }
+  const decoder = new TextDecoder();
+  let settled = false;
+  const onAbort = () => settle(() => observer.onReturn());
+  const settle = (report: () => void) => {
+    if (!settled) {
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      report();
     }
-    const reader = body.getReader();
-    const decoder = new TextDecoder();
-    let settled = false;
-    const settle = (report: () => void) => {
-      if (!settled) {
-        settled = true;
-        report();
+  };
+  const parser = createServerSentEventParser((event, data) => {
+    if (settled) {
+      return;
+    }
+    if (event === "error") {
+      settle(() =>
+        observer.onError(createStreamEventError({ data, headers: response.headers, APIError })),
+      );
+      return;
+    }
+    if (event != null && MESSAGE_STREAM_EVENTS.has(event)) {
+      const parsed = safelyJSONParse(data);
+      if (isRawMessageStreamEvent(parsed)) {
+        observer.onEvent(parsed);
       }
-    };
-    const parser = createServerSentEventParser((event, data) => {
-      if (settled) {
-        return;
-      }
-      if (event === "error") {
-        settle(() => observer.onError(new Error(getStreamErrorMessage(data))));
-        return;
-      }
-      if (event != null && MESSAGE_STREAM_EVENTS.has(event)) {
-        const parsed: unknown = safelyJSONParse(data);
-        if (isRawMessageStreamEvent(parsed)) {
-          observer.onEvent(parsed);
-        }
-      }
-    });
-    const observed = new ReadableStream<Uint8Array>({
+    }
+  });
+  const observed = new ReadableStream<Uint8Array>(
+    {
       async pull(controller) {
         let result: Awaited<ReturnType<typeof reader.read>>;
         try {
           result = await reader.read();
         } catch (error) {
-          settle(() => (signal?.aborted ? observer.onReturn() : observer.onError(error)));
+          // An abort has already settled through the signal.
+          settle(() => observer.onError(error));
           throw error;
         }
         if (result.done) {
@@ -1187,18 +1226,30 @@ function observeAnthropicResponseBody({
         settle(() => observer.onReturn());
         await reader.cancel(reason);
       },
-    });
+    },
+    // Read the original body only when the SDK reads this one.
+    { highWaterMark: 0 },
+  );
+  try {
     Object.defineProperty(response, "body", { configurable: true, value: observed });
-    return true;
   } catch (error) {
+    reader.releaseLock();
     diag.debug(`Failed to observe a ${MODULE_NAME} response body`, error);
     return false;
   }
+  // The SDK can abort the request without reading or cancelling the body (a
+  // thread does when a `connect` listener throws), so the signal settles too.
+  signal?.addEventListener("abort", onAbort, { once: true });
+  return true;
 }
 
 /**
- * Splits server-sent event text, given in pieces, into events, and passes each
- * event's name and data to `onEvent`.
+ * Splits server-sent event text, given in pieces, into events the way the
+ * SDK's decoder does: an event is dispatched on the blank line after it, so an
+ * unterminated event at the end of the body is dropped, as the SDK drops it.
+ * @param onEvent - called with the name (null when unnamed) and the data of
+ *   each event
+ * @returns `push` to add text and `end` to call at the end of the body
  */
 function createServerSentEventParser(onEvent: (event: string | null, data: string) => void) {
   let buffer = "";
@@ -1252,11 +1303,15 @@ function createServerSentEventParser(onEvent: (event: string | null, data: strin
         processLine(buffer);
         buffer = "";
       }
-      dispatch();
     },
   };
 }
 
+/**
+ * Parses JSON without throwing.
+ * @param text - the JSON text
+ * @returns the parsed value, or undefined when the text is not valid JSON
+ */
 function safelyJSONParse(text: string): unknown {
   try {
     return JSON.parse(text);
@@ -1265,18 +1320,40 @@ function safelyJSONParse(text: string): unknown {
   }
 }
 
+/**
+ * Whether the data of a message stream event parsed into an event object.
+ * The event types are not checked one by one: the stream state ignores types
+ * it does not know, as the SDK's own accumulator does.
+ * @param value - the parsed data of a server-sent event
+ * @returns true when the value is an object with a string `type`
+ */
 function isRawMessageStreamEvent(value: unknown): value is RawMessageStreamEvent {
-  return (
-    value != null && typeof value === "object" && typeof Reflect.get(value, "type") === "string"
-  );
+  return isRecord(value) && isString(value.type);
 }
 
-/** The message of an `error` event, as `{"type": "error", "error": {"message": ...}}` carries it. */
-function getStreamErrorMessage(data: string): string {
-  const parsed: unknown = safelyJSONParse(data);
-  const error: unknown = parsed == null ? undefined : Reflect.get(Object(parsed), "error");
-  const message: unknown = error == null ? undefined : Reflect.get(Object(error), "message");
-  return typeof message === "string" ? message : data;
+/**
+ * Builds the error the SDK's `Stream` throws for an `error` event, so the span
+ * records the same error as on `messages.create({ stream: true })`.
+ * @param params.data - the data of the `error` event
+ * @param params.headers - the headers of the response
+ * @param params.APIError - the SDK's `APIError` class, when the module has one
+ * @returns an `APIError` with the event's body, or a plain `Error` with the
+ *   same message when the class is not available
+ */
+function createStreamEventError({
+  data,
+  headers,
+  APIError,
+}: {
+  data: string;
+  headers: Headers;
+  APIError: typeof Anthropic.APIError | undefined;
+}): Error {
+  const body = safelyJSONParse(data) ?? data;
+  if (typeof APIError === "function") {
+    return new APIError(undefined, Object(body), undefined, headers);
+  }
+  return new Error(JSON.stringify(body));
 }
 
 /**
