@@ -1250,6 +1250,96 @@ async def test_async_chat_completion_stream_error(
     )
 
 
+def test_chat_completion_stream_close_raises_records_error(
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: trace_api.TracerProvider,
+    setup_portkey_instrumentation: None,
+) -> None:
+    in_memory_span_exporter.clear()
+
+    class FailingCloseStream(httpx.SyncByteStream):
+        def __iter__(self) -> Iterator[bytes]:
+            yield _stream_events(_STREAM_CHUNKS[:1]).encode()
+
+        def close(self) -> None:
+            raise httpx.CloseError("connection closed with an error")
+
+    def handler(request: httpx.Request) -> Response:
+        return Response(
+            status_code=200,
+            headers={"content-type": "text/event-stream"},
+            stream=FailingCloseStream(),
+        )
+
+    portkey = import_module("portkey_ai")
+    client = portkey.Portkey(
+        api_key="REDACTED",
+        virtual_key="REDACTED",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    stream = client.chat.completions.create(
+        model="gpt-4o-mini",
+        messages=[{"role": "user", "content": "hi"}],
+        stream=True,
+    )
+    next(stream)
+    with pytest.raises(httpx.CloseError, match="connection closed with an error"):
+        stream.close()
+    events = in_memory_span_exporter.get_finished_spans()[0].events
+    assert [event.name for event in events] == ["exception"]
+    _assert_truncated_stream_span(
+        in_memory_span_exporter, "Completions", trace_api.StatusCode.ERROR
+    )
+
+
+@pytest.mark.asyncio
+async def test_async_chat_completion_stream_close_raises_records_error(
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: trace_api.TracerProvider,
+    setup_portkey_instrumentation: None,
+) -> None:
+    in_memory_span_exporter.clear()
+
+    class FailingCloseStream(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield _stream_events(_STREAM_CHUNKS[:1]).encode()
+
+        async def aclose(self) -> None:
+            raise httpx.CloseError("connection closed with an error")
+
+    def handler(request: httpx.Request) -> Response:
+        return Response(
+            status_code=200,
+            headers={"content-type": "text/event-stream"},
+            stream=FailingCloseStream(),
+        )
+
+    portkey = import_module("portkey_ai")
+    client = portkey.AsyncPortkey(
+        api_key="REDACTED",
+        virtual_key="REDACTED",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    stream = await client.chat.completions.create(
+        model="gpt-4o-mini",
+        messages=[{"role": "user", "content": "hi"}],
+        stream=True,
+    )
+    await stream.__anext__()
+    with pytest.raises(httpx.CloseError, match="connection closed with an error"):
+        if hasattr(stream.__wrapped__, "aclose"):
+            # portkey_ai 1.x: an async generator
+            await stream.aclose()
+        else:
+            # portkey_ai 2.x: openai's AsyncStream
+            await stream.close()
+    events = in_memory_span_exporter.get_finished_spans()[0].events
+    assert [event.name for event in events] == ["exception"]
+    _assert_truncated_stream_span(
+        in_memory_span_exporter, "AsyncCompletions", trace_api.StatusCode.ERROR
+    )
+
+
 def test_chat_completion_stream_tool_calls(
     in_memory_span_exporter: InMemorySpanExporter,
     tracer_provider: trace_api.TracerProvider,
