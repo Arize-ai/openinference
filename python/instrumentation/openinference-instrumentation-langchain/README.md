@@ -127,7 +127,13 @@ LangChain reports runs through callbacks, which may start and end a run in diffe
 
 [`examples/compose_with_other_instrumentors.py`](examples/compose_with_other_instrumentors.py) runs an agent with this instrumentor, the OpenInference OpenAI instrumentor and the OpenTelemetry httpx instrumentor together. It needs no API key.
 
-The OpenTelemetry httpx instrumentor only patches `httpx`. From `openai` 3 the OpenAI SDK sends through `httpx2` by default, so to get an HTTP span under a model call, give the model an `httpx` client: `ChatOpenAI(..., http_client=httpx.Client())`.
+### Token counts when an LLM SDK instrumentor is also active
+
+If the instrumentor of the model's SDK is active too (e.g. `openinference-instrumentation-openai`; `phoenix.otel.register(auto_instrument=True)` enables every installed instrumentor), its LLM span is a child of the LangChain LLM span, and both record the token counts of the same call. Each span's own counts are correct, but a backend that sums token counts over a span's descendants, as Phoenix does for cumulative token counts, reports twice the real usage on the LangChain LLM span and its ancestors. To avoid this, instrument either LangChain or the SDK, not both.
+
+### HTTP spans under a model call
+
+The OpenTelemetry httpx instrumentor only patches `httpx`, so it sees no requests from SDKs built on `httpx2`: `openai` 3 by default, and `anthropic` 2 always. For OpenAI, give the model an `httpx` client to get the HTTP span: `ChatOpenAI(..., http_client=httpx.Client())`. The Anthropic SDK rejects `httpx` clients, so there is no equivalent for it.
 
 Before Python 3.11, asyncio tasks cannot be given a context, so coroutines that LangChain or LangGraph schedule as tasks (e.g. async LangGraph nodes) do not see the span, just as they do not see LangChain's own config.
 
