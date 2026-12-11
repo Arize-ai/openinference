@@ -13,11 +13,11 @@ where the body runs. Every attach is therefore paired with its detach in the sam
 The boundaries are:
 
 - `set_config_context`, through which LangChain and LangGraph enter the copied context that
-  runs a child: a `RunnableLambda`, a step of a sequence, a parallel branch, a tool body, a
-  graph node. The token is set and reset inside that copied context.
+  runs a child: a step of a sequence, a parallel branch, a fallback, a graph node. The token
+  is set and reset inside that copied context.
 - `BaseChatModel._generate_with_cache` and `BaseLLM._generate_helper` (and their async
   twins), which receive the run manager of the run they execute.
-- Methods that start their own run and then execute its body directly (retrievers, legacy
+- Methods that start their own run and then execute its body (tools, retrievers, legacy
   chains, model streams). Here the run is only known once the `on_*_start` callback
   manager method returns, so that method is wrapped to attach, in the caller's frame, the
   span of the run it has just started.
@@ -29,8 +29,9 @@ target is missing is skipped, leaving that boundary without propagation.
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import partial
 from importlib import import_module
-from inspect import signature
+from inspect import iscoroutinefunction, signature
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Iterator, List, Optional, Tuple
 from uuid import UUID
 
@@ -60,8 +61,9 @@ class _Scope:
         self.claimed = False
 
 
-# The scope waiting for the run it is about to start. It is cleared as soon as a run starts,
-# so that runs started later in the body (or in contexts copied from it) are left alone.
+# The scope waiting for the run it is about to start. It is cleared as soon as a run begins
+# to start, so that runs started by a callback handler, later in the body, or in contexts
+# copied from it, are left alone.
 _awaiting_run: ContextVar[Optional[_Scope]] = ContextVar(
     "openinference_langchain_awaiting_run", default=None
 )
@@ -79,13 +81,21 @@ _RUN = (
     ("langchain_classic.chains.base", "Chain", "ainvoke"),
     ("langchain.chains.base", "Chain", "invoke"),
     ("langchain.chains.base", "Chain", "ainvoke"),
-    # These bodies run in a copied context, which `set_config_context` covers where it exists.
-    # It does not in older versions of LangChain, and before Python 3.11 a coroutine cannot be
-    # run in a chosen context, so it is awaited in the caller's context instead of the copy.
+    # `set_config_context` covers the body of the first two where it exists. It does not in
+    # older versions of LangChain, and before Python 3.11 a coroutine cannot be run in a chosen
+    # context, so it is awaited in the caller's context instead of the copy.
     ("langchain_core.runnables.base", "Runnable", "_call_with_config"),
     ("langchain_core.runnables.base", "Runnable", "_acall_with_config"),
     ("langchain_core.tools.base", "BaseTool", "run"),
     ("langchain_core.tools.base", "BaseTool", "arun"),
+)
+# Run by a method above before it starts its own run, and free to start runs of its own (a
+# chain's memory may invoke a model), which must not be taken for the run of that method.
+_BEFORE_RUN = (
+    ("langchain_classic.chains.base", "Chain", "prep_inputs"),
+    ("langchain_classic.chains.base", "Chain", "aprep_inputs"),
+    ("langchain.chains.base", "Chain", "prep_inputs"),
+    ("langchain.chains.base", "Chain", "aprep_inputs"),
 )
 _STREAM = (
     ("langchain_core.language_models.chat_models", "BaseChatModel", "stream"),
@@ -105,11 +115,8 @@ _START = (
 _SET_CONFIG_CONTEXT = (
     ("langchain_core.runnables.base",),
     ("langchain_core.runnables.fallbacks",),
-    ("langchain_core.tools.base",),
     ("langgraph._internal._runnable", "langgraph.utils.runnable"),
 )
-# Optional packages whose absence is not worth a log line.
-_OPTIONAL = ("langchain.", "langchain_classic.", "langgraph.")
 
 
 class _ContextPropagator:
@@ -128,6 +135,8 @@ class _ContextPropagator:
             self._patch(module_name, class_name, method, self._wrap_generate)
         for module_name, class_name, method in _RUN:
             self._patch(module_name, class_name, method, self._wrap_run)
+        for module_name, class_name, method in _BEFORE_RUN:
+            self._patch(module_name, class_name, method, self._wrap_before_run)
         for module_name, class_name, method in _STREAM:
             self._patch(module_name, class_name, method, self._wrap_stream)
         for class_name in ("CallbackManager", "AsyncCallbackManager"):
@@ -154,10 +163,12 @@ class _ContextPropagator:
                 owner = getattr(owner, class_name)
             original = getattr(owner, method)
             wrap_function_wrapper(owner, method, wrapper_for(original))
+        except ImportError:
+            # An optional package, or a module of another version of it.
+            return False
         except Exception:
-            if not module_name.startswith(_OPTIONAL):
-                target = ".".join(filter(None, (module_name, class_name, method)))
-                logger.debug("Context is not propagated across %s", target, exc_info=True)
+            target = ".".join(filter(None, (module_name, class_name, method)))
+            logger.debug("Context is not propagated across %s", target, exc_info=True)
             return False
         self._patched.append((owner, method))
         return True
@@ -204,11 +215,7 @@ class _ContextPropagator:
             if token is not None and attached_here:
                 context_api.detach(token)  # type: ignore[arg-type]
 
-    def _started(self, result: Any) -> None:
-        if (scope := _awaiting_run.get()) is None or scope.claimed:
-            return
-        scope.claimed = True
-        _awaiting_run.set(None)
+    def _started(self, scope: _Scope, result: Any) -> None:
         try:
             run_managers = result if isinstance(result, list) else [result]
             if len(run_managers) == 1:
@@ -221,17 +228,45 @@ class _ContextPropagator:
         scope.token = self._attach(scope.run_id)
 
     def _wrap_start(self, original: Callable[..., Any]) -> _Wrapper:
+        def claim() -> Optional[_Scope]:
+            if (scope := _awaiting_run.get()) is None or scope.claimed:
+                return None
+            scope.claimed = True
+            _awaiting_run.set(None)
+            return scope
+
         def sync(wrapped: Callable[..., Any], _: Any, args: Any, kwargs: Any) -> Any:
+            scope = claim()
             result = wrapped(*args, **kwargs)
-            self._started(result)
+            if scope is not None:
+                self._started(scope, result)
             return result
 
         async def asynchronous(wrapped: Callable[..., Any], _: Any, args: Any, kwargs: Any) -> Any:
+            scope = claim()
             result = await wrapped(*args, **kwargs)
-            self._started(result)
+            if scope is not None:
+                self._started(scope, result)
             return result
 
-        return asynchronous if _is_async(original) else sync
+        return asynchronous if iscoroutinefunction(original) else sync
+
+    def _wrap_before_run(self, original: Callable[..., Any]) -> _Wrapper:
+        def sync(wrapped: Callable[..., Any], _: Any, args: Any, kwargs: Any) -> Any:
+            awaiting = _awaiting_run.set(None)
+            try:
+                return wrapped(*args, **kwargs)
+            finally:
+                _awaiting_run.reset(awaiting)
+
+        async def asynchronous(wrapped: Callable[..., Any], _: Any, args: Any, kwargs: Any) -> Any:
+            awaiting = _awaiting_run.set(None)
+            try:
+                return await wrapped(*args, **kwargs)
+            finally:
+                _awaiting_run.reset(awaiting)
+
+        return asynchronous if iscoroutinefunction(original) else sync
 
     def _wrap_run(self, original: Callable[..., Any]) -> _Wrapper:
         def sync(wrapped: Callable[..., Any], _: Any, args: Any, kwargs: Any) -> Any:
@@ -242,7 +277,7 @@ class _ContextPropagator:
             with self._starting(_Scope()):
                 return await wrapped(*args, **kwargs)
 
-        return asynchronous if _is_async(original) else sync
+        return asynchronous if iscoroutinefunction(original) else sync
 
     def _wrap_generate(self, original: Callable[..., Any]) -> _Wrapper:
         parameters = signature(original)
@@ -269,46 +304,71 @@ class _ContextPropagator:
             with self._activate(run_id_for(instance, args, kwargs)):
                 return await wrapped(*args, **kwargs)
 
-        return asynchronous if _is_async(original) else sync
+        return asynchronous if iscoroutinefunction(original) else sync
 
-    def _wrap_stream(self, original: Callable[..., Any]) -> _Wrapper:
+    def _wrap_stream(self, _: Callable[..., Any]) -> _Wrapper:
         # A generator's body runs in the context of whoever advances it, and is suspended in
         # between, so the context is attached around each advancement rather than across them.
-        def sync(wrapped: Callable[..., Any], _: Any, args: Any, kwargs: Any) -> Iterator[Any]:
+        def sync(stream: Any) -> Iterator[Any]:
             scope = _Scope()
-            stream = wrapped(*args, **kwargs)
+            advance: Callable[[], Any] = partial(next, stream)
             try:
                 while True:
                     with self._starting(scope):
                         try:
-                            chunk = next(stream)
+                            chunk = advance()
                         except StopIteration:
                             return
-                    yield chunk
+                    try:
+                        yield chunk
+                    except GeneratorExit:
+                        raise
+                    except BaseException as error:
+                        if (throw := getattr(stream, "throw", None)) is None:
+                            raise
+                        advance = partial(throw, error)
+                    else:
+                        advance = partial(next, stream)
             finally:
                 if (close := getattr(stream, "close", None)) is not None:
                     with self._activate(scope.run_id):
                         close()
 
-        async def asynchronous(
-            wrapped: Callable[..., Any], _: Any, args: Any, kwargs: Any
-        ) -> AsyncIterator[Any]:
+        async def asynchronous(stream: Any) -> AsyncIterator[Any]:
             scope = _Scope()
-            stream = wrapped(*args, **kwargs)
+            advance: Callable[[], Any] = stream.__anext__
             try:
                 while True:
                     with self._starting(scope):
                         try:
-                            chunk = await stream.__anext__()
+                            chunk = await advance()
                         except StopAsyncIteration:
                             return
-                    yield chunk
+                    try:
+                        yield chunk
+                    except GeneratorExit:
+                        raise
+                    except BaseException as error:
+                        if (throw := getattr(stream, "athrow", None)) is None:
+                            raise
+                        advance = partial(throw, error)
+                    else:
+                        advance = stream.__anext__
             finally:
                 if (close := getattr(stream, "aclose", None)) is not None:
                     with self._activate(scope.run_id):
                         await close()
 
-        return asynchronous if _is_async(original) else sync
+        def wrapper(wrapped: Callable[..., Any], _: Any, args: Any, kwargs: Any) -> Any:
+            # Calling a generator function runs none of its body, so nothing starts here.
+            stream = wrapped(*args, **kwargs)
+            if hasattr(stream, "__anext__"):
+                return asynchronous(stream)
+            if hasattr(stream, "__next__"):
+                return sync(stream)
+            return stream
+
+        return wrapper
 
     def _config_context(self, _: Callable[..., Any]) -> _Wrapper:
         @contextmanager
@@ -331,8 +391,3 @@ class _ContextPropagator:
                         context.run(context_api.detach, token)
 
         return wrapper
-
-
-def _is_async(function: Callable[..., Any]) -> bool:
-    # `inspect.iscoroutinefunction` is false for async generator functions.
-    return bool(getattr(function, "__code__", None) and function.__code__.co_flags & 0x280)

@@ -14,6 +14,7 @@ import httpx
 import pytest
 from langchain_core.callbacks import (
     AsyncCallbackManagerForLLMRun,
+    BaseCallbackHandler,
     CallbackManagerForLLMRun,
     CallbackManagerForRetrieverRun,
 )
@@ -23,7 +24,8 @@ from langchain_core.language_models.llms import LLM
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain_core.retrievers import BaseRetriever
-from langchain_core.runnables import RunnableLambda, RunnableParallel
+from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda, RunnableParallel
+from langchain_core.runnables import config as runnables_config
 from langchain_core.tools import tool
 from langgraph.graph import END, START, StateGraph
 from opentelemetry import context as context_api
@@ -35,11 +37,25 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from openinference.instrumentation import suppress_tracing
 from openinference.instrumentation.langchain import LangChainInstrumentor
 
+try:
+    from langchain_classic.base_memory import BaseMemory
+    from langchain_classic.chains.base import Chain
+except ImportError:
+    from langchain.chains.base import Chain  # type: ignore[no-redef]
+    from langchain.schema import BaseMemory  # type: ignore[no-redef]
+
 # Before Python 3.11 a coroutine cannot be run in a chosen `contextvars.Context`, so neither
 # LangChain's config nor the span reaches coroutines that LangChain schedules as tasks.
 requires_task_context = pytest.mark.skipif(
     sys.version_info < (3, 11),
     reason="asyncio tasks cannot be given a context before Python 3.11",
+)
+
+# Older versions of LangChain copy the context of a child without `set_config_context`, which
+# leaves no place to make the span current for a child that has no boundary of its own.
+requires_set_config_context = pytest.mark.skipif(
+    not hasattr(runnables_config, "set_config_context"),
+    reason="this version of LangChain has no set_config_context",
 )
 
 URL = "http://example.test/"
@@ -179,6 +195,57 @@ def _fetcher(client: httpx.Client) -> Callable[[str], str]:
     return fetch
 
 
+class _Plain(Runnable[str, str]):
+    """Overrides `invoke` without starting a run, so it has no boundary of its own."""
+
+    def __init__(self, client: httpx.Client) -> None:
+        self.client = client
+
+    def invoke(self, input: str, config: Optional[RunnableConfig] = None, **kwargs: Any) -> str:
+        return self.client.get(input).text
+
+
+class _Chain(Chain):
+    client: Any = None
+    async_client: Any = None
+
+    @property
+    def input_keys(self) -> List[str]:
+        return ["url"]
+
+    @property
+    def output_keys(self) -> List[str]:
+        return ["text"]
+
+    def _call(self, inputs: Dict[str, Any], run_manager: Any = None) -> Dict[str, Any]:
+        return {"text": self.client.get(inputs["url"]).text}
+
+    async def _acall(self, inputs: Dict[str, Any], run_manager: Any = None) -> Dict[str, Any]:
+        return {"text": (await self.async_client.get(inputs["url"])).text}
+
+
+class _Memory(BaseMemory):
+    """Starts runs of its own while the chain is preparing its inputs."""
+
+    @property
+    def memory_variables(self) -> List[str]:
+        return ["history"]
+
+    def load_memory_variables(self, inputs: Dict[str, Any]) -> Dict[str, Any]:
+        recall = RunnableLambda(_identity, name="first") | RunnableLambda(_identity, name="second")
+        return {"history": recall.with_config(run_name="recall").invoke("")}
+
+    def save_context(self, inputs: Dict[str, Any], outputs: Dict[str, str]) -> None:
+        pass
+
+    def clear(self) -> None:
+        pass
+
+
+def _identity(value: str) -> str:
+    return value
+
+
 class _State(TypedDict, total=False):
     value: str
 
@@ -276,6 +343,32 @@ def test_stream_advanced_in_another_context(
     _assert_child(spans["GET"], spans["_StreamingChatModel"])
 
 
+def test_exception_thrown_into_stream_reaches_the_model(
+    client: httpx.Client, in_memory_span_exporter: InMemorySpanExporter
+) -> None:
+    stream = _StreamingChatModel(client=client).stream("hi")
+    next(stream)
+    with pytest.raises(ValueError):
+        stream.throw(ValueError("boom"))  # type: ignore[attr-defined]
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    assert [event.attributes["exception.type"] for event in span.events if event.attributes] == [
+        "ValueError"
+    ]
+
+
+async def test_exception_thrown_into_async_stream_reaches_the_model(
+    async_client: httpx.AsyncClient, in_memory_span_exporter: InMemorySpanExporter
+) -> None:
+    stream = _StreamingChatModel(async_client=async_client).astream("hi")
+    await stream.__anext__()
+    with pytest.raises(ValueError):
+        await stream.athrow(ValueError("boom"))  # type: ignore[attr-defined]
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    assert [event.attributes["exception.type"] for event in span.events if event.attributes] == [
+        "ValueError"
+    ]
+
+
 def test_llm(client: httpx.Client, in_memory_span_exporter: InMemorySpanExporter) -> None:
     _LLM(client=client).invoke("hi")
     spans = _by_name(in_memory_span_exporter)
@@ -366,6 +459,66 @@ def test_sequence_with_manual_spans(
         ["root", "RunnableSequence", "first", "manual", "GET"],
         ["root", "RunnableSequence", "second"],
     ]
+
+
+@requires_set_config_context
+def test_step_without_a_run_of_its_own(
+    client: httpx.Client, in_memory_span_exporter: InMemorySpanExporter
+) -> None:
+    (RunnableLambda(_identity) | _Plain(client)).invoke(URL)
+    spans = _by_name(in_memory_span_exporter)
+    _assert_child(spans["GET"], spans["RunnableSequence"])
+
+
+@requires_set_config_context
+def test_fallback_without_a_run_of_its_own(
+    client: httpx.Client, in_memory_span_exporter: InMemorySpanExporter
+) -> None:
+    _Plain(client).with_fallbacks([RunnableLambda(_identity)]).invoke(URL)
+    spans = _by_name(in_memory_span_exporter)
+    _assert_child(spans["GET"], spans["RunnableWithFallbacks"])
+
+
+def test_legacy_chain(client: httpx.Client, in_memory_span_exporter: InMemorySpanExporter) -> None:
+    assert _Chain(client=client).invoke({"url": URL})["text"] == "ok"
+    spans = _by_name(in_memory_span_exporter)
+    _assert_child(spans["GET"], spans["_Chain"])
+
+
+async def test_async_legacy_chain(
+    async_client: httpx.AsyncClient, in_memory_span_exporter: InMemorySpanExporter
+) -> None:
+    assert (await _Chain(async_client=async_client).ainvoke({"url": URL}))["text"] == "ok"
+    spans = _by_name(in_memory_span_exporter)
+    _assert_child(spans["GET"], spans["_Chain"])
+
+
+def test_legacy_chain_whose_memory_starts_runs(
+    client: httpx.Client, in_memory_span_exporter: InMemorySpanExporter
+) -> None:
+    # The memory is loaded before the chain starts its run, and its runs are not the chain's.
+    _Chain(client=client, memory=_Memory()).invoke({"url": URL})
+    spans = _by_name(in_memory_span_exporter)
+    _assert_child(spans["GET"], spans["_Chain"])
+    assert spans["_Chain"].parent is None
+    assert spans["recall"].parent is None
+
+
+def test_run_started_by_a_callback_handler(
+    client: httpx.Client, in_memory_span_exporter: InMemorySpanExporter
+) -> None:
+    class Handler(BaseCallbackHandler):
+        def on_tool_start(self, *args: Any, **kwargs: Any) -> None:
+            (RunnableLambda(_identity, name="first") | RunnableLambda(_identity)).invoke("")
+
+    @tool
+    def fetch(url: str) -> str:
+        """Fetch a URL."""
+        return client.get(url).text
+
+    fetch.invoke({"url": URL}, config={"callbacks": [Handler()]})
+    spans = _by_name(in_memory_span_exporter)
+    _assert_child(spans["GET"], spans["fetch"])
 
 
 def test_parallel_branches(
@@ -498,7 +651,7 @@ def test_uninstrument_removes_patches(
     assert hasattr(BaseTool.arun, "__wrapped__")
     LangChainInstrumentor().uninstrument()
     original = getattr(import_module("langchain_core.runnables.config"), "set_config_context", None)
-    for module in ("langchain_core.runnables.base", "langchain_core.tools.base"):
+    for module in ("langchain_core.runnables.base", "langchain_core.runnables.fallbacks"):
         assert getattr(import_module(module), "set_config_context", None) is original
     assert not hasattr(BaseTool.arun, "__wrapped__")
     assert not hasattr(BaseChatModel.stream, "__wrapped__")
