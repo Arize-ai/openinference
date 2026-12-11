@@ -127,7 +127,7 @@ async def test_instrumentor(
     assert isinstance(response_json_str, str)
     assert json.loads(response_json_str) == FunctionResponse.to_dict(function_response)["response"]
     assert attributes.pop(LLM_MODEL_NAME, None) == request.model
-    if not has_error:
+    if not has_error or is_stream:
         assert attributes.pop(LLM_FINISH_REASON, None) == "STOP"
     assert attributes.pop(LLM_PROVIDER, None) == OpenInferenceLLMProviderValues.GOOGLE.value
     assert attributes.pop(LLM_SYSTEM, None) == OpenInferenceLLMSystemValues.VERTEXAI.value
@@ -141,11 +141,13 @@ async def test_instrumentor(
         event = span.events[0]
         assert event.attributes
         assert event.attributes.get("exception.message") == MSG
-        assert attributes == {}
-        return
-    assert status.is_ok
-    assert not status.is_unset
-    assert not status.description
+        if not is_stream:
+            assert attributes == {}
+            return
+    else:
+        assert status.is_ok
+        assert not status.is_unset
+        assert not status.description
     assert isinstance((output_value := attributes.pop(OUTPUT_VALUE, None)), str)
     assert attributes.pop(OUTPUT_MIME_TYPE, None) == JSON
     assert json.loads(output_value)
@@ -224,6 +226,99 @@ async def test_instrumentor_stream_dropped_before_exhausted(
     assert isinstance(output_value, str)
     candidate = json.loads(output_value)["candidates"][0]
     assert candidate["content"]["parts"] == first_chunk["candidates"][0]["content"]["parts"]
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_instrumentor_stream_error_mid_stream_keeps_partial_output(
+    is_async: bool,
+    in_memory_span_exporter: InMemorySpanExporter,
+    mock_generate_content_request: GenerateContentRequest,
+    mock_generate_content_response: GenerateContentResponse,
+    mock_img: Tuple[bytes, str, str],
+    tracer: Tracer,
+) -> None:
+    request = mock_generate_content_request
+    chunks = list(mock_generate_content_response_gen(mock_generate_content_response))[:2]
+
+    def failing_gen() -> Iterator[GenerateContentResponse]:
+        yield from chunks
+        raise RuntimeError("stream broke")
+
+    async def failing_async_gen() -> AsyncIterator[GenerateContentResponse]:
+        for chunk in failing_gen():
+            yield chunk
+
+    with ExitStack() as stack:
+        if is_async:
+            patch: Any = MockAsyncStreamGenerateContent(failing_async_gen(), tracer)
+            stack.enter_context(patch_grpc_asyncio_transport_stream_generate_content(patch))
+            async_client = PredictionServiceAsyncClient(credentials=CREDENTIALS)
+            async_stream = await async_client.stream_generate_content(request)
+            with pytest.raises(RuntimeError, match="stream broke"):
+                async for _ in async_stream:
+                    pass
+        else:
+            patch = MockStreamGenerateContent(failing_gen())
+            stack.enter_context(patch_grpc_transport_stream_generate_content(patch))
+            client = PredictionServiceClient(credentials=CREDENTIALS)
+            with pytest.raises(RuntimeError, match="stream broke"):
+                for _ in client.stream_generate_content(request):
+                    pass
+        spans = [span for span in in_memory_span_exporter.get_finished_spans() if span.name != TEST]
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.status.status_code is trace_api.StatusCode.ERROR
+    assert span.status.description == "RuntimeError: stream broke"
+    assert [event.name for event in span.events] == ["exception"]
+    attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
+    assert attributes.pop(OPENINFERENCE_SPAN_KIND, None) == OpenInferenceSpanKindValues.LLM.value
+    assert isinstance(attributes.pop(INPUT_VALUE, None), str)
+    assert attributes.pop(INPUT_MIME_TYPE, None) == JSON
+    assert (invocation_parameters := cast(str, attributes.pop(LLM_INVOCATION_PARAMETERS, None)))
+    assert (
+        json.loads(invocation_parameters).get("max_output_tokens")
+        == request.generation_config.max_output_tokens
+    )
+    assert attributes.pop(LLM_MODEL_NAME, None) == request.model
+    assert attributes.pop(LLM_PROVIDER, None) == OpenInferenceLLMProviderValues.GOOGLE.value
+    assert attributes.pop(LLM_SYSTEM, None) == OpenInferenceLLMSystemValues.VERTEXAI.value
+    input_prefix = LLM_INPUT_MESSAGES
+    _, _, img_base64 = mock_img
+    assert attributes.pop(message_role(input_prefix, 0), None) == "system"
+    assert (
+        attributes.pop(message_contents_text(input_prefix, 0, 0), None)
+        == request.system_instruction.parts[0].text
+    )
+    contents = request.contents
+    for i, content in enumerate(contents[:-1], 1):
+        assert attributes.pop(message_role(input_prefix, i), None) == _role(content.role)
+        assert (
+            attributes.pop(message_contents_text(input_prefix, i, 0), None) == content.parts[0].text
+        )
+        assert attributes.pop(message_contents_image_url(input_prefix, i, 1), None) == img_base64
+    function_response = contents[-1].parts[0].function_response
+    assert attributes.pop(message_role(input_prefix, len(contents)), None) == "tool"
+    assert attributes.pop(message_name(input_prefix, len(contents)), None) == function_response.name
+    response_json_str = attributes.pop(message_content(input_prefix, len(contents)), None)
+    assert isinstance(response_json_str, str)
+    assert json.loads(response_json_str) == FunctionResponse.to_dict(function_response)["response"]
+    output_value = attributes.pop(OUTPUT_VALUE, None)
+    assert isinstance(output_value, str)
+    received = sorted(
+        (GenerateContentResponse.to_dict(c)["candidates"][0] for c in chunks),
+        key=lambda c: c["index"],
+    )
+    assert json.loads(output_value)["candidates"] == received
+    assert attributes.pop(OUTPUT_MIME_TYPE, None) == JSON
+    prefix = LLM_OUTPUT_MESSAGES
+    assert attributes.pop(message_role(prefix, 1), None) == "assistant"
+    assert attributes.pop(message_contents_text(prefix, 1, 0), None) == "a"
+    assert attributes.pop(message_role(prefix, 2), None) == "assistant"
+    assert attributes.pop(tool_call_function_name(prefix, 2, 0), None) == "xyz"
+    args_json_str = attributes.pop(tool_call_function_arguments(prefix, 2, 0), None)
+    assert isinstance(args_json_str, str)
+    assert json.loads(args_json_str) == {"a": 1.0, "b": 2.0, "c": 3.0}
+    assert attributes == {}
 
 
 def test_instrumentor_multiple_function_responses(
