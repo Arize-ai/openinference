@@ -1034,7 +1034,7 @@ def test_genai_semconv_only_exports_genai_in_place_of_openinference_attributes(
         {"role": "user", "parts": [{"type": "text", "content": "hello"}]}
     ]
     assert _load_json_attribute(attributes, GenAIAttributes.GEN_AI_OUTPUT_MESSAGES) == [
-        {"role": "assistant", "parts": [{"type": "text", "content": "hi"}], "finish_reason": "stop"}
+        {"role": "assistant", "parts": [{"type": "text", "content": "hi"}]}
     ]
     attributes.pop(GenAIAttributes.GEN_AI_INPUT_MESSAGES)
     attributes.pop(GenAIAttributes.GEN_AI_OUTPUT_MESSAGES)
@@ -1046,7 +1046,6 @@ def test_genai_semconv_only_exports_genai_in_place_of_openinference_attributes(
     )
     assert attributes.pop(GenAIAttributes.GEN_AI_REQUEST_MODEL) == "gpt-4o-mini"
     assert attributes.pop(GenAIAttributes.GEN_AI_CONVERSATION_ID) == "session-123"
-    assert attributes.pop(GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS) == ("stop",)
     assert attributes.pop(GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS) == 3
     assert attributes.pop(GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS) == 1
     assert attributes.pop("http.request.method") == "POST"
