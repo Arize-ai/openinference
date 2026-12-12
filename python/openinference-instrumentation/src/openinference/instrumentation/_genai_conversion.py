@@ -1,5 +1,4 @@
 import json
-import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any, Dict, List, Optional, Tuple
@@ -24,6 +23,7 @@ from openinference.semconv.trace import (
     ToolCallAttributes,
 )
 
+from ._blob_upload import parse_base64_data_uri
 from ._genai_attributes import (
     GenAIAttributes,
     GenAIMessagePartTypeValues,
@@ -36,8 +36,6 @@ from ._genai_attributes import (
 )
 from .config import REDACTED_VALUE
 from .helpers import safe_json_dumps
-
-_DATA_URL_PATTERN = re.compile(r"^data:(?P<mime>[^;]+);base64,(?P<content>.+)$")
 
 _OPENINFERENCE_SPAN_ATTRIBUTE_KEYS = frozenset(
     value
@@ -768,12 +766,13 @@ def _content_is_duplicate(content: str, parts: Sequence[Mapping[str, Any]]) -> b
 def _image_part_from_url(url: Optional[str]) -> Optional[Dict[str, Any]]:
     if url is None:
         return None
-    if data_url_match := _DATA_URL_PATTERN.match(url):
+    if parsed := parse_base64_data_uri(url):
+        mime_type, content = parsed
         return {
             "type": GenAIMessagePartTypeValues.BLOB.value,
             "modality": GenAIModalityValues.IMAGE.value,
-            "mime_type": data_url_match.group("mime"),
-            "content": data_url_match.group("content"),
+            "mime_type": mime_type,
+            "content": content,
         }
     return {
         "type": GenAIMessagePartTypeValues.URI.value,
