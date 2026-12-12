@@ -38,6 +38,8 @@ from openinference.instrumentation.agno.utils import (
     _bind_arguments,
     _flatten,
     _generate_node_id,
+    _normalize_id,
+    _run_arguments,
 )
 from openinference.semconv.trace import (
     MessageAttributes,
@@ -143,21 +145,6 @@ def _span_method_name(wrapped: Callable[..., Any], default: str) -> str:
     return default
 
 
-def _run_arguments(arguments: Mapping[str, Any]) -> Iterator[Tuple[str, AttributeValue]]:
-    user_id = arguments.get("user_id")
-    session_id = arguments.get("session_id")
-
-    # For agno v2: session_id might be in the session object for internal _run method
-    session = arguments.get("session")
-    if session and hasattr(session, "session_id"):
-        session_id = session.session_id
-
-    if session_id:
-        yield SESSION_ID, session_id
-    if user_id:
-        yield USER_ID, user_id
-
-
 def _agent_run_attributes(
     agent: Union[Agent, Team],
     key_suffix: str = "",
@@ -175,8 +162,8 @@ def _agent_run_attributes(
         if hasattr(agent, "id") and agent.id:
             yield "agno.team.id", agent.id
 
-        if hasattr(agent, "user_id") and agent.user_id:
-            yield USER_ID, agent.user_id
+        if (user_id := _normalize_id(getattr(agent, "user_id", None), "user_id")) is not None:
+            yield USER_ID, user_id
 
         # Use context parent instead of structural parent
         if context_parent_id:
@@ -198,8 +185,8 @@ def _agent_run_attributes(
         if hasattr(agent, "id") and agent.id:
             yield "agno.agent.id", agent.id
 
-        if hasattr(agent, "user_id") and agent.user_id:
-            yield USER_ID, agent.user_id
+        if (user_id := _normalize_id(getattr(agent, "user_id", None), "user_id")) is not None:
+            yield USER_ID, user_id
 
         # Use context parent instead of structural parent
         if context_parent_id:
@@ -726,7 +713,6 @@ class _RunWrapper:
 # span attributes
 INPUT_MIME_TYPE = SpanAttributes.INPUT_MIME_TYPE
 INPUT_VALUE = SpanAttributes.INPUT_VALUE
-SESSION_ID = SpanAttributes.SESSION_ID
 OPENINFERENCE_SPAN_KIND = SpanAttributes.OPENINFERENCE_SPAN_KIND
 OUTPUT_MIME_TYPE = SpanAttributes.OUTPUT_MIME_TYPE
 OUTPUT_VALUE = SpanAttributes.OUTPUT_VALUE
