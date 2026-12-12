@@ -18,6 +18,7 @@ import {
   isString,
   isUndefined,
 } from "../../utils";
+import { REDACTED_VALUE } from "../trace-config/constants";
 import { getIndexedBuckets, unflattenAttributes } from "./flattenedAttributeUtils";
 import {
   GenAIAttributes,
@@ -410,12 +411,28 @@ function getResponseAttributes({
 }
 
 /**
- * Resolves `gen_ai.tool.call.arguments` from `tool.parameters`, which is either
- * a single value or flattened into `tool.parameters.*` attributes.
+ * Resolves `gen_ai.tool.call.arguments`, the arguments passed to this tool call.
+ *
+ * - `tool_call.function.arguments` holds only this call's arguments where a
+ *   writer puts it on the tool span. Hiding inputs does not mask it, so it is
+ *   skipped once `input.value` has been redacted.
+ * - A JSON object in `input.value` holds the arguments of this call.
+ * - `tool.parameters` (a single value or flattened into `tool.parameters.*`)
+ *   is the tool's definition for most writers, so it is read only when
+ *   `input.value` has no JSON object.
  * @param attributes - The OpenInference span attributes
  * @returns The JSON encoded arguments, or undefined when the span has none
  */
 function getToolCallArguments(attributes: UnknownRecord): string | undefined {
+  const inputValue = attributes[SemanticConventions.INPUT_VALUE];
+  const callArguments = attributes[SemanticConventions.TOOL_CALL_FUNCTION_ARGUMENTS_JSON];
+  if (!isNullish(callArguments) && inputValue !== REDACTED_VALUE) {
+    return serializeJSONLikeValue(callArguments);
+  }
+  if (isRecord(parseJSONIfString(inputValue))) {
+    // keep the original encoding: a parse and stringify round trip can round large integers
+    return serializeJSONLikeValue(inputValue);
+  }
   if (SemanticConventions.TOOL_PARAMETERS in attributes) {
     return serializeJSONLikeValue(attributes[SemanticConventions.TOOL_PARAMETERS]);
   }

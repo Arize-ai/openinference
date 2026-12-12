@@ -362,6 +362,69 @@ describe("getGenAIAttributes", () => {
       });
     });
 
+    it("should read the call's arguments from a JSON input value before the tool schema", () => {
+      // the @tracer.tool style: tool.parameters holds the schema, input.value the call
+      expect(
+        getGenAIAttributes({
+          "openinference.span.kind": "TOOL",
+          "tool.name": "get_weather",
+          "tool.parameters":
+            '{"type": "object", "title": "get_weather", "properties": {"city": {"type": "string"}}, "required": ["city"]}',
+          "input.value": '{"city": "Denver"}',
+          "input.mime_type": "application/json",
+        }),
+      ).toMatchObject({
+        "gen_ai.tool.call.arguments": '{"city": "Denver"}',
+      });
+    });
+
+    it("should keep the input value's encoding of the arguments", () => {
+      expect(
+        getGenAIAttributes({
+          "openinference.span.kind": "TOOL",
+          "input.value": '{"user_id": 1234567890123456789}',
+        }),
+      ).toMatchObject({
+        "gen_ai.tool.call.arguments": '{"user_id": 1234567890123456789}',
+      });
+    });
+
+    it("should fall back to tool parameters when the input value is not a JSON object", () => {
+      for (const inputValue of ["Denver", '["Denver"]', "42"]) {
+        expect(
+          getGenAIAttributes({
+            "openinference.span.kind": "TOOL",
+            "tool.parameters": '{"city":"Paris"}',
+            "input.value": inputValue,
+          }),
+        ).toMatchObject({
+          "gen_ai.tool.call.arguments": '{"city":"Paris"}',
+        });
+      }
+    });
+
+    it("should prefer tool_call.function.arguments on the tool span", () => {
+      // ag2 puts the whole function call in input.value and the plain arguments here
+      expect(
+        getGenAIAttributes({
+          "openinference.span.kind": "TOOL",
+          "input.value": '{"name": "get_weather", "arguments": "{\\"city\\": \\"Denver\\"}"}',
+          "tool_call.function.arguments": '{"city": "Denver"}',
+        }),
+      ).toMatchObject({
+        "gen_ai.tool.call.arguments": '{"city": "Denver"}',
+      });
+    });
+
+    it("should not export tool_call.function.arguments once the input value is redacted", () => {
+      const genAIAttributes = getGenAIAttributes({
+        "openinference.span.kind": "TOOL",
+        "input.value": "__REDACTED__",
+        "tool_call.function.arguments": '{"city": "Denver"}',
+      });
+      expect(genAIAttributes["gen_ai.tool.call.arguments"]).toBeUndefined();
+    });
+
     it("should not write to Object.prototype when unflattening tool parameters", () => {
       const genAIAttributes = getGenAIAttributes({
         "openinference.span.kind": "TOOL",
