@@ -207,7 +207,10 @@ class _Stream(ObjectProxy):  # type: ignore[misc,type-arg,unused-ignore]
             close = getattr(self.__wrapped__, "close", None)
             if callable(close):
                 close()
-        finally:
+        except BaseException as exception:
+            self._finish_error(exception)
+            raise
+        else:
             # Closed before exhaustion: leave the span status UNSET to
             # distinguish a truncated stream from a completed one.
             self._finish(None)
@@ -217,7 +220,10 @@ class _Stream(ObjectProxy):  # type: ignore[misc,type-arg,unused-ignore]
             aclose = getattr(self.__wrapped__, "aclose", None)
             if callable(aclose):
                 await aclose()
-        finally:
+        except BaseException as exception:
+            self._finish_error(exception)
+            raise
+        else:
             self._finish(None)
 
     def __del__(self) -> None:

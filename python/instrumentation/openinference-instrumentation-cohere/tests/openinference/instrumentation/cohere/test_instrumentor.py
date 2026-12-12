@@ -33,6 +33,7 @@ from cohere.v2.types import (
     V2RerankResponse,
     V2RerankResponseResultsItem,
 )
+from httpx import CloseError
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -873,6 +874,101 @@ async def test_async_chat_stream_explicit_aclose(
     assert span.status.status_code == StatusCode.UNSET
     assert attrs[SpanAttributes.OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.LLM.value
     assert attrs[SpanAttributes.OUTPUT_VALUE] == '{"role": "assistant"}'
+
+
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_chat_stream_close(
+    close_fails: bool,
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    message = "connection closed with an error"
+
+    @contextmanager
+    def _chat_stream(self: Any, **kwargs: Any) -> Iterator[Any]:
+        try:
+            yield SimpleNamespace(data=iter(_stream_events()))
+        finally:
+            if close_fails:
+                raise CloseError(message)
+
+    monkeypatch.setattr(RawV2Client, "chat_stream", _chat_stream)
+
+    stream = _client().chat_stream(
+        model="command-a-03-2025",
+        messages=[_user_message("Why is the sky blue?")],
+    )
+    stream_iterator = iter(stream)
+    # Consume message-start, content-start, and first content-delta
+    for _ in range(3):
+        next(stream_iterator)
+    if close_fails:
+        with pytest.raises(CloseError, match=message):
+            stream.close()  # type: ignore[attr-defined]
+    else:
+        stream.close()  # type: ignore[attr-defined]
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    attrs = dict(span.attributes or {})
+    assert span.name == "ClientV2.chat_stream"
+    assert span.status.status_code == (StatusCode.ERROR if close_fails else StatusCode.UNSET)
+    assert [event.name for event in span.events] == (["exception"] if close_fails else [])
+    if close_fails:
+        assert span.status.description == f"CloseError: {message}"
+        assert dict(span.events[0].attributes or {})["exception.message"] == message
+    assert attrs[SpanAttributes.OUTPUT_VALUE] == "The sky is blue "
+
+
+@pytest.mark.parametrize("close_fails", [False, True])
+async def test_async_chat_stream_close(
+    close_fails: bool,
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    message = "connection closed with an error"
+
+    @asynccontextmanager
+    async def _chat_stream(self: Any, **kwargs: Any) -> Any:
+        async def _data() -> Any:
+            for event in _stream_events():
+                yield event
+
+        try:
+            yield SimpleNamespace(data=_data())
+        finally:
+            if close_fails:
+                raise CloseError(message)
+
+    monkeypatch.setattr(AsyncRawV2Client, "chat_stream", _chat_stream)
+
+    client = cohere.AsyncClientV2(api_key="fake-key")
+    stream = client.chat_stream(
+        model="command-a-03-2025",
+        messages=[_user_message("Why is the sky blue?")],
+    )
+    # Consume message-start, content-start, and first content-delta. A never-started
+    # async generator's aclose() does not enter the raw context manager.
+    for _ in range(3):
+        await stream.__anext__()
+    if close_fails:
+        with pytest.raises(CloseError, match=message):
+            await stream.aclose()  # type: ignore[attr-defined]
+    else:
+        await stream.aclose()  # type: ignore[attr-defined]
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    attrs = dict(span.attributes or {})
+    assert span.name == "AsyncClientV2.chat_stream"
+    assert span.status.status_code == (StatusCode.ERROR if close_fails else StatusCode.UNSET)
+    assert [event.name for event in span.events] == (["exception"] if close_fails else [])
+    if close_fails:
+        assert span.status.description == f"CloseError: {message}"
+        assert dict(span.events[0].attributes or {})["exception.message"] == message
+    assert attrs[SpanAttributes.OUTPUT_VALUE] == "The sky is blue "
 
 
 def test_chat_stream_with_tool_calls(
