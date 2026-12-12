@@ -59,7 +59,7 @@ instead of `annotations.*`. Trace and session scopes add the corresponding
 `trace.` or `session.` prefix. Session-scoped annotations also require the
 carrying span to have `session.id`; post-hoc span and trace annotations require
 the target Span Link described in the
-[annotation specification](../../spec/annotations.md).
+[annotation specification](../../spec/feedback/annotations.md).
 
 ## Customizing Spans
 
@@ -128,11 +128,28 @@ See [`examples/async_context_attribute_decorators.py`](examples/async_context_at
 
 You can read more about this in our [docs](https://docs.arize.com/phoenix/tracing/how-to-tracing/customize-spans).
 
+## Suppressing Tracing
+
+`suppress_tracing` turns off span creation for everything inside its block. It works as a
+regular context manager and as an async one:
+
+```python
+from openinference.instrumentation import suppress_tracing
+
+with suppress_tracing():
+    ...  # no spans are created here
+
+async with suppress_tracing():
+    ...  # nor here, including across awaits
+```
+
+See [`examples/suppress_tracing_sync_async.py`](examples/suppress_tracing_sync_async.py) for a runnable example that exports to a local Phoenix server and shows both forms.
+
 ## Tracing Configuration
 
 This package contains the central `TraceConfig` class, which lets you specify a tracing configuration that lets you control settings like data privacy and payload sizes. For instance, you may want to keep sensitive information from being logged for security reasons, or you may want to limit the size of the base64 encoded images logged to reduced payload size.
 
-In addition, you an also use environment variables, read more [here](../../spec/configuration.md). The following is an example of using the `TraceConfig` object:
+In addition, you an also use environment variables, read more [here](../../spec/configuration/trace-config.md). The following is an example of using the `TraceConfig` object:
 
 ```python
 from openinference.instrumentation import TraceConfig
@@ -151,3 +168,33 @@ tracer_provider = ...
 # This example uses the OpenAIInstrumentor, but it works with any of our auto instrumentors
 OpenAIInstrumentor().instrument(tracer_provider=tracer_provider, config=config)
 ```
+
+### Overriding the configuration for a scope
+
+`using_trace_config` hides more content for spans started within its scope, for example for some requests only. It works as a context manager or a decorator, for sync and async code.
+
+A scope can only add masking. It accepts the `hide_*` fields, set to `True`, and raises `TypeError` for `False` or any other field. Content that the instrumentor's config (or an `OPENINFERENCE_HIDE_*` environment variable) hides stays hidden inside every scope, and every other field keeps the instrumentor's value. Nested scopes combine their hidden fields, so an inner scope can't unhide what an outer scope hides.
+
+```python
+from openinference.instrumentation import using_trace_config
+
+with using_trace_config(hide_inputs=True, hide_outputs=True):
+    client.chat.completions.create(...)
+
+@using_trace_config(hide_inputs=True)
+async def handle_sensitive_request(...):
+    ...
+```
+
+The config is resolved when a span starts and applies to everything recorded on that span, so streamed responses that finish after the block exits are still covered.
+
+The override is stored in the OpenTelemetry context. Threads started inside the block, such as `ThreadPoolExecutor` workers and `loop.run_in_executor` calls, don't inherit it, and spans created there use the instrumentor's config. `asyncio.create_task` and `asyncio.to_thread` copy the context, so they do inherit it. Propagate the context explicitly when you need the override in a thread:
+
+```python
+import contextvars
+
+with using_trace_config(hide_inputs=True):
+    executor.submit(contextvars.copy_context().run, call_llm, prompt)
+```
+
+Instrumentation authors: call `get_current_trace_config(config)` when a span starts and use the result for every content decision on that span, instead of the config passed to `instrument()`.

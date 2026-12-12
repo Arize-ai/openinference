@@ -1,5 +1,173 @@
 # Changelog
 
+## [1.2.8](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.2.7...python-openinference-instrumentation-agno-v1.2.8) (2026-12-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.85 ([#4657](https://github.com/Arize-ai/openinference/issues/4657)) ([1ea1231](https://github.com/Arize-ai/openinference/commit/1ea1231bdb29fbbbf7e11c79a92e1d5c2bceec1c))
+
+## [1.2.7](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.2.6...python-openinference-instrumentation-agno-v1.2.7) (2026-12-10)
+
+
+### Bug Fixes
+
+* **agno:** restore caller span after a workflow run raises ([#4341](https://github.com/Arize-ai/openinference/issues/4341)) ([bb3ebed](https://github.com/Arize-ai/openinference/commit/bb3ebed9a2228a805fe54a4d8a8a18c02733d750))
+* **agno:** serialize non-JSON input values instead of raising ([#4338](https://github.com/Arize-ai/openinference/issues/4338)) ([84f48f4](https://github.com/Arize-ai/openinference/commit/84f48f48670aefb2bf896b9b1289f907e8f380e7))
+* bump openinference-instrumentation minimum to &gt;=0.1.84 ([#4511](https://github.com/Arize-ai/openinference/issues/4511)) ([5537269](https://github.com/Arize-ai/openinference/commit/55372693447113b8db83834df23cfe21ed8cd01d))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.48 ([#4512](https://github.com/Arize-ai/openinference/issues/4512)) ([59465ac](https://github.com/Arize-ai/openinference/commit/59465ac9ba9a67bcea97eed490985a8fd8912bad))
+
+## [1.2.6](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.2.5...python-openinference-instrumentation-agno-v1.2.6) (2026-12-03)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.83 ([#4429](https://github.com/Arize-ai/openinference/issues/4429)) ([1d6cf21](https://github.com/Arize-ai/openinference/commit/1d6cf21550b91f8d136db94d4bf81a50fbdc5c16))
+
+## [1.2.5](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.2.4...python-openinference-instrumentation-agno-v1.2.5) (2026-11-21)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.82 ([#4413](https://github.com/Arize-ai/openinference/issues/4413)) ([6f8332e](https://github.com/Arize-ai/openinference/commit/6f8332ebba39e401193f599c5e8b87b8a1707ff6))
+
+## [1.2.4](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.2.3...python-openinference-instrumentation-agno-v1.2.4) (2026-11-20)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.81 ([#4379](https://github.com/Arize-ai/openinference/issues/4379)) ([b9bd21e](https://github.com/Arize-ai/openinference/commit/b9bd21e3f07985a4d1d8ef195c2c536998e93bd0))
+
+## [1.2.3](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.2.2...python-openinference-instrumentation-agno-v1.2.3) (2026-11-19)
+
+
+### Bug Fixes
+
+* **agno:** keep the tool span current while a generator tool is consumed ([#4353](https://github.com/Arize-ai/openinference/issues/4353)) ([4b5e982](https://github.com/Arize-ai/openinference/commit/4b5e982aba40235f4764122583e02a34c631fb2e))
+
+## [1.2.2](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.2.1...python-openinference-instrumentation-agno-v1.2.2) (2026-11-19)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.79 ([#4335](https://github.com/Arize-ai/openinference/issues/4335)) ([e03fde3](https://github.com/Arize-ai/openinference/commit/e03fde31a743fedd77fa3e2ab043bfa9b95b7058))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.46 ([#4334](https://github.com/Arize-ai/openinference/issues/4334)) ([70ce76a](https://github.com/Arize-ai/openinference/commit/70ce76aefaf3daa99292bf3d456e496ff75742bd))
+
+## [1.2.1](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.2.0...python-openinference-instrumentation-agno-v1.2.1) (2026-11-16)
+
+
+### Documentation
+
+* **spec:** organize the spec into sections modeled on OpenTelemetry ([#4325](https://github.com/Arize-ai/openinference/issues/4325)) ([46e8ae6](https://github.com/Arize-ai/openinference/commit/46e8ae60d4ec58eec6e4bd72084865c87ecb2993))
+
+## [1.2.0](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.1.5...python-openinference-instrumentation-agno-v1.2.0) (2026-11-12)
+
+
+### Features
+
+* **agno:** activate spans in an injected runtime context ([#3688](https://github.com/Arize-ai/openinference/issues/3688)) ([1c541e0](https://github.com/Arize-ai/openinference/commit/1c541e07041b256757f4a9585d76957e2a8b2db5))
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.77 ([#4293](https://github.com/Arize-ai/openinference/issues/4293)) ([c251fe0](https://github.com/Arize-ai/openinference/commit/c251fe0f334fe5b8ac37c5c37a1e51daafc3a008))
+
+## [1.1.5](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.1.4...python-openinference-instrumentation-agno-v1.1.5) (2026-11-12)
+
+
+### Bug Fixes
+
+* **agno:** fold Anthropic cache tokens into prompt and total token counts ([#4174](https://github.com/Arize-ai/openinference/issues/4174)) ([a076b01](https://github.com/Arize-ai/openinference/commit/a076b01e1eb3ccca8cd6a1473e3aad6adf42cc68))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.44 ([#4279](https://github.com/Arize-ai/openinference/issues/4279)) ([99212dc](https://github.com/Arize-ai/openinference/commit/99212dca730bf28822af57f11ad6e04bbf8683e9))
+
+## [1.1.4](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.1.3...python-openinference-instrumentation-agno-v1.1.4) (2026-11-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.76 ([#4280](https://github.com/Arize-ai/openinference/issues/4280)) ([0d9d7e7](https://github.com/Arize-ai/openinference/commit/0d9d7e73b5f354ed76a6d1cdcedd03de8eeb8f28))
+
+## [1.1.3](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.1.2...python-openinference-instrumentation-agno-v1.1.3) (2026-11-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.75 ([#4203](https://github.com/Arize-ai/openinference/issues/4203)) ([c82a026](https://github.com/Arize-ai/openinference/commit/c82a026681c331351d32eea22b4bfe3cca246c8b))
+
+## [1.1.2](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.1.1...python-openinference-instrumentation-agno-v1.1.2) (2026-11-05)
+
+
+### Bug Fixes
+
+* **agno:** don't resolve an async tools factory in run attributes ([#3998](https://github.com/Arize-ai/openinference/issues/3998)) ([592b1ad](https://github.com/Arize-ai/openinference/commit/592b1ad29d871e40f564c0cf429d5a4160d74df7))
+
+## [1.1.1](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.1.0...python-openinference-instrumentation-agno-v1.1.1) (2026-11-04)
+
+
+### Bug Fixes
+
+* **agno:** restore the current span after Team.run and Team.arun ([#4116](https://github.com/Arize-ai/openinference/issues/4116)) ([d6d2800](https://github.com/Arize-ai/openinference/commit/d6d2800baa6f42bc6cfb96d3dff487e116be3e19))
+* bump openinference-instrumentation minimum to &gt;=0.1.74 ([6534b18](https://github.com/Arize-ai/openinference/commit/6534b18bf6c82129351f891c27da96f006c4befb))
+
+## [1.1.0](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.0.16...python-openinference-instrumentation-agno-v1.1.0) (2026-10-29)
+
+
+### Features
+
+* support Python 3.15 ([#4158](https://github.com/Arize-ai/openinference/issues/4158)) ([9e24fc0](https://github.com/Arize-ai/openinference/commit/9e24fc0bab5e0c6e4a6c483f6d49947d2a6810b1))
+
+## [1.0.16](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.0.15...python-openinference-instrumentation-agno-v1.0.16) (2026-10-29)
+
+
+### Bug Fixes
+
+* bump openinference-semantic-conventions minimum to &gt;=0.1.42 ([#4135](https://github.com/Arize-ai/openinference/issues/4135)) ([dc343d0](https://github.com/Arize-ai/openinference/commit/dc343d0ea719229bc110266ebd004e05d12045e4))
+
+## [1.0.15](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.0.14...python-openinference-instrumentation-agno-v1.0.15) (2026-10-09)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.71 ([#3975](https://github.com/Arize-ai/openinference/issues/3975)) ([3fbad7d](https://github.com/Arize-ai/openinference/commit/3fbad7d4859ad663b4ded076fbb9e5b60d51f4bf))
+
+## [1.0.14](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.0.13...python-openinference-instrumentation-agno-v1.0.14) (2026-10-07)
+
+
+### Bug Fixes
+
+* **agno:** Mark Failed Agent and Team Runs as Errors ([#3951](https://github.com/Arize-ai/openinference/issues/3951)) ([78c1b1d](https://github.com/Arize-ai/openinference/commit/78c1b1d6ce6d7afe764249943d9e420dbeecbb98))
+* **agno:** Mark Failed Model Spans as Errors ([#3953](https://github.com/Arize-ai/openinference/issues/3953)) ([c3624c8](https://github.com/Arize-ai/openinference/commit/c3624c8417e562c820494229a0206252d078d290))
+
+## [1.0.13](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.0.12...python-openinference-instrumentation-agno-v1.0.13) (2026-10-01)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.69 ([#3911](https://github.com/Arize-ai/openinference/issues/3911)) ([ac30a8f](https://github.com/Arize-ai/openinference/commit/ac30a8f3df9da1c0fb00f923a5281ad5cec94674))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.41 ([#3907](https://github.com/Arize-ai/openinference/issues/3907)) ([04fe33f](https://github.com/Arize-ai/openinference/commit/04fe33f2b10147ec4481983f725d89a9ca42fc5f))
+
+## [1.0.12](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.0.11...python-openinference-instrumentation-agno-v1.0.12) (2026-10-01)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.66 ([#3837](https://github.com/Arize-ai/openinference/issues/3837)) ([6ec4270](https://github.com/Arize-ai/openinference/commit/6ec4270e758e3c1309e2c830cf1b4979eae43301))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.39 ([#3836](https://github.com/Arize-ai/openinference/issues/3836)) ([90c1e28](https://github.com/Arize-ai/openinference/commit/90c1e28701ff03ab90f0158adf16b670ed323e36))
+
+## [1.0.11](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.0.10...python-openinference-instrumentation-agno-v1.0.11) (2026-09-29)
+
+
+### Bug Fixes
+
+* **agno:** define local AttributeValue alias for opentelemetry-api&gt;=1.45.0 mypy compatibility ([#3864](https://github.com/Arize-ai/openinference/issues/3864)) ([60f558a](https://github.com/Arize-ai/openinference/commit/60f558a7227e2d4ddd94f7ef8efccf5b94a6ce0c))
+
+## [1.0.10](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.0.9...python-openinference-instrumentation-agno-v1.0.10) (2026-09-15)
+
+
+### Bug Fixes
+
+* **agno:** propagate MessageMetrics.cost to llm.cost.total span attribute ([#3666](https://github.com/Arize-ai/openinference/issues/3666)) ([66ef597](https://github.com/Arize-ai/openinference/commit/66ef5975b75a549346f2203a3c085305b47d3872))
+
 ## [1.0.9](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agno-v1.0.8...python-openinference-instrumentation-agno-v1.0.9) (2026-09-10)
 
 

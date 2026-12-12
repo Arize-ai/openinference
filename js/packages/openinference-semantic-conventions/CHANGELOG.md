@@ -1,5 +1,66 @@
 # @arizeai/openinference-semantic-conventions
 
+## 2.18.1
+
+### Patch Changes
+
+- 2d10c59: Add the well-known `google` value to `DecisionSystem` and `DecisionProvider` for the Gemini Decisions API (`gemini-decision-1`), and add `google` (Gemini Developer API) to `LLMSystem` so the decision value has an `llm.system` counterpart to alias.
+
+## 2.18.0
+
+### Minor Changes
+
+- 15a4c5e: Generate the semantic convention constants from the machine-readable registry in `semantic-conventions/`. Existing exports are unchanged. Adds `COMPLETION_TEXT`, `EMBEDDING_INVOCATION_PARAMETERS`, `LLM_CHOICES`, and `PROMPT_TEXT`; the `AUDIO_*` attributes on `SemanticConventions`; `OpenInferenceSpanKind.UNKNOWN`; `LLMSystem.XAI` and `LLMSystem.DEEPSEEK`; and the entries the prefix and postfix helper objects were missing (for example `LLMAttributePostfixes.choices`).
+
+## 2.17.1
+
+### Patch Changes
+
+- 3154e2b: Stop building and publishing the unused `dist/esnext` output and the non-standard `esnext` package field. Entry points resolved through `exports`, `main` and `module` are unchanged.
+
+## 2.17.0
+
+### Minor Changes
+
+- 7f295ae: Add `DOUBLEWORD` to the `LLMProvider` enum, giving Doubleword (`https://api.doubleword.ai/v1`), an OpenAI-compatible inference provider, a well-known `llm.provider` value instead of leaving it to a custom string. Mirrors the same addition in the Python, Java, and Go semantic conventions and in the spec's well-known value table.
+
+## 2.16.0
+
+### Minor Changes
+
+- 10bb8cc: Add `IBM` to the `LLMProvider` enum, giving IBM watsonx.ai a well-known `llm.provider` value (`ibm`) instead of leaving it to a custom string. Mirrors the same addition in the Python, Java, and Go semantic conventions and in the spec's well-known value table.
+
+## 2.15.0
+
+### Minor Changes
+
+- dc63d01: Add `message_content.document`, `document.url`, `document.mime_type`, `document.name`, `input.documents`, and `output.documents` constants for file documents such as PDFs.
+
+## 2.14.0
+
+### Minor Changes
+
+- 53b7a0e: Add `decision.model_name`, `decision.request.model_name`, `decision.response.model_name`, `decision.system`, `decision.provider`, `decision.token_count.input`, and `decision.token_count.output` attributes for `DECISION` spans, plus `DecisionSystem` and `DecisionProvider` well-known value enums that alias the matching `LLMSystem` and `LLMProvider` values.
+
+## 2.13.0
+
+### Minor Changes
+
+- a1f276c: Add the `DECISION` span kind to `OpenInferenceSpanKind` for decision model calls that score or select among candidate options.
+- a719562: Add `ORACLE` to the `LLMProvider` enum, giving Oracle Cloud Infrastructure Generative AI (`https://inference.generativeai.<region>.oci.oraclecloud.com`) a well-known `llm.provider` value instead of leaving it to a custom string. Mirrors the same addition in the Python, Java, and Go semantic conventions and in the spec's well-known value table.
+
+## 2.12.0
+
+### Minor Changes
+
+- 5a075b9: Add TypeSafe AI SDK instrumentation with one LLM span per systemOne call, structured JSON input/output payloads, question confidence metadata, token usage, context propagation, and configurable masking. Preserve the SDK's APIPromise interface and support both ESM and CommonJS. Add TypeSafe provider and system values to the semantic conventions and recognize the TypeSafe API hostname in provider inference.
+
+## 2.11.0
+
+### Minor Changes
+
+- 0ff0af2: Add `input.images` and `output.images` semantic conventions, letting any span kind record images without the LLM message structure.
+
 ## 2.10.0
 
 ### Minor Changes

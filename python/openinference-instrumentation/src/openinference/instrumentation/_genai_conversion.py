@@ -18,6 +18,7 @@ from openinference.semconv.trace import (
     OpenInferenceMimeTypeValues,
     OpenInferenceSpanKindValues,
     PromptAttributes,
+    RerankerAttributes,
     SpanAttributes,
     ToolAttributes,
     ToolCallAttributes,
@@ -33,9 +34,35 @@ from ._genai_attributes import (
     GenAIRoleValues,
     GenAIToolTypeValues,
 )
+from .config import REDACTED_VALUE
 from .helpers import safe_json_dumps
 
 _DATA_URL_PATTERN = re.compile(r"^data:(?P<mime>[^;]+);base64,(?P<content>.+)$")
+
+_OPENINFERENCE_SPAN_ATTRIBUTE_KEYS = frozenset(
+    value
+    for attributes_class in (SpanAttributes, RerankerAttributes)
+    for name, value in vars(attributes_class).items()
+    if name.isupper() and isinstance(value, str)
+)
+# OTel general semconv also defines attributes under these, e.g. `user.email`.
+_SHARED_NAMESPACES = frozenset({"session", "user"})
+_OPENINFERENCE_NAMESPACES = (
+    frozenset(key.split(".", 1)[0] for key in _OPENINFERENCE_SPAN_ATTRIBUTE_KEYS)
+    - _SHARED_NAMESPACES
+)
+_OPENINFERENCE_KEYS_IN_SHARED_NAMESPACES = tuple(
+    key for key in _OPENINFERENCE_SPAN_ATTRIBUTE_KEYS if key.split(".", 1)[0] in _SHARED_NAMESPACES
+)
+
+
+def is_openinference_attribute(key: str) -> bool:
+    if key.split(".", 1)[0] in _OPENINFERENCE_NAMESPACES:
+        return True
+    return any(
+        key == oi_key or key.startswith(f"{oi_key}.")
+        for oi_key in _OPENINFERENCE_KEYS_IN_SHARED_NAMESPACES
+    )
 
 
 def get_genai_attributes(
@@ -116,7 +143,7 @@ def get_genai_usage_attributes(
         ),
         (
             SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE,
-            GenAIAttributes.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS,
+            GenAIAttributes.GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS,
         ),
     ):
         value = attributes.get(oi_key)
@@ -138,7 +165,7 @@ def get_genai_message_attributes(
         _output_messages if _output_messages is not None else _get_output_messages(attributes)
     )
 
-    # `any`-typed OTel GenAI attrs are JSON-string-encoded on spans per semconv v1.41.1;
+    # `any`-typed OTel GenAI attrs are JSON-string-encoded on spans per the GenAI semconv;
     # span attribute values can't be nested structures.
     if input_messages:
         genai_attributes[GenAIAttributes.GEN_AI_INPUT_MESSAGES] = safe_json_dumps(input_messages)
@@ -160,11 +187,13 @@ def get_genai_response_attributes(
         genai_attributes[GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS] = tuple(finish_reasons)
 
     if _get_oi_span_kind(attributes) == OpenInferenceSpanKindValues.LLM.value:
-        if response_payload := _get_response_payload(attributes):
-            if response_id := _as_optional_str(response_payload.get("id")):
-                genai_attributes[GenAIAttributes.GEN_AI_RESPONSE_ID] = response_id
-            if response_model := _as_optional_str(response_payload.get("model")):
-                genai_attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL] = response_model
+        response_payload = _get_response_payload(attributes) or {}
+        if response_id := _as_optional_str(response_payload.get("id")):
+            genai_attributes[GenAIAttributes.GEN_AI_RESPONSE_ID] = response_id
+        if response_model := _as_optional_str(
+            attributes.get(SpanAttributes.LLM_RESPONSE_MODEL_NAME)
+        ) or _as_optional_str(response_payload.get("model")):
+            genai_attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL] = response_model
 
     return genai_attributes
 
@@ -533,11 +562,11 @@ def _build_genai_message_from_marshaled(
     elif name := _as_optional_str(message.get("message.name")):
         genai_message["name"] = name
 
-    finish_reason = _as_optional_str(message.get("finish_reason"))
     if is_output:
-        genai_message["finish_reason"] = _normalize_finish_reason(
-            finish_reason
-        ) or _default_finish_reason(genai_message)
+        if finish_reason := _normalize_finish_reason(
+            _as_optional_str(message.get("finish_reason"))
+        ) or _infer_finish_reason_from_parts(genai_message):
+            genai_message["finish_reason"] = finish_reason
 
     return genai_message
 
@@ -595,9 +624,12 @@ def _build_genai_message_from_bucket(
         finish_reason = _normalize_finish_reason(
             _as_optional_str(bucket.get("message.finish_reason"))
         )
-        genai_message["finish_reason"] = (
-            finish_reason or fallback_finish_reason or _default_finish_reason(genai_message)
-        )
+        if finish_reason := (
+            finish_reason
+            or fallback_finish_reason
+            or _infer_finish_reason_from_parts(genai_message)
+        ):
+            genai_message["finish_reason"] = finish_reason
 
     return genai_message
 
@@ -839,7 +871,7 @@ def _get_choice_texts(attributes: Mapping[str, AttributeValue]) -> List[str]:
     return [buckets[index] for index in sorted(buckets)]
 
 
-def _get_default_output_finish_reason(attributes: Mapping[str, AttributeValue]) -> str:
+def _get_default_output_finish_reason(attributes: Mapping[str, AttributeValue]) -> Optional[str]:
     explicit_finish_reasons = _get_explicit_finish_reasons(attributes)
     if explicit_finish_reasons:
         return explicit_finish_reasons[0]
@@ -850,7 +882,7 @@ def _get_default_output_finish_reason(attributes: Mapping[str, AttributeValue]) 
         for key in attributes
     ):
         return "tool_call"
-    return "stop"
+    return None
 
 
 def _get_response_finish_reasons(
@@ -866,16 +898,18 @@ def _get_response_finish_reasons(
         _output_messages if _output_messages is not None else _get_output_messages(attributes)
     )
     return [
-        _normalize_finish_reason(_as_optional_str(message.get("finish_reason"))) or "stop"
+        finish_reason
         for message in output_messages
         if isinstance(message, Mapping)
+        and (finish_reason := _as_optional_str(message.get("finish_reason")))
     ]
 
 
 def _get_explicit_finish_reasons(attributes: Mapping[str, AttributeValue]) -> List[str]:
     finish_reason = attributes.get(SpanAttributes.LLM_FINISH_REASON)
     if isinstance(finish_reason, str):
-        return [_normalize_finish_reason(finish_reason) or "stop"]
+        normalized_finish_reason = _normalize_finish_reason(finish_reason)
+        return [normalized_finish_reason] if normalized_finish_reason else []
     if isinstance(finish_reason, Sequence) and not isinstance(finish_reason, str):
         return [
             normalized_finish_reason
@@ -894,17 +928,17 @@ def _normalize_finish_reason(finish_reason: Optional[str]) -> Optional[str]:
     return lowered
 
 
-def _default_finish_reason(message: Mapping[str, Any]) -> str:
+def _infer_finish_reason_from_parts(message: Mapping[str, Any]) -> Optional[str]:
     parts = message.get("parts")
     if not isinstance(parts, Sequence) or isinstance(parts, str):
-        return "stop"
+        return None
     if any(
         isinstance(part, Mapping)
         and _as_optional_str(part.get("type")) == GenAIMessagePartTypeValues.TOOL_CALL.value
         for part in parts
     ):
         return "tool_call"
-    return "stop"
+    return None
 
 
 def _get_tool_definitions(attributes: Mapping[str, AttributeValue]) -> List[Dict[str, Any]]:
@@ -1027,6 +1061,20 @@ def _with_default_tool_type(tool_definition: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _get_tool_call_arguments(attributes: Mapping[str, AttributeValue]) -> Optional[str]:
+    input_value = attributes.get(SpanAttributes.INPUT_VALUE)
+    # tool_call.function.arguments holds only this call's arguments where a writer puts it on
+    # the tool span (ag2, agentspec). hide_inputs does not mask it, so it is skipped once
+    # input.value has been redacted.
+    call_arguments = attributes.get(ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON)
+    if call_arguments is not None and input_value != REDACTED_VALUE:
+        return _serialize_jsonish_attribute_value(call_arguments)
+
+    # A JSON object in input.value holds the arguments of this call. tool.parameters is the
+    # tool's definition for most writers, so it is read only when input.value has no object.
+    input_arguments = _maybe_parse_json(input_value)
+    if isinstance(input_arguments, Mapping):
+        return safe_json_dumps(input_arguments)
+
     if SpanAttributes.TOOL_PARAMETERS in attributes:
         return _serialize_jsonish_attribute_value(attributes[SpanAttributes.TOOL_PARAMETERS])
 
@@ -1267,7 +1315,7 @@ def _coerce_string_sequence(value: Any) -> Optional[Tuple[str, ...]]:
 _PARAMETER_MAPPINGS: Tuple[Tuple[str, Tuple[str, ...], Any], ...] = (
     (GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE, ("temperature",), _coerce_float),
     (GenAIAttributes.GEN_AI_REQUEST_TOP_P, ("top_p",), _coerce_float),
-    (GenAIAttributes.GEN_AI_REQUEST_TOP_K, ("top_k",), _coerce_float),
+    (GenAIAttributes.GEN_AI_REQUEST_TOP_K, ("top_k",), _coerce_int),
     (
         GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS,
         ("max_tokens", "max_completion_tokens", "max_output_tokens"),

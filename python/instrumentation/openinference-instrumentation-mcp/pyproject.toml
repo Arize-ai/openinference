@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "OpenInference MCP Instrumentation"
 readme = "README.md"
 license = "Apache-2.0"
-requires-python = ">=3.10, <3.15"
+requires-python = ">=3.10, <3.16"
 authors = [
   { name = "OpenInference Authors", email = "oss@arize.com" },
 ]
@@ -23,10 +23,11 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
 ]
 dependencies = [
   "opentelemetry-api",
-  "openinference-instrumentation>=0.1.61",
+  "openinference-instrumentation>=0.1.85",
   "opentelemetry-instrumentation>=0.49b0",
   "wrapt",
 ]
@@ -79,6 +80,15 @@ exclude = [
 ignore_missing_imports = true
 module = [
   "wrapt",
+]
+
+# opentelemetry-instrumentation >= 0.67b0 is typed, but BaseInstrumentor.__new__ is not
+# annotated, so constructing MCPInstrumentor would be an untyped call under strict mode.
+# Skip following it so BaseInstrumentor stays Any across old and new upstream versions.
+[[tool.mypy.overrides]]
+follow_imports = "skip"
+module = [
+  "opentelemetry.instrumentation.*",
 ]
 
 [tool.ruff]

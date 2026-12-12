@@ -12,7 +12,12 @@ from opentelemetry import trace as trace_api
 from opentelemetry.trace import INVALID_SPAN
 from opentelemetry.util.types import AttributeValue
 
-from openinference.instrumentation import TraceConfig, get_attributes_from_context, safe_json_dumps
+from openinference.instrumentation import (
+    TraceConfig,
+    get_attributes_from_context,
+    get_current_trace_config,
+    safe_json_dumps,
+)
 from openinference.instrumentation.google_genai import cache_attributes
 from openinference.instrumentation.google_genai._context import (
     CapturedRequestScope,
@@ -21,6 +26,12 @@ from openinference.instrumentation.google_genai._context import (
     get_llm_invocation_parameters,
     get_tool_attributes,
 )
+from openinference.instrumentation.google_genai._decision_attributes import (
+    get_request_attributes as get_decision_request_attributes,
+)
+from openinference.instrumentation.google_genai._decision_attributes import (
+    get_response_attributes as get_decision_response_attributes,
+)
 from openinference.instrumentation.google_genai._interactions_stream import _InteractionsStream
 from openinference.instrumentation.google_genai._request_attributes_extractor import (
     _RequestAttributesExtractor,
@@ -28,7 +39,7 @@ from openinference.instrumentation.google_genai._request_attributes_extractor im
 from openinference.instrumentation.google_genai._response_attributes_extractor import (
     _ResponseAttributesExtractor,
 )
-from openinference.instrumentation.google_genai._stream import _Stream
+from openinference.instrumentation.google_genai._stream import _AsyncStream, _SyncStream
 from openinference.instrumentation.google_genai._utils import _finish_tracing
 from openinference.instrumentation.google_genai._with_span import _WithSpan
 from openinference.instrumentation.google_genai.interactions_attributes import (
@@ -109,6 +120,10 @@ class _WithTracer(ABC):
         self._tracer = tracer
         config = getattr(tracer, "_self_config", None)
         self._config = config if isinstance(config, TraceConfig) else None
+
+    def _current_config(self) -> TraceConfig | None:
+        """The instrumentor's config with any active ``using_trace_config`` override applied."""
+        return get_current_trace_config(self._config) if self._config is not None else None
 
     @contextmanager
     def _start_as_current_span(
@@ -199,6 +214,7 @@ class _SyncEmbedContentWrapper(_WithTracer):
             return wrapped(*args, **kwargs)
 
         request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
+        config = self._current_config()
         span_name = "EmbedContent"
         with self._start_as_current_span(
             span_name=span_name,
@@ -210,8 +226,8 @@ class _SyncEmbedContentWrapper(_WithTracer):
             with CapturedRequestScope():
                 try:
                     response = wrapped(*args, **kwargs)
-                except Exception as exception:
-                    _set_captured_embedding_attributes(span, self._config)
+                except BaseException as exception:
+                    _set_captured_embedding_attributes(span, config)
                     span.record_exception(exception)
                     status = trace_api.Status(
                         status_code=trace_api.StatusCode.ERROR,
@@ -219,7 +235,7 @@ class _SyncEmbedContentWrapper(_WithTracer):
                     )
                     span.finish_tracing(status=status)
                     raise
-                _set_captured_embedding_attributes(span, self._config)
+                _set_captured_embedding_attributes(span, config)
             try:
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
@@ -257,6 +273,7 @@ class _AsyncEmbedContentWrapper(_WithTracer):
             return await wrapped(*args, **kwargs)
 
         request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
+        config = self._current_config()
         span_name = "AsyncEmbedContent"
         with self._start_as_current_span(
             span_name=span_name,
@@ -268,8 +285,8 @@ class _AsyncEmbedContentWrapper(_WithTracer):
             with CapturedRequestScope():
                 try:
                     response = await wrapped(*args, **kwargs)
-                except Exception as exception:
-                    _set_captured_embedding_attributes(span, self._config)
+                except BaseException as exception:
+                    _set_captured_embedding_attributes(span, config)
                     span.record_exception(exception)
                     status = trace_api.Status(
                         status_code=trace_api.StatusCode.ERROR,
@@ -277,7 +294,7 @@ class _AsyncEmbedContentWrapper(_WithTracer):
                     )
                     span.finish_tracing(status=status)
                     raise
-                _set_captured_embedding_attributes(span, self._config)
+                _set_captured_embedding_attributes(span, config)
             try:
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
@@ -302,7 +319,6 @@ class _SyncGenerateContent(_WithTracer):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._request_extractor = _RequestAttributesExtractor()
-        self._response_extractor = _ResponseAttributesExtractor()
 
     def __call__(
         self,
@@ -315,6 +331,7 @@ class _SyncGenerateContent(_WithTracer):
             return wrapped(*args, **kwargs)
 
         request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
+        config = self._current_config()
         span_name = "GenerateContent"
         with self._start_as_current_span(
             span_name=span_name,
@@ -326,8 +343,8 @@ class _SyncGenerateContent(_WithTracer):
             with CapturedRequestScope():
                 try:
                     response = wrapped(*args, **kwargs)
-                except Exception as exception:
-                    _set_captured_llm_attributes(span, self._config)
+                except BaseException as exception:
+                    _set_captured_llm_attributes(span, config)
                     span.record_exception(exception)
                     status = trace_api.Status(
                         status_code=trace_api.StatusCode.ERROR,
@@ -335,12 +352,12 @@ class _SyncGenerateContent(_WithTracer):
                     )
                     span.finish_tracing(status=status)
                     raise
-                _set_captured_llm_attributes(span, self._config)
+                _set_captured_llm_attributes(span, config)
             try:
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                     with_span=span,
-                    attributes=self._response_extractor.get_attributes(
+                    attributes=_ResponseAttributesExtractor(config=config).get_attributes(
                         response=response,
                         request_parameters=request_parameters,
                     ),
@@ -365,12 +382,13 @@ class _SyncCreateInteractionWrapper(_WithTracer):
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return wrapped(*args, **kwargs)
         request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
+        config = self._current_config()
         span_name = "InteractionsResource.create"
         with self._start_as_current_span(
             span_name=span_name,
             attributes=chain(
                 get_attributes_from_context(),
-                get_attributes_from_request(request_parameters, self._config),
+                get_attributes_from_request(request_parameters, config),
             ),
         ) as span:
             try:
@@ -384,7 +402,7 @@ class _SyncCreateInteractionWrapper(_WithTracer):
                 span.set_attributes(get_attributes_from_response(request_parameters, response))
                 status = trace_api.Status(status_code=trace_api.StatusCode.OK)
                 span.finish_tracing(status=status)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
@@ -428,7 +446,7 @@ class _SyncGetInteractionWrapper(_WithTracer):
                 span.set_attributes(get_attributes_from_response(request_parameters, response))
                 status = trace_api.Status(status_code=trace_api.StatusCode.OK)
                 span.finish_tracing(status=status)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
@@ -460,6 +478,7 @@ class _SyncGenerateContentStream(_WithTracer):
             return wrapped(*args, **kwargs)
 
         request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
+        config = self._current_config()
         span_name = "GenerateContentStream"
         with self._start_as_current_span(
             span_name=span_name,
@@ -472,8 +491,8 @@ class _SyncGenerateContentStream(_WithTracer):
             request_scope.__enter__()
             try:
                 response = wrapped(*args, **kwargs)
-            except Exception as exception:
-                _set_captured_llm_attributes(span, self._config)
+            except BaseException as exception:
+                _set_captured_llm_attributes(span, config)
                 request_scope.__exit__(None, None, None)
                 span.record_exception(exception)
                 status = trace_api.Status(
@@ -483,11 +502,11 @@ class _SyncGenerateContentStream(_WithTracer):
                 span.finish_tracing(status=status)
                 raise
             try:
-                return _Stream(
+                return _SyncStream(
                     stream=response,
                     with_span=span,
                     request_scope=request_scope,
-                    config=self._config,
+                    config=config,
                 )
             except Exception:
                 request_scope.__exit__(None, None, None)
@@ -505,7 +524,6 @@ class _AsyncGenerateContentWrapper(_WithTracer):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._request_extractor = _RequestAttributesExtractor()
-        self._response_extractor = _ResponseAttributesExtractor()
 
     async def __call__(
         self,
@@ -518,6 +536,7 @@ class _AsyncGenerateContentWrapper(_WithTracer):
             return await wrapped(*args, **kwargs)
 
         request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
+        config = self._current_config()
         span_name = "AsyncGenerateContent"
         with self._start_as_current_span(
             span_name=span_name,
@@ -529,8 +548,8 @@ class _AsyncGenerateContentWrapper(_WithTracer):
             with CapturedRequestScope():
                 try:
                     response = await wrapped(*args, **kwargs)
-                except Exception as exception:
-                    _set_captured_llm_attributes(span, self._config)
+                except BaseException as exception:
+                    _set_captured_llm_attributes(span, config)
                     span.record_exception(exception)
                     status = trace_api.Status(
                         status_code=trace_api.StatusCode.ERROR,
@@ -538,12 +557,12 @@ class _AsyncGenerateContentWrapper(_WithTracer):
                     )
                     span.finish_tracing(status=status)
                     raise
-                _set_captured_llm_attributes(span, self._config)
+                _set_captured_llm_attributes(span, config)
             try:
                 _finish_tracing(
                     status=trace_api.Status(status_code=trace_api.StatusCode.OK),
                     with_span=span,
-                    attributes=self._response_extractor.get_attributes(
+                    attributes=_ResponseAttributesExtractor(config=config).get_attributes(
                         response=response,
                         request_parameters=request_parameters,
                     ),
@@ -575,6 +594,7 @@ class _AsyncGenerateContentStream(_WithTracer):
             return await wrapped(*args, **kwargs)
 
         request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
+        config = self._current_config()
         span_name = "AsyncGenerateContentStream"
         with self._start_as_current_span(
             span_name=span_name,
@@ -587,8 +607,8 @@ class _AsyncGenerateContentStream(_WithTracer):
             request_scope.__enter__()
             try:
                 response = await wrapped(*args, **kwargs)
-            except Exception as exception:
-                _set_captured_llm_attributes(span, self._config)
+            except BaseException as exception:
+                _set_captured_llm_attributes(span, config)
                 request_scope.__exit__(None, None, None)
                 span.record_exception(exception)
                 status = trace_api.Status(
@@ -598,11 +618,11 @@ class _AsyncGenerateContentStream(_WithTracer):
                 span.finish_tracing(status=status)
                 raise
             try:
-                return _Stream(
+                return _AsyncStream(
                     stream=response,
                     with_span=span,
                     request_scope=request_scope,
-                    config=self._config,
+                    config=config,
                 )
             except Exception:
                 request_scope.__exit__(None, None, None)
@@ -625,12 +645,13 @@ class _AsyncCreateInteractionWrapper(_WithTracer):
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return await wrapped(*args, **kwargs)
         request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
+        config = self._current_config()
         span_name = "AsyncInteractionsResource.create"
         with self._start_as_current_span(
             span_name=span_name,
             attributes=chain(
                 get_attributes_from_context(),
-                get_attributes_from_request(request_parameters, self._config),
+                get_attributes_from_request(request_parameters, config),
             ),
         ) as span:
             try:
@@ -644,7 +665,7 @@ class _AsyncCreateInteractionWrapper(_WithTracer):
                 span.set_attributes(get_attributes_from_response(request_parameters, response))
                 status = trace_api.Status(status_code=trace_api.StatusCode.OK)
                 span.finish_tracing(status=status)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
@@ -688,7 +709,7 @@ class _AsyncGetInteractionWrapper(_WithTracer):
                 span.set_attributes(get_attributes_from_response(request_parameters, response))
                 status = trace_api.Status(status_code=trace_api.StatusCode.OK)
                 span.finish_tracing(status=status)
-            except Exception as exception:
+            except BaseException as exception:
                 span.record_exception(exception)
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
@@ -713,13 +734,14 @@ class _SyncCreateCachesWrapper(_WithTracer):
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return wrapped(*args, **kwargs)
         request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
+        config = self._current_config()
         span_name = "Caches.create"
         status = trace_api.Status(status_code=trace_api.StatusCode.OK)
         with self._start_as_current_span(
             span_name=span_name,
             attributes=chain(
                 get_attributes_from_context(),
-                cache_attributes.get_attributes_from_request(request_parameters, self._config),
+                cache_attributes.get_attributes_from_request(request_parameters, config),
             ),
         ) as span:
             try:
@@ -752,13 +774,14 @@ class _AsyncCreateCachesWrapper(_WithTracer):
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return await wrapped(*args, **kwargs)
         request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
+        config = self._current_config()
         span_name = "AsyncCaches.create"
         status = trace_api.Status(status_code=trace_api.StatusCode.OK)
         with self._start_as_current_span(
             span_name=span_name,
             attributes=chain(
                 get_attributes_from_context(),
-                cache_attributes.get_attributes_from_request(request_parameters, self._config),
+                cache_attributes.get_attributes_from_request(request_parameters, config),
             ),
         ) as span:
             try:
@@ -774,6 +797,86 @@ class _AsyncCreateCachesWrapper(_WithTracer):
                 span.set_attributes(dict(cache_attributes.get_attributes_from_response(response)))
             finally:
                 span.finish_tracing(status=status)
+        return response
+
+
+class _SyncCreateDecisionWrapper(_WithTracer):
+    """Traces ``client.decisions.create`` as a DECISION span."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+
+    def __call__(
+        self,
+        wrapped: Callable[..., Any],
+        instance: Any,
+        args: tuple[Any, ...],
+        kwargs: Mapping[str, Any],
+    ) -> Any:
+        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+            return wrapped(*args, **kwargs)
+        request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
+        span_name = "Decisions.create"
+        with self._start_as_current_span(
+            span_name=span_name,
+            attributes=chain(
+                get_attributes_from_context(),
+                get_decision_request_attributes(request_parameters, self._config).items(),
+            ),
+        ) as span:
+            try:
+                response = wrapped(*args, **kwargs)
+                span.set_attributes(dict(get_decision_response_attributes(response)))
+                status = trace_api.Status(status_code=trace_api.StatusCode.OK)
+                span.finish_tracing(status=status)
+            except BaseException as exception:
+                span.record_exception(exception)
+                status = trace_api.Status(
+                    status_code=trace_api.StatusCode.ERROR,
+                    description=f"{type(exception).__name__}: {exception}",
+                )
+                span.finish_tracing(status=status)
+                raise
+        return response
+
+
+class _AsyncCreateDecisionWrapper(_WithTracer):
+    """Traces ``client.aio.decisions.create`` as a DECISION span."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+
+    async def __call__(
+        self,
+        wrapped: Callable[..., Any],
+        instance: Any,
+        args: tuple[Any, ...],
+        kwargs: Mapping[str, Any],
+    ) -> Any:
+        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+            return await wrapped(*args, **kwargs)
+        request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
+        span_name = "AsyncDecisions.create"
+        with self._start_as_current_span(
+            span_name=span_name,
+            attributes=chain(
+                get_attributes_from_context(),
+                get_decision_request_attributes(request_parameters, self._config).items(),
+            ),
+        ) as span:
+            try:
+                response = await wrapped(*args, **kwargs)
+                span.set_attributes(dict(get_decision_response_attributes(response)))
+                status = trace_api.Status(status_code=trace_api.StatusCode.OK)
+                span.finish_tracing(status=status)
+            except BaseException as exception:
+                span.record_exception(exception)
+                status = trace_api.Status(
+                    status_code=trace_api.StatusCode.ERROR,
+                    description=f"{type(exception).__name__}: {exception}",
+                )
+                span.finish_tracing(status=status)
+                raise
         return response
 
 

@@ -1,5 +1,80 @@
 # @arizeai/openinference-genai
 
+## 0.4.6
+
+### Patch Changes
+
+- Updated dependencies [2d10c59]
+  - @arizeai/openinference-semantic-conventions@2.18.1
+
+## 0.4.5
+
+### Patch Changes
+
+- Updated dependencies [15a4c5e]
+  - @arizeai/openinference-semantic-conventions@2.18.0
+
+## 0.4.4
+
+### Patch Changes
+
+- Updated dependencies [3154e2b]
+  - @arizeai/openinference-semantic-conventions@2.17.1
+
+## 0.4.3
+
+### Patch Changes
+
+- Updated dependencies [7f295ae]
+  - @arizeai/openinference-semantic-conventions@2.17.0
+
+## 0.4.2
+
+### Patch Changes
+
+- Updated dependencies [10bb8cc]
+  - @arizeai/openinference-semantic-conventions@2.16.0
+
+## 0.4.1
+
+### Patch Changes
+
+- Updated dependencies [dc63d01]
+  - @arizeai/openinference-semantic-conventions@2.15.0
+
+## 0.4.0
+
+### Minor Changes
+
+- 945c024: Map `gen_ai.conversation.id` to the OpenInference `session.id` attribute, so GenAI-convention spans carry the session id for any OpenInference backend.
+
+### Patch Changes
+
+- Updated dependencies [53b7a0e]
+  - @arizeai/openinference-semantic-conventions@2.14.0
+
+## 0.3.11
+
+### Patch Changes
+
+- Updated dependencies [a1f276c]
+- Updated dependencies [a719562]
+  - @arizeai/openinference-semantic-conventions@2.13.0
+
+## 0.3.10
+
+### Patch Changes
+
+- Updated dependencies [5a075b9]
+  - @arizeai/openinference-semantic-conventions@2.12.0
+
+## 0.3.9
+
+### Patch Changes
+
+- Updated dependencies [0ff0af2]
+  - @arizeai/openinference-semantic-conventions@2.11.0
+
 ## 0.3.8
 
 ### Patch Changes

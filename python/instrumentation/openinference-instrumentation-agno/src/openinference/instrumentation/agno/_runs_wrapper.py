@@ -6,6 +6,7 @@ from typing import (
     AsyncIterator,
     Awaitable,
     Callable,
+    Iterable,
     Iterator,
     Mapping,
     Optional,
@@ -14,12 +15,6 @@ from typing import (
     cast,
 )
 
-from openinference.semconv.trace import (
-    MessageAttributes,
-    OpenInferenceMimeTypeValues,
-    OpenInferenceSpanKindValues,
-    SpanAttributes,
-)
 from opentelemetry import context as context_api
 from opentelemetry import trace as trace_api
 from opentelemetry.context.context import Context
@@ -27,6 +22,7 @@ from opentelemetry.util.types import AttributeValue
 
 from agno.agent import Agent
 from agno.models.message import Message
+from agno.run import RunStatus
 from agno.run.agent import RunCompletedEvent as AgentRunCompletedEvent
 from agno.run.agent import RunOutput
 from agno.run.messages import RunMessages
@@ -36,12 +32,20 @@ from agno.team import Team
 from agno.tools.function import Function
 from agno.tools.toolkit import Toolkit
 from openinference.instrumentation import get_attributes_from_context
+from openinference.instrumentation.agno._context import DEFAULT_ACTIVATION, SpanActivation
 from openinference.instrumentation.agno.utils import (
     _AGNO_PARENT_NODE_CONTEXT_KEY,
     _bind_arguments,
     _flatten,
     _generate_node_id,
     _normalize_id,
+    _run_arguments,
+)
+from openinference.semconv.trace import (
+    MessageAttributes,
+    OpenInferenceMimeTypeValues,
+    OpenInferenceSpanKindValues,
+    SpanAttributes,
 )
 
 
@@ -114,6 +118,15 @@ def _extract_completed_event_output(
     return str(completed_event.content)
 
 
+def _set_run_status(
+    span: trace_api.Span, run_response: Optional[Union[RunOutput, TeamRunOutput]]
+) -> None:
+    if getattr(run_response, "status", None) == RunStatus.error:
+        span.set_status(trace_api.StatusCode.ERROR, "run status: error")
+    else:
+        span.set_status(trace_api.StatusCode.OK)
+
+
 def _strip_method_args(arguments: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in arguments.items() if key not in ("self", "cls")}
 
@@ -132,29 +145,13 @@ def _span_method_name(wrapped: Callable[..., Any], default: str) -> str:
     return default
 
 
-def _run_arguments(arguments: Mapping[str, Any]) -> Iterator[Tuple[str, AttributeValue]]:
-    raw_user_id = arguments.get("user_id")
-    raw_session_id = arguments.get("session_id")
-
-    # For agno v2: session_id might be in the session object for internal _run method
-    session = arguments.get("session")
-    if session and hasattr(session, "session_id"):
-        raw_session_id = session.session_id
-
-    session_id = _normalize_id(raw_session_id, "session_id")
-    user_id = _normalize_id(raw_user_id, "user_id")
-
-    if session_id is not None:
-        yield SESSION_ID, session_id
-    if user_id is not None:
-        yield USER_ID, user_id
-
-
 def _agent_run_attributes(
-    agent: Union[Agent, Team], key_suffix: str = ""
+    agent: Union[Agent, Team],
+    key_suffix: str = "",
+    activation: SpanActivation = DEFAULT_ACTIVATION,
 ) -> Iterator[Tuple[str, AttributeValue]]:
     # Get parent from execution context instead of structural parent
-    context_parent_id = context_api.get_value(_AGNO_PARENT_NODE_CONTEXT_KEY)
+    context_parent_id = activation.get_value(_AGNO_PARENT_NODE_CONTEXT_KEY)
 
     if isinstance(agent, Team):
         # Set graph attributes for team
@@ -165,15 +162,8 @@ def _agent_run_attributes(
         if hasattr(agent, "id") and agent.id:
             yield "agno.team.id", agent.id
 
-        if hasattr(agent, "session_id"):
-            session_id = _normalize_id(agent.session_id, "session_id")
-            if session_id is not None:
-                yield SESSION_ID, session_id
-
-        if hasattr(agent, "user_id"):
-            user_id = _normalize_id(agent.user_id, "user_id")
-            if user_id is not None:
-                yield USER_ID, user_id
+        if (user_id := _normalize_id(getattr(agent, "user_id", None), "user_id")) is not None:
+            yield USER_ID, user_id
 
         # Use context parent instead of structural parent
         if context_parent_id:
@@ -195,15 +185,8 @@ def _agent_run_attributes(
         if hasattr(agent, "id") and agent.id:
             yield "agno.agent.id", agent.id
 
-        if hasattr(agent, "session_id"):
-            session_id = _normalize_id(agent.session_id, "session_id")
-            if session_id is not None:
-                yield SESSION_ID, session_id
-
-        if hasattr(agent, "user_id"):
-            user_id = _normalize_id(agent.user_id, "user_id")
-            if user_id is not None:
-                yield USER_ID, user_id
+        if (user_id := _normalize_id(getattr(agent, "user_id", None), "user_id")) is not None:
+            yield USER_ID, user_id
 
         # Use context parent instead of structural parent
         if context_parent_id:
@@ -220,29 +203,43 @@ def _agent_run_attributes(
         if agent.knowledge:
             yield f"agno{key_suffix}.knowledge", agent.knowledge.__class__.__name__
 
-        if agent.tools:
-            tool_names = []
-            # Handle both list of tools and callable that returns tools
-            tools = agent.tools() if callable(agent.tools) else agent.tools
-            for tool in tools:
-                if isinstance(tool, Function):
-                    tool_names.append(tool.name)
-                elif isinstance(tool, Toolkit):
-                    tool_names.extend([f for f in tool.functions.keys()])
-                elif callable(tool):
-                    tool_names.append(tool.__name__)
-                else:
-                    tool_names.append(str(tool))
-            yield f"agno{key_suffix}.tools", tool_names
+        # A tools factory is left to agno, which resolves it inside the run with the
+        # arguments it injects; _set_factory_tools records the result when the run ends.
+        if agent.tools and not callable(agent.tools):
+            yield f"agno{key_suffix}.tools", _tool_names(agent.tools)
+
+
+def _tool_names(tools: Iterable[Any]) -> list[str]:
+    names: list[str] = []
+    for tool in tools:
+        if isinstance(tool, Function):
+            names.append(tool.name)
+        elif isinstance(tool, Toolkit):
+            names.extend(tool.functions.keys())
+        elif callable(tool):
+            names.append(getattr(tool, "__name__", str(tool)))
+        else:
+            names.append(str(tool))
+    return names
+
+
+def _set_factory_tools(
+    span: trace_api.Span, agent: Optional[Union[Agent, Team]], arguments: Mapping[str, Any]
+) -> None:
+    """Record the tools agno resolved from a tools factory for this run."""
+    if not isinstance(agent, Agent) or not callable(agent.tools):
+        return
+    tools = getattr(arguments.get("run_context"), "tools", None)
+    if tools is not None:
+        span.set_attribute("agno.tools", _tool_names(tools))
 
 
 def _setup_team_context(
-    agent_or_team: Optional[Union[Agent, Team]], node_id: str
-) -> Tuple[Optional[Any], Optional[Context]]:
+    agent_or_team: Optional[Union[Agent, Team]], node_id: str, activation: SpanActivation
+) -> Optional[Any]:
     if isinstance(agent_or_team, Team):
-        team_ctx = context_api.set_value(_AGNO_PARENT_NODE_CONTEXT_KEY, node_id)
-        return context_api.attach(team_ctx), team_ctx
-    return None, None
+        return activation.attach_value(_AGNO_PARENT_NODE_CONTEXT_KEY, node_id)
+    return None
 
 
 def _get_agent_or_team(
@@ -265,51 +262,60 @@ def _get_agent_or_team(
     return None
 
 
-def _get_team_span_context(agent_or_team: Optional[Union[Agent, Team]]) -> Optional[Context]:
+def _get_team_span_context(
+    agent_or_team: Optional[Union[Agent, Team]], activation: SpanActivation
+) -> Context:
     """
     Determine the appropriate span context for Team instances.
 
     Returns:
         - INVALID_SPAN context if this is a top-level Team (no parent team)
-        - None if this is a nested Team or not a Team at all
+        - the current activation context if this is a nested Team or not a Team at all
 
     This ensures:
     - Sequential team.run() calls create separate top-level traces
     - Nested teams (teams as members) properly nest under parent teams
     """
     if not isinstance(agent_or_team, Team):
-        return None
+        return activation.get_current()
 
     # If there's already a recording span in context, record team span under it.
-    if trace_api.get_current_span().is_recording():
-        return None
+    if activation.get_current_span().is_recording():
+        return activation.get_current()
 
     # Check if we're inside a parent Team context (internal agno context key)
-    parent_team_node_id = context_api.get_value(_AGNO_PARENT_NODE_CONTEXT_KEY)
+    parent_team_node_id = activation.get_value(_AGNO_PARENT_NODE_CONTEXT_KEY)
 
     # Only force root span if we're NOT inside a parent Team
     if parent_team_node_id is None:
         # No parent team context - create root span for top-level Team
-        return trace_api.set_span_in_context(trace_api.INVALID_SPAN)
+        return trace_api.set_span_in_context(trace_api.INVALID_SPAN, activation.get_current())
 
     # Inside parent team - let it nest naturally
-    return None
+    return activation.get_current()
 
 
 def detach_context_tokens(
-    initial_thread: Any, current_thread: Any, team_token: Any, ctx_token: Any
+    initial_thread: Any,
+    current_thread: Any,
+    team_token: Any,
+    ctx_token: Any,
+    activation: SpanActivation,
 ) -> None:
     """Helper function to detach context token with error handling."""
     if initial_thread is current_thread:
         if team_token:
-            context_api.detach(team_token)
+            activation.detach(team_token)
         if ctx_token is not None:
-            context_api.detach(ctx_token)
+            activation.detach(ctx_token)
 
 
 class _RunWrapper:
-    def __init__(self, tracer: trace_api.Tracer) -> None:
+    def __init__(
+        self, tracer: trace_api.Tracer, activation: SpanActivation = DEFAULT_ACTIVATION
+    ) -> None:
         self._tracer = tracer
+        self._activation = activation
 
     """
     We need to keep track of parent/child relationships for agent logging. We do this by:
@@ -345,7 +351,7 @@ class _RunWrapper:
         span_name = f"{agent_name}.{_span_method_name(wrapped, 'run')}"
 
         # Get appropriate span context for Team instances
-        span_context = _get_team_span_context(agent_or_team)
+        span_context = _get_team_span_context(agent_or_team, self._activation)
 
         # Generate unique node ID for this execution
         node_id = _generate_node_id()
@@ -365,7 +371,11 @@ class _RunWrapper:
                             *args,
                             **kwargs,
                         ),
-                        **dict(_agent_run_attributes(agent_or_team) if agent_or_team else {}),
+                        **dict(
+                            _agent_run_attributes(agent_or_team, activation=self._activation)
+                            if agent_or_team
+                            else {}
+                        ),
                         **dict(_run_arguments(arguments)),
                         **dict(get_attributes_from_context()),
                     }
@@ -373,12 +383,19 @@ class _RunWrapper:
             ),
         )
 
-        team_token = None
         try:
-            with trace_api.use_span(span, end_on_exit=False):
-                team_token, team_ctx = _setup_team_context(agent_or_team, node_id)
-                run_response: RunOutput = wrapped(*args, **kwargs)
-            span.set_status(trace_api.StatusCode.OK)
+            with self._activation.use_span(span):
+                team_token = _setup_team_context(agent_or_team, node_id, self._activation)
+                try:
+                    run_response: RunOutput = wrapped(*args, **kwargs)
+                finally:
+                    # Detach while still in span context so tokens unwind in LIFO order
+                    if team_token:
+                        try:
+                            self._activation.detach(team_token)
+                        except Exception:
+                            pass
+            _set_run_status(span, run_response)
             span.set_attribute(OUTPUT_VALUE, _extract_run_response_output(run_response))
             span.set_attribute(OUTPUT_MIME_TYPE, JSON)
 
@@ -393,11 +410,7 @@ class _RunWrapper:
             raise
 
         finally:
-            if team_token:
-                try:
-                    context_api.detach(team_token)
-                except Exception:
-                    pass
+            _set_factory_tools(span, agent_or_team, arguments)
             span.end()
 
     def run_stream(
@@ -423,7 +436,7 @@ class _RunWrapper:
         span_name = f"{agent_name}.{_span_method_name(wrapped, 'run')}"
 
         # Get appropriate span context for Team instances
-        span_context = _get_team_span_context(agent_or_team)
+        span_context = _get_team_span_context(agent_or_team, self._activation)
 
         # Generate unique node ID for this execution
         node_id = _generate_node_id()
@@ -442,7 +455,11 @@ class _RunWrapper:
                             *args,
                             **kwargs,
                         ),
-                        **dict(_agent_run_attributes(agent_or_team) if agent_or_team else {}),
+                        **dict(
+                            _agent_run_attributes(agent_or_team, activation=self._activation)
+                            if agent_or_team
+                            else {}
+                        ),
                         **dict(_run_arguments(arguments)),
                         **dict(get_attributes_from_context()),
                     }
@@ -462,8 +479,8 @@ class _RunWrapper:
             run_response = None
             # Manually attach/detach instead of use_span() context manager to context errors
             # when yielding results across threads.
-            ctx_token = context_api.attach(trace_api.set_span_in_context(span))
-            team_token, team_ctx = _setup_team_context(agent_or_team, node_id)
+            ctx_token = self._activation.attach_span(span)
+            team_token = _setup_team_context(agent_or_team, node_id, self._activation)
             for response in wrapped(*args, **kwargs):
                 if hasattr(response, "run_id"):
                     current_run_id = response.run_id
@@ -482,13 +499,16 @@ class _RunWrapper:
                 if output:
                     span.set_attribute(OUTPUT_VALUE, output)
                     span.set_attribute(OUTPUT_MIME_TYPE, JSON)
-            span.set_status(trace_api.StatusCode.OK)
+            _set_run_status(span, run_response)
         except Exception as e:
             span.set_status(trace_api.StatusCode.ERROR, str(e))
             span.record_exception(e)
             raise
         finally:
-            detach_context_tokens(threading.current_thread(), initial_thread, team_token, ctx_token)
+            detach_context_tokens(
+                threading.current_thread(), initial_thread, team_token, ctx_token, self._activation
+            )
+            _set_factory_tools(span, agent_or_team, arguments)
             span.end()
 
     async def arun(
@@ -515,7 +535,7 @@ class _RunWrapper:
         span_name = f"{agent_name}.{_span_method_name(wrapped, 'arun')}"
 
         # Get appropriate span context for Team instances
-        span_context = _get_team_span_context(agent_or_team)
+        span_context = _get_team_span_context(agent_or_team, self._activation)
 
         # Generate unique node ID for this execution
         node_id = _generate_node_id()
@@ -535,7 +555,11 @@ class _RunWrapper:
                             *args,
                             **kwargs,
                         ),
-                        **dict(_agent_run_attributes(agent_or_team) if agent_or_team else {}),
+                        **dict(
+                            _agent_run_attributes(agent_or_team, activation=self._activation)
+                            if agent_or_team
+                            else {}
+                        ),
                         **dict(_run_arguments(arguments)),
                         **dict(get_attributes_from_context()),
                     }
@@ -543,12 +567,19 @@ class _RunWrapper:
             ),
         )
 
-        team_token = None
         try:
-            with trace_api.use_span(span, end_on_exit=False):
-                team_token, team_ctx = _setup_team_context(agent_or_team, node_id)
-                run_response = await wrapped(*args, **kwargs)
-            span.set_status(trace_api.StatusCode.OK)
+            with self._activation.use_span(span):
+                team_token = _setup_team_context(agent_or_team, node_id, self._activation)
+                try:
+                    run_response = await wrapped(*args, **kwargs)
+                finally:
+                    # Detach while still in span context so tokens unwind in LIFO order
+                    if team_token:
+                        try:
+                            self._activation.detach(team_token)
+                        except Exception:
+                            pass
+            _set_run_status(span, run_response)
             span.set_attribute(OUTPUT_VALUE, _extract_run_response_output(run_response))
             span.set_attribute(OUTPUT_MIME_TYPE, JSON)
 
@@ -562,11 +593,7 @@ class _RunWrapper:
             raise
 
         finally:
-            if team_token:
-                try:
-                    context_api.detach(team_token)
-                except Exception:
-                    pass
+            _set_factory_tools(span, agent_or_team, arguments)
             span.end()
 
     async def arun_stream(
@@ -594,7 +621,7 @@ class _RunWrapper:
         span_name = f"{agent_name}.{_span_method_name(wrapped, 'arun')}"
 
         # Get appropriate span context for Team instances
-        span_context = _get_team_span_context(agent_or_team)
+        span_context = _get_team_span_context(agent_or_team, self._activation)
 
         # Generate unique node ID for this execution
         node_id = _generate_node_id()
@@ -614,7 +641,11 @@ class _RunWrapper:
                             *args,
                             **kwargs,
                         ),
-                        **dict(_agent_run_attributes(agent_or_team) if agent_or_team else {}),
+                        **dict(
+                            _agent_run_attributes(agent_or_team, activation=self._activation)
+                            if agent_or_team
+                            else {}
+                        ),
                         **dict(_run_arguments(arguments)),
                         **dict(get_attributes_from_context()),
                     }
@@ -633,8 +664,8 @@ class _RunWrapper:
             run_response = None
             completed_event_output = ""
             iterator = cast(AsyncIterator[Any], wrapped(*args, **kwargs))
-            ctx_token = context_api.attach(trace_api.set_span_in_context(span))
-            team_token, team_ctx = _setup_team_context(agent_or_team, node_id)
+            ctx_token = self._activation.attach_span(span)
+            team_token = _setup_team_context(agent_or_team, node_id, self._activation)
             async for response in iterator:
                 if hasattr(response, "run_id"):
                     current_run_id = response.run_id
@@ -664,7 +695,7 @@ class _RunWrapper:
             elif completed_event_output:
                 span.set_attribute(OUTPUT_VALUE, completed_event_output)
                 span.set_attribute(OUTPUT_MIME_TYPE, JSON)
-            span.set_status(trace_api.StatusCode.OK)
+            _set_run_status(span, run_response)
 
         except Exception as e:
             span.set_status(trace_api.StatusCode.ERROR, str(e))
@@ -672,14 +703,16 @@ class _RunWrapper:
             raise
 
         finally:
-            detach_context_tokens(asyncio.current_task(), initial_task, team_token, ctx_token)
+            detach_context_tokens(
+                asyncio.current_task(), initial_task, team_token, ctx_token, self._activation
+            )
+            _set_factory_tools(span, agent_or_team, arguments)
             span.end()
 
 
 # span attributes
 INPUT_MIME_TYPE = SpanAttributes.INPUT_MIME_TYPE
 INPUT_VALUE = SpanAttributes.INPUT_VALUE
-SESSION_ID = SpanAttributes.SESSION_ID
 OPENINFERENCE_SPAN_KIND = SpanAttributes.OPENINFERENCE_SPAN_KIND
 OUTPUT_MIME_TYPE = SpanAttributes.OUTPUT_MIME_TYPE
 OUTPUT_VALUE = SpanAttributes.OUTPUT_VALUE

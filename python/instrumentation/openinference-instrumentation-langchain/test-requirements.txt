@@ -13,3 +13,5 @@ portpicker
 starlette
 uvicorn
 vcrpy
+opentelemetry-instrumentation-httpx
+openinference-instrumentation-openai

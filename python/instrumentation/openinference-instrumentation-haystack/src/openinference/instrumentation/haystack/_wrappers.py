@@ -502,6 +502,34 @@ def _get_output_attributes(response: Mapping[str, Any]) -> Iterator[Tuple[str, A
     yield OUTPUT_VALUE, safe_json_dumps(masked_response)
 
 
+def _get_llm_invocation_parameters(
+    component: "Component", arguments: Mapping[str, Any]
+) -> Iterator[Tuple[str, Any]]:
+    """
+    Yields LLM invocation parameters from component defaults and per-run overrides.
+    """
+    component_kwargs = getattr(component, "generation_kwargs", None)
+    run_kwargs = arguments.get("generation_kwargs")
+    invocation_parameters = {
+        **(component_kwargs if isinstance(component_kwargs, Mapping) else {}),
+        **(run_kwargs if isinstance(run_kwargs, Mapping) else {}),
+    }
+    # Tool schemas are large and are not sampling parameters, so leave them out.
+    invocation_parameters.pop("tools", None)
+    for key, value in list(invocation_parameters.items()):
+        model_json_schema = getattr(value, "model_json_schema", None)
+        if isinstance(value, type) and callable(model_json_schema):
+            try:
+                invocation_parameters[key] = model_json_schema()
+            except Exception:
+                # Some models have no JSON schema (e.g. a Callable field). Tracing
+                # must not fail the run, so record the class name instead.
+                invocation_parameters[key] = value.__name__
+    if not invocation_parameters:
+        return
+    yield LLM_INVOCATION_PARAMETERS, safe_json_dumps(invocation_parameters)
+
+
 def _get_llm_input_message_attributes(arguments: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
     """
     Extracts input messages.
@@ -533,31 +561,23 @@ def _get_llm_output_message_attributes(response: Mapping[str, Any]) -> Iterator[
         return
     for reply_index, reply in enumerate(replies):
         if isinstance(reply, ChatMessage):
-            if (
-                (reply_meta := getattr(reply, "meta", None)) is None
-                or not isinstance(reply_meta, dict)
-                or (finish_reason := reply_meta.get("finish_reason")) is None
-            ):
-                continue
-            if finish_reason == "tool_calls":
-                tool_calls = reply.tool_calls
-                for tool_call_index, tool_call in enumerate(tool_calls):
-                    if (tool_call_arguments := tool_call.arguments) is not None:
-                        yield (
-                            f"{LLM_OUTPUT_MESSAGES}.{reply_index}.{MESSAGE_TOOL_CALLS}.{tool_call_index}.{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}",
-                            safe_json_dumps(tool_call_arguments),
-                        )
-                    if (tool_name := tool_call.tool_name) is not None:
-                        yield (
-                            f"{LLM_OUTPUT_MESSAGES}.{reply_index}.{MESSAGE_TOOL_CALLS}.{tool_call_index}.{TOOL_CALL_FUNCTION_NAME}",
-                            tool_name,
-                        )
-            else:
-                yield f"{LLM_OUTPUT_MESSAGES}.{reply_index}.{MESSAGE_CONTENT}", reply.text
+            if (text := reply.text) is not None:
+                yield f"{LLM_OUTPUT_MESSAGES}.{reply_index}.{MESSAGE_CONTENT}", text
             yield f"{LLM_OUTPUT_MESSAGES}.{reply_index}.{MESSAGE_ROLE}", reply.role.value
+            for tool_call_index, tool_call in enumerate(reply.tool_calls or []):
+                if (tool_call_arguments := tool_call.arguments) is not None:
+                    yield (
+                        f"{LLM_OUTPUT_MESSAGES}.{reply_index}.{MESSAGE_TOOL_CALLS}.{tool_call_index}.{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}",
+                        safe_json_dumps(tool_call_arguments),
+                    )
+                if (tool_name := tool_call.tool_name) is not None:
+                    yield (
+                        f"{LLM_OUTPUT_MESSAGES}.{reply_index}.{MESSAGE_TOOL_CALLS}.{tool_call_index}.{TOOL_CALL_FUNCTION_NAME}",
+                        tool_name,
+                    )
         elif isinstance(reply, str):
-            yield f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}", reply
-            yield f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}", ASSISTANT
+            yield f"{LLM_OUTPUT_MESSAGES}.{reply_index}.{MESSAGE_CONTENT}", reply
+            yield f"{LLM_OUTPUT_MESSAGES}.{reply_index}.{MESSAGE_ROLE}", ASSISTANT
 
 
 def _get_llm_model_provider_system_attributes(
@@ -614,6 +634,14 @@ def _get_llm_token_count_attributes(response: Mapping[str, Any]) -> Iterator[Tup
             yield LLM_TOKEN_COUNT_PROMPT, prompt_tokens
         if (total_tokens := token_usage.get("total_tokens")) is not None:
             yield LLM_TOKEN_COUNT_TOTAL, total_tokens
+        if isinstance(prompt_details := token_usage.get("prompt_tokens_details"), dict):
+            if isinstance(cached_tokens := prompt_details.get("cached_tokens"), int):
+                yield LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ, cached_tokens
+            if isinstance(cache_write_tokens := prompt_details.get("cache_write_tokens"), int):
+                yield LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE, cache_write_tokens
+        if isinstance(completion_details := token_usage.get("completion_tokens_details"), dict):
+            if isinstance(reasoning_tokens := completion_details.get("reasoning_tokens"), int):
+                yield LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING, reasoning_tokens
 
 
 def _get_llm_prompt_template_attributes_from_prompt_builder(
@@ -875,6 +903,7 @@ def _set_component_runner_request_attributes(
             {
                 **dict(_get_span_kind_attributes(LLM)),
                 **dict(_get_llm_input_message_attributes(bound_arguments.arguments)),
+                **dict(_get_llm_invocation_parameters(component, bound_arguments.arguments)),
             }
         )
     elif component_type is ComponentType.EMBEDDER:
@@ -1009,7 +1038,14 @@ LLM_PROMPT_TEMPLATE = SpanAttributes.LLM_PROMPT_TEMPLATE
 LLM_PROMPT_TEMPLATE_VARIABLES = SpanAttributes.LLM_PROMPT_TEMPLATE_VARIABLES
 LLM_PROMPT_TEMPLATE_VERSION = SpanAttributes.LLM_PROMPT_TEMPLATE_VERSION
 LLM_TOKEN_COUNT_COMPLETION = SpanAttributes.LLM_TOKEN_COUNT_COMPLETION
+LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING = (
+    SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING
+)
 LLM_TOKEN_COUNT_PROMPT = SpanAttributes.LLM_TOKEN_COUNT_PROMPT
+LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ = SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ
+LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE = (
+    SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE
+)
 LLM_TOKEN_COUNT_TOTAL = SpanAttributes.LLM_TOKEN_COUNT_TOTAL
 MESSAGE_CONTENT = MessageAttributes.MESSAGE_CONTENT
 MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON = MessageAttributes.MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON

@@ -16,7 +16,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from openinference.instrumentation import suppress_tracing, using_tags
+from openinference.instrumentation import suppress_tracing, using_session, using_tags
 from openinference.instrumentation.agno import AgnoInstrumentor
 from openinference.semconv.trace import (
     OpenInferenceMimeTypeValues,
@@ -681,6 +681,23 @@ class TestExtractOutputPydanticContent:
 
 
 class TestWorkflowBackgroundRuns:
+    async def test_background_run_preserves_context_session(
+        self,
+        in_memory_span_exporter: InMemorySpanExporter,
+        setup_agno_instrumentation: Any,
+    ) -> None:
+        workflow = Workflow(
+            name="SessionWorkflow",
+            steps=[Step(name="fn_step", executor=_afunction_step)],
+        )
+        with using_session("outer-session"):
+            result = await workflow.arun(input="hello", background=True)
+            await _wait_for_background_run(result.run_id)
+
+        spans = in_memory_span_exporter.get_finished_spans()
+        span = next(s for s in spans if s.name == "SessionWorkflow._aexecute")
+        assert dict(span.attributes or {})[SpanAttributes.SESSION_ID] == "outer-session"
+
     async def test_background_run_does_not_span_arun(
         self,
         tracer_provider: TracerProvider,
@@ -746,7 +763,7 @@ class TestWorkflowBackgroundRuns:
 
         captured_run_id = attrs.get("agno.run.id")
         assert captured_run_id is not None
-        assert re.match(r"^[0-9a-f-]{36}$", captured_run_id), captured_run_id  # type: ignore[call-overload]
+        assert re.match(r"^[0-9a-f-]{36}$", str(captured_run_id)), captured_run_id
 
         # Span should have real, non-trivial duration.
         assert execute_span.start_time is not None
@@ -1065,7 +1082,7 @@ class TestWorkflowBackgroundRuns:
         execute_attrs = dict(execute_spans[0].attributes or {})
         captured_run_id = execute_attrs.get("agno.run.id")
         assert captured_run_id is not None
-        assert re.match(r"^[0-9a-f-]{36}$", captured_run_id), (  # type: ignore[call-overload]
+        assert re.match(r"^[0-9a-f-]{36}$", str(captured_run_id)), (
             f"agno.run.id should be a UUID, got {captured_run_id!r}"
         )
 

@@ -5,7 +5,10 @@ from typing import Any, Iterable, Iterator, Mapping, Sequence, Tuple
 from opentelemetry.util.types import AttributeValue
 
 from openinference.instrumentation import get_input_attributes, safe_json_dumps
-from openinference.instrumentation.ollama._utils import _as_arguments_json
+from openinference.instrumentation.ollama._utils import (
+    _as_arguments_json,
+    _get_attributes_from_message_text,
+)
 from openinference.semconv.trace import (
     MessageAttributes,
     OpenInferenceSpanKindValues,
@@ -63,7 +66,10 @@ class _RequestAttributesExtractor:
                     _tool_json_schema(tool),
                 )
 
-        yield SpanAttributes.LLM_INVOCATION_PARAMETERS, safe_json_dumps(invocation_params)
+        yield (
+            SpanAttributes.LLM_INVOCATION_PARAMETERS,
+            safe_json_dumps({k: _as_dumpable(v) for k, v in invocation_params.items()}),
+        )
 
         if (
             (input_messages := request_parameters.get("messages"))
@@ -86,8 +92,9 @@ class _RequestAttributesExtractor:
                 MessageAttributes.MESSAGE_ROLE,
                 role.value if isinstance(role, Enum) else role,
             )
-        if content := get_attribute(message, "content"):
-            yield MessageAttributes.MESSAGE_CONTENT, content
+        yield from _get_attributes_from_message_text(
+            get_attribute(message, "content"), get_attribute(message, "thinking")
+        )
         # Ollama uses `tool_name` on tool-result messages to identify the tool.
         if tool_name := get_attribute(message, "tool_name"):
             yield MessageAttributes.MESSAGE_NAME, tool_name
@@ -109,6 +116,19 @@ class _RequestAttributesExtractor:
                             f"{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}",
                             _as_arguments_json(arguments),
                         )
+
+
+def _as_dumpable(value: Any) -> Any:
+    # ollama accepts a pydantic model wherever a mapping is also allowed, most
+    # visibly `options=ollama.Options(...)`. safe_json_dumps falls back to
+    # str(), which records the model's repr and drags in every unset field, so
+    # dump it the way _tool_json_schema already dumps a Tool.
+    if hasattr(value, "model_dump"):
+        try:
+            return value.model_dump(exclude_none=True)
+        except Exception:
+            logger.exception(f"Failed to dump invocation parameter of type {type(value)}")
+    return value
 
 
 def _tool_json_schema(tool: Any) -> str:

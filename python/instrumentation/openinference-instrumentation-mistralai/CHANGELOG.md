@@ -1,5 +1,138 @@
 # Changelog
 
+## [2.3.12](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.3.11...python-openinference-instrumentation-mistralai-v2.3.12) (2026-12-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.85 ([#4657](https://github.com/Arize-ai/openinference/issues/4657)) ([1ea1231](https://github.com/Arize-ai/openinference/commit/1ea1231bdb29fbbbf7e11c79a92e1d5c2bceec1c))
+
+## [2.3.11](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.3.10...python-openinference-instrumentation-mistralai-v2.3.11) (2026-12-10)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.84 ([#4511](https://github.com/Arize-ai/openinference/issues/4511)) ([5537269](https://github.com/Arize-ai/openinference/commit/55372693447113b8db83834df23cfe21ed8cd01d))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.48 ([#4512](https://github.com/Arize-ai/openinference/issues/4512)) ([59465ac](https://github.com/Arize-ai/openinference/commit/59465ac9ba9a67bcea97eed490985a8fd8912bad))
+* **mistralai:** drop unset request parameters from invocation parameters ([#4262](https://github.com/Arize-ai/openinference/issues/4262)) ([a98b241](https://github.com/Arize-ai/openinference/commit/a98b24114287a2fee5ef578502fad43d1b6c2faf))
+* **mistralai:** emit chunked assistant content as content blocks ([#3761](https://github.com/Arize-ai/openinference/issues/3761)) ([98a2a03](https://github.com/Arize-ai/openinference/commit/98a2a03339a2698a30c320430d5d5544f058aa3b))
+
+## [2.3.10](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.3.9...python-openinference-instrumentation-mistralai-v2.3.10) (2026-12-03)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.83 ([#4429](https://github.com/Arize-ai/openinference/issues/4429)) ([1d6cf21](https://github.com/Arize-ai/openinference/commit/1d6cf21550b91f8d136db94d4bf81a50fbdc5c16))
+
+## [2.3.9](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.3.8...python-openinference-instrumentation-mistralai-v2.3.9) (2026-11-21)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.82 ([#4413](https://github.com/Arize-ai/openinference/issues/4413)) ([6f8332e](https://github.com/Arize-ai/openinference/commit/6f8332ebba39e401193f599c5e8b87b8a1707ff6))
+
+## [2.3.8](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.3.7...python-openinference-instrumentation-mistralai-v2.3.8) (2026-11-20)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.81 ([#4379](https://github.com/Arize-ai/openinference/issues/4379)) ([b9bd21e](https://github.com/Arize-ai/openinference/commit/b9bd21e3f07985a4d1d8ef195c2c536998e93bd0))
+
+## [2.3.7](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.3.6...python-openinference-instrumentation-mistralai-v2.3.7) (2026-11-19)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.79 ([#4335](https://github.com/Arize-ai/openinference/issues/4335)) ([e03fde3](https://github.com/Arize-ai/openinference/commit/e03fde31a743fedd77fa3e2ab043bfa9b95b7058))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.46 ([#4334](https://github.com/Arize-ai/openinference/issues/4334)) ([70ce76a](https://github.com/Arize-ai/openinference/commit/70ce76aefaf3daa99292bf3d456e496ff75742bd))
+
+## [2.3.6](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.3.5...python-openinference-instrumentation-mistralai-v2.3.6) (2026-11-16)
+
+
+### Bug Fixes
+
+* **mistralai:** record input messages passed as SDK model objects ([#4263](https://github.com/Arize-ai/openinference/issues/4263)) ([b9949ac](https://github.com/Arize-ai/openinference/commit/b9949acdf1bf80bed61919e0580e636dd2608d20))
+
+## [2.3.5](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.3.4...python-openinference-instrumentation-mistralai-v2.3.5) (2026-11-12)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.77 ([#4293](https://github.com/Arize-ai/openinference/issues/4293)) ([c251fe0](https://github.com/Arize-ai/openinference/commit/c251fe0f334fe5b8ac37c5c37a1e51daafc3a008))
+
+## [2.3.4](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.3.3...python-openinference-instrumentation-mistralai-v2.3.4) (2026-11-12)
+
+
+### Bug Fixes
+
+* bump openinference-semantic-conventions minimum to &gt;=0.1.44 ([#4279](https://github.com/Arize-ai/openinference/issues/4279)) ([99212dc](https://github.com/Arize-ai/openinference/commit/99212dca730bf28822af57f11ad6e04bbf8683e9))
+
+## [2.3.3](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.3.2...python-openinference-instrumentation-mistralai-v2.3.3) (2026-11-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.76 ([#4280](https://github.com/Arize-ai/openinference/issues/4280)) ([0d9d7e7](https://github.com/Arize-ai/openinference/commit/0d9d7e73b5f354ed76a6d1cdcedd03de8eeb8f28))
+
+## [2.3.2](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.3.1...python-openinference-instrumentation-mistralai-v2.3.2) (2026-11-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.75 ([#4203](https://github.com/Arize-ai/openinference/issues/4203)) ([c82a026](https://github.com/Arize-ai/openinference/commit/c82a026681c331351d32eea22b4bfe3cca246c8b))
+
+## [2.3.1](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.3.0...python-openinference-instrumentation-mistralai-v2.3.1) (2026-11-04)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.74 ([6534b18](https://github.com/Arize-ai/openinference/commit/6534b18bf6c82129351f891c27da96f006c4befb))
+
+## [2.3.0](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.2.3...python-openinference-instrumentation-mistralai-v2.3.0) (2026-10-29)
+
+
+### Features
+
+* support Python 3.15 ([#4158](https://github.com/Arize-ai/openinference/issues/4158)) ([9e24fc0](https://github.com/Arize-ai/openinference/commit/9e24fc0bab5e0c6e4a6c483f6d49947d2a6810b1))
+
+## [2.2.3](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.2.2...python-openinference-instrumentation-mistralai-v2.2.3) (2026-10-29)
+
+
+### Bug Fixes
+
+* bump openinference-semantic-conventions minimum to &gt;=0.1.42 ([#4135](https://github.com/Arize-ai/openinference/issues/4135)) ([dc343d0](https://github.com/Arize-ai/openinference/commit/dc343d0ea719229bc110266ebd004e05d12045e4))
+
+## [2.2.2](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.2.1...python-openinference-instrumentation-mistralai-v2.2.2) (2026-10-09)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.71 ([#3975](https://github.com/Arize-ai/openinference/issues/3975)) ([3fbad7d](https://github.com/Arize-ai/openinference/commit/3fbad7d4859ad663b4ded076fbb9e5b60d51f4bf))
+* **mistralai:** end the LLM span when a stream is closed, abandoned, or used as a context manager ([#3989](https://github.com/Arize-ai/openinference/issues/3989)) ([12f2cc0](https://github.com/Arize-ai/openinference/commit/12f2cc035edfb00b60b656d977f07abfb7a69900))
+
+## [2.2.1](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.2.0...python-openinference-instrumentation-mistralai-v2.2.1) (2026-10-01)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.69 ([#3911](https://github.com/Arize-ai/openinference/issues/3911)) ([ac30a8f](https://github.com/Arize-ai/openinference/commit/ac30a8f3df9da1c0fb00f923a5281ad5cec94674))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.41 ([#3907](https://github.com/Arize-ai/openinference/issues/3907)) ([04fe33f](https://github.com/Arize-ai/openinference/commit/04fe33f2b10147ec4481983f725d89a9ca42fc5f))
+
+## [2.2.0](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.1.7...python-openinference-instrumentation-mistralai-v2.2.0) (2026-10-01)
+
+
+### Features
+
+* add decision span decorators and attribute helpers (JS + Python) ([#3897](https://github.com/Arize-ai/openinference/issues/3897)) ([0d26a59](https://github.com/Arize-ai/openinference/commit/0d26a5983cd8ba3f9c0afcadd102b15887887795))
+
+## [2.1.7](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.1.6...python-openinference-instrumentation-mistralai-v2.1.7) (2026-10-01)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.66 ([#3837](https://github.com/Arize-ai/openinference/issues/3837)) ([6ec4270](https://github.com/Arize-ai/openinference/commit/6ec4270e758e3c1309e2c830cf1b4979eae43301))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.39 ([#3836](https://github.com/Arize-ai/openinference/issues/3836)) ([90c1e28](https://github.com/Arize-ai/openinference/commit/90c1e28701ff03ab90f0158adf16b670ed323e36))
+
 ## [2.1.6](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.1.5...python-openinference-instrumentation-mistralai-v2.1.6) (2026-09-10)
 
 

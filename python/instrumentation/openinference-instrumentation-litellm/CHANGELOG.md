@@ -1,5 +1,164 @@
 # Changelog
 
+## [0.1.64](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.63...python-openinference-instrumentation-litellm-v0.1.64) (2026-12-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.85 ([#4657](https://github.com/Arize-ai/openinference/issues/4657)) ([1ea1231](https://github.com/Arize-ai/openinference/commit/1ea1231bdb29fbbbf7e11c79a92e1d5c2bceec1c))
+
+## [0.1.63](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.62...python-openinference-instrumentation-litellm-v0.1.63) (2026-12-10)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.84 ([#4511](https://github.com/Arize-ai/openinference/issues/4511)) ([5537269](https://github.com/Arize-ai/openinference/commit/55372693447113b8db83834df23cfe21ed8cd01d))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.48 ([#4512](https://github.com/Arize-ai/openinference/issues/4512)) ([59465ac](https://github.com/Arize-ai/openinference/commit/59465ac9ba9a67bcea97eed490985a8fd8912bad))
+* **litellm:** keep credential arguments out of invocation parameters ([#4531](https://github.com/Arize-ai/openinference/issues/4531)) ([52f2e2d](https://github.com/Arize-ai/openinference/commit/52f2e2d4564cf5561ec6bf87cac24d15eabd235d))
+
+## [0.1.62](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.61...python-openinference-instrumentation-litellm-v0.1.62) (2026-12-03)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.83 ([#4429](https://github.com/Arize-ai/openinference/issues/4429)) ([1d6cf21](https://github.com/Arize-ai/openinference/commit/1d6cf21550b91f8d136db94d4bf81a50fbdc5c16))
+* **litellm:** handle image_url given as a plain string ([#4479](https://github.com/Arize-ai/openinference/issues/4479)) ([3c992ae](https://github.com/Arize-ai/openinference/commit/3c992ae6a372fcfc0ee4745e1630cc354f4fe312))
+* **litellm:** map well-known LiteLLM providers to OpenInference llm.provider ([#4504](https://github.com/Arize-ai/openinference/issues/4504)) ([b056dba](https://github.com/Arize-ai/openinference/commit/b056dbae4b8cb846f3cb4c93acd4da501ffebdc5))
+
+## [0.1.61](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.60...python-openinference-instrumentation-litellm-v0.1.61) (2026-11-21)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.82 ([#4413](https://github.com/Arize-ai/openinference/issues/4413)) ([6f8332e](https://github.com/Arize-ai/openinference/commit/6f8332ebba39e401193f599c5e8b87b8a1707ff6))
+
+## [0.1.60](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.59...python-openinference-instrumentation-litellm-v0.1.60) (2026-11-20)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.81 ([#4379](https://github.com/Arize-ai/openinference/issues/4379)) ([b9bd21e](https://github.com/Arize-ai/openinference/commit/b9bd21e3f07985a4d1d8ef195c2c536998e93bd0))
+
+## [0.1.59](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.58...python-openinference-instrumentation-litellm-v0.1.59) (2026-11-19)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.79 ([#4335](https://github.com/Arize-ai/openinference/issues/4335)) ([e03fde3](https://github.com/Arize-ai/openinference/commit/e03fde31a743fedd77fa3e2ab043bfa9b95b7058))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.46 ([#4334](https://github.com/Arize-ai/openinference/issues/4334)) ([70ce76a](https://github.com/Arize-ai/openinference/commit/70ce76aefaf3daa99292bf3d456e496ff75742bd))
+
+## [0.1.58](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.57...python-openinference-instrumentation-litellm-v0.1.58) (2026-11-12)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.77 ([#4293](https://github.com/Arize-ai/openinference/issues/4293)) ([c251fe0](https://github.com/Arize-ai/openinference/commit/c251fe0f334fe5b8ac37c5c37a1e51daafc3a008))
+
+## [0.1.57](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.56...python-openinference-instrumentation-litellm-v0.1.57) (2026-11-12)
+
+
+### Bug Fixes
+
+* bump openinference-semantic-conventions minimum to &gt;=0.1.44 ([#4279](https://github.com/Arize-ai/openinference/issues/4279)) ([99212dc](https://github.com/Arize-ai/openinference/commit/99212dca730bf28822af57f11ad6e04bbf8683e9))
+
+## [0.1.56](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.55...python-openinference-instrumentation-litellm-v0.1.56) (2026-11-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.76 ([#4280](https://github.com/Arize-ai/openinference/issues/4280)) ([0d9d7e7](https://github.com/Arize-ai/openinference/commit/0d9d7e73b5f354ed76a6d1cdcedd03de8eeb8f28))
+
+## [0.1.55](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.54...python-openinference-instrumentation-litellm-v0.1.55) (2026-11-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.75 ([#4203](https://github.com/Arize-ai/openinference/issues/4203)) ([c82a026](https://github.com/Arize-ai/openinference/commit/c82a026681c331351d32eea22b4bfe3cca246c8b))
+
+## [0.1.54](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.53...python-openinference-instrumentation-litellm-v0.1.54) (2026-11-05)
+
+
+### Bug Fixes
+
+* **litellm:** skip nested completion span for bridged responses calls ([#4112](https://github.com/Arize-ai/openinference/issues/4112)) ([0ad0efe](https://github.com/Arize-ai/openinference/commit/0ad0efe65fe6e3bbec7ffc0355f9380e3ece2aa8))
+
+## [0.1.53](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.52...python-openinference-instrumentation-litellm-v0.1.53) (2026-11-04)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.74 ([6534b18](https://github.com/Arize-ai/openinference/commit/6534b18bf6c82129351f891c27da96f006c4befb))
+
+## [0.1.52](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.51...python-openinference-instrumentation-litellm-v0.1.52) (2026-10-29)
+
+
+### Bug Fixes
+
+* bump openinference-semantic-conventions minimum to &gt;=0.1.42 ([#4135](https://github.com/Arize-ai/openinference/issues/4135)) ([dc343d0](https://github.com/Arize-ai/openinference/commit/dc343d0ea719229bc110266ebd004e05d12045e4))
+
+## [0.1.51](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.50...python-openinference-instrumentation-litellm-v0.1.51) (2026-10-23)
+
+
+### Bug Fixes
+
+* **litellm:** end spans on failed calls, unread streams, and non-completed responses ([#3948](https://github.com/Arize-ai/openinference/issues/3948)) ([25423c4](https://github.com/Arize-ai/openinference/commit/25423c4605af442fef23f9e9e703dc392cb3e763))
+* **litellm:** forward _TracedSyncStream.close() to the wrapped stream ([#4074](https://github.com/Arize-ai/openinference/issues/4074)) ([2212cc5](https://github.com/Arize-ai/openinference/commit/2212cc5d8477f6438035d61e7a2662ea6b38035c))
+* **litellm:** make the span current while streaming calls run ([#4042](https://github.com/Arize-ai/openinference/issues/4042)) ([a5dd653](https://github.com/Arize-ai/openinference/commit/a5dd653070dd935696e367c49b558c74e616c770))
+* **litellm:** record partial output on early stream close ([#4016](https://github.com/Arize-ai/openinference/issues/4016)) ([87387bd](https://github.com/Arize-ai/openinference/commit/87387bde29f4d34444c5a9fc70bae29adc06003f))
+* **litellm:** set ERROR status on streaming spans that fail mid-stream ([#4015](https://github.com/Arize-ai/openinference/issues/4015)) ([2d009b7](https://github.com/Arize-ai/openinference/commit/2d009b714085b172296034bf1b0d6dbb7e219155))
+
+## [0.1.50](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.49...python-openinference-instrumentation-litellm-v0.1.50) (2026-10-09)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.71 ([#3975](https://github.com/Arize-ai/openinference/issues/3975)) ([3fbad7d](https://github.com/Arize-ai/openinference/commit/3fbad7d4859ad663b4ded076fbb9e5b60d51f4bf))
+
+## [0.1.49](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.48...python-openinference-instrumentation-litellm-v0.1.49) (2026-10-07)
+
+
+### Bug Fixes
+
+* **litellm:** redact proxy_server_request from invocation parameters ([#3946](https://github.com/Arize-ai/openinference/issues/3946)) ([7264f4c](https://github.com/Arize-ai/openinference/commit/7264f4c6b8d4866a0692b3e9c3218e4aeb0fec65))
+
+## [0.1.48](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.47...python-openinference-instrumentation-litellm-v0.1.48) (2026-10-01)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.69 ([#3911](https://github.com/Arize-ai/openinference/issues/3911)) ([ac30a8f](https://github.com/Arize-ai/openinference/commit/ac30a8f3df9da1c0fb00f923a5281ad5cec94674))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.41 ([#3907](https://github.com/Arize-ai/openinference/issues/3907)) ([04fe33f](https://github.com/Arize-ai/openinference/commit/04fe33f2b10147ec4481983f725d89a9ca42fc5f))
+
+## [0.1.47](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.46...python-openinference-instrumentation-litellm-v0.1.47) (2026-10-01)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.66 ([#3837](https://github.com/Arize-ai/openinference/issues/3837)) ([6ec4270](https://github.com/Arize-ai/openinference/commit/6ec4270e758e3c1309e2c830cf1b4979eae43301))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.39 ([#3836](https://github.com/Arize-ai/openinference/issues/3836)) ([90c1e28](https://github.com/Arize-ai/openinference/commit/90c1e28701ff03ab90f0158adf16b670ed323e36))
+* **litellm:** record every tool_result block of an anthropic message, not just the last ([#3818](https://github.com/Arize-ai/openinference/issues/3818)) ([8f0e355](https://github.com/Arize-ai/openinference/commit/8f0e3559d52a7b1cc800a6ad1560ed7643b7de93))
+
+## [0.1.46](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.45...python-openinference-instrumentation-litellm-v0.1.46) (2026-09-24)
+
+
+### Features
+
+* **semconv:** add oracle as a well-known llm.provider value ([#3780](https://github.com/Arize-ai/openinference/issues/3780)) ([a719562](https://github.com/Arize-ai/openinference/commit/a719562e20437d433a2e4cfb599256e22ec04531))
+
+## [0.1.45](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.44...python-openinference-instrumentation-litellm-v0.1.45) (2026-09-15)
+
+
+### Bug Fixes
+
+* **litellm:** do not report token counts as USD cost ([#3549](https://github.com/Arize-ai/openinference/issues/3549)) ([939b26f](https://github.com/Arize-ai/openinference/commit/939b26feb9eafe4a78464f6048ad199409a3324e))
+
+## [0.1.44](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.43...python-openinference-instrumentation-litellm-v0.1.44) (2026-09-15)
+
+
+### Bug Fixes
+
+* **litellm:** Preserve Stream Types & Isolate Extraction Errors ([#3578](https://github.com/Arize-ai/openinference/issues/3578)) ([95bb490](https://github.com/Arize-ai/openinference/commit/95bb490b73b2835442af56542a7a8a4e5d4137b5))
+
 ## [0.1.43](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.42...python-openinference-instrumentation-litellm-v0.1.43) (2026-09-10)
 
 

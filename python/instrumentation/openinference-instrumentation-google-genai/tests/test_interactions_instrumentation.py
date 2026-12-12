@@ -1,12 +1,16 @@
 # type: ignore
 # ruff: noqa: E501
+import asyncio
+import gc
 import os
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import pytest
 from google import genai
+from httpx2 import Response
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
 
 from openinference.instrumentation import safe_json_dumps
 from openinference.semconv.trace import (
@@ -35,7 +39,7 @@ def test_generate_interactions_simple_message(
     # Initialize the client
     client = genai.Client(api_key=api_key)
     input_message = "Tell me a short joke about programming."
-    model_name = "gemini-2.5-flash"
+    model_name = "gemini-3.6-flash"
     interaction = client.interactions.create(
         model=model_name,
         input=input_message,
@@ -120,10 +124,10 @@ def test_generate_interactions_multi_model_messages(
             "resolution": "low",
         },
     ]
-    model_name = "gemini-2.5-flash-lite"
+    model_name = "gemini-3.6-flash"
     generation_config = {
         "temperature": 0.7,
-        "max_output_tokens": 64,
+        "max_output_tokens": 1024,
         "thinking_level": "high",
     }
     interaction = client.interactions.create(
@@ -208,7 +212,7 @@ async def test_generate_interactions_async(
     # Initialize the client
     client = genai.Client(api_key=api_key).aio
     input_message = "Tell me a short joke about programming."
-    model_name = "gemini-2.5-flash"
+    model_name = "gemini-3.6-flash"
     interaction = await client.interactions.create(
         model=model_name,
         input=input_message,
@@ -281,7 +285,7 @@ def test_interactions_with_thinking_stream(
     api_key = os.environ.get("GEMINI_API_KEY", "REDACTED")
     client = genai.Client(api_key=api_key)
     input_message = "Explain why the sky is blue in two sentences."
-    model_name = "gemini-2.5-flash"
+    model_name = "gemini-3.6-flash"
     generation_config = {
         "temperature": 0.7,
         "max_output_tokens": 1024,
@@ -393,6 +397,242 @@ def test_agent_stream(
     assert not attributes, f"Unexpected attributes found: {attributes}"
 
 
+# Partial SSE body for a streaming interactions.create() call: enough events to
+# accumulate one model output chunk before the caller stops iterating.
+_INTERACTIONS_STREAM_SSE = (
+    "event: interaction.created\n"
+    'data: {"interaction":{"id":"interaction-1","status":"in_progress","object":"interaction","model":"gemini-2.5-flash"},"event_type":"interaction.created"}\n'
+    "\n"
+    "event: step.start\n"
+    'data: {"index":0,"step":{"type":"model_output"},"event_type":"step.start"}\n'
+    "\n"
+    "event: step.delta\n"
+    'data: {"index":0,"delta":{"text":"hello ","type":"text"},"event_type":"step.delta"}\n'
+    "\n"
+    "event: step.delta\n"
+    'data: {"index":0,"delta":{"text":"world","type":"text"},"event_type":"step.delta"}\n'
+    "\n"
+    "event: interaction.completed\n"
+    'data: {"interaction":{"id":"interaction-1","status":"completed","created":"2026-10-19T00:00:00Z","updated":"2026-10-19T00:00:01Z","object":"interaction","model":"gemini-2.5-flash"},"event_type":"interaction.completed"}\n'
+    "\n"
+    "event: done\n"
+    "data: [DONE]\n"
+    "\n"
+)
+
+
+def _mock_interactions_stream(mock_gemini_api: Any) -> None:
+    mock_gemini_api.post(
+        r"/v1/interactions.*",
+        Response(200, text=_INTERACTIONS_STREAM_SSE, headers={"content-type": "text/event-stream"}),
+    )
+
+
+def _assert_one_interactions_span(
+    in_memory_span_exporter: InMemorySpanExporter,
+    status_code: StatusCode = StatusCode.UNSET,
+    output_text: Optional[str] = "hello ",
+) -> None:
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.status.status_code == status_code
+    assert [event.name for event in span.events] == []
+    attributes = dict(span.attributes or {})
+    assert (
+        attributes.get(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENTS}.0.{MESSAGE_CONTENT_TEXT}")
+        == output_text
+    )
+
+
+@pytest.mark.parametrize("abandon", ["break", "close", "drop"])
+def test_interactions_stream_left_early_ends_span(
+    abandon: str,
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    setup_google_genai_instrumentation: None,
+    mock_gemini_api: Any,
+) -> None:
+    client = genai.Client(api_key="fake-key")
+    _mock_interactions_stream(mock_gemini_api)
+    stream = client.interactions.create(model="gemini-2.5-flash", input="hi", stream=True)
+    if abandon == "break":
+        for event in stream:
+            if getattr(event, "event_type", None) == "step.delta":
+                break
+    else:
+        iterator = iter(stream)
+        for _ in range(3):
+            next(iterator)
+        if abandon == "close":
+            iterator.close()
+        else:
+            del iterator
+            gc.collect()
+
+    _assert_one_interactions_span(in_memory_span_exporter)
+
+
+@pytest.mark.parametrize("abandon", ["break", "aclose"])
+async def test_async_interactions_stream_left_early_ends_span(
+    abandon: str,
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    setup_google_genai_instrumentation: None,
+    mock_gemini_api: Any,
+) -> None:
+    client = genai.Client(api_key="fake-key").aio
+    _mock_interactions_stream(mock_gemini_api)
+    stream = await client.interactions.create(model="gemini-2.5-flash", input="hi", stream=True)
+    if abandon == "break":
+        async for event in stream:
+            if getattr(event, "event_type", None) == "step.delta":
+                break
+        gc.collect()
+        for _ in range(3):
+            await asyncio.sleep(0)
+    else:
+        iterator = stream.__aiter__()
+        for _ in range(3):
+            await iterator.__anext__()
+        await iterator.aclose()
+
+    _assert_one_interactions_span(in_memory_span_exporter)
+
+
+@pytest.mark.parametrize(
+    "consume, status_code, output_text",
+    [
+        ("all", StatusCode.OK, "hello world"),
+        ("break", StatusCode.UNSET, "hello "),
+    ],
+)
+def test_interactions_stream_in_with_block_ends_span(
+    consume: str,
+    status_code: StatusCode,
+    output_text: str,
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    setup_google_genai_instrumentation: None,
+    mock_gemini_api: Any,
+) -> None:
+    client = genai.Client(api_key="fake-key")
+    _mock_interactions_stream(mock_gemini_api)
+    with client.interactions.create(model="gemini-2.5-flash", input="hi", stream=True) as stream:
+        for event in stream:
+            if consume == "break" and getattr(event, "event_type", None) == "step.delta":
+                break
+
+    _assert_one_interactions_span(in_memory_span_exporter, status_code, output_text)
+
+
+@pytest.mark.parametrize("abandon", ["close", "drop"])
+def test_interactions_stream_closed_or_dropped_unread_ends_span(
+    abandon: str,
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    setup_google_genai_instrumentation: None,
+    mock_gemini_api: Any,
+) -> None:
+    client = genai.Client(api_key="fake-key")
+    _mock_interactions_stream(mock_gemini_api)
+    stream = client.interactions.create(model="gemini-2.5-flash", input="hi", stream=True)
+    if abandon == "close":
+        stream.close()
+    else:
+        del stream
+        gc.collect()
+
+    _assert_one_interactions_span(in_memory_span_exporter, output_text=None)
+
+
+@pytest.mark.parametrize(
+    "consume, status_code, output_text",
+    [
+        ("all", StatusCode.OK, "hello world"),
+        ("break", StatusCode.UNSET, "hello "),
+    ],
+)
+async def test_async_interactions_stream_in_with_block_ends_span(
+    consume: str,
+    status_code: StatusCode,
+    output_text: str,
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    setup_google_genai_instrumentation: None,
+    mock_gemini_api: Any,
+) -> None:
+    client = genai.Client(api_key="fake-key").aio
+    _mock_interactions_stream(mock_gemini_api)
+    async with await client.interactions.create(
+        model="gemini-2.5-flash", input="hi", stream=True
+    ) as stream:
+        async for event in stream:
+            if consume == "break" and getattr(event, "event_type", None) == "step.delta":
+                break
+
+    _assert_one_interactions_span(in_memory_span_exporter, status_code, output_text)
+
+
+async def test_async_interactions_stream_closed_unread_ends_span(
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    setup_google_genai_instrumentation: None,
+    mock_gemini_api: Any,
+) -> None:
+    client = genai.Client(api_key="fake-key").aio
+    _mock_interactions_stream(mock_gemini_api)
+    stream = await client.interactions.create(model="gemini-2.5-flash", input="hi", stream=True)
+    await stream.close()
+
+    _assert_one_interactions_span(in_memory_span_exporter, output_text=None)
+
+
+# Usage block of a real gemini-3.1-flash-lite response to a long prompt that hit the
+# implicit cache: total_input_tokens already includes total_cached_tokens.
+_INTERACTION_WITH_CACHED_TOKENS = {
+    "id": "interaction-1",
+    "status": "completed",
+    "object": "interaction",
+    "model": "gemini-3.1-flash-lite",
+    "created": "2026-12-09T00:00:00Z",
+    "updated": "2026-12-09T00:00:01Z",
+    "steps": [{"type": "model_output", "content": [{"type": "text", "text": "500"}]}],
+    "usage": {
+        "total_tokens": 7904,
+        "total_input_tokens": 7901,
+        "input_tokens_by_modality": [{"modality": "text", "tokens": 7901}],
+        "total_cached_tokens": 4080,
+        "total_output_tokens": 3,
+        "total_tool_use_tokens": 0,
+        "total_thought_tokens": 0,
+        "initial_input_tokens": 7901,
+    },
+}
+
+
+def test_interactions_cached_tokens_are_not_added_to_prompt(
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    setup_google_genai_instrumentation: None,
+    mock_gemini_api: Any,
+) -> None:
+    mock_gemini_api.post(r"/v1/interactions.*", Response(200, json=_INTERACTION_WITH_CACHED_TOKENS))
+    client = genai.Client(api_key="fake-key")
+    client.interactions.create(model="gemini-3.1-flash-lite", input="How many lines?")
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(spans[0].attributes or {})
+    token_counts = {key: value for key, value in attributes.items() if "token_count" in key}
+    assert token_counts == {
+        LLM_TOKEN_COUNT_TOTAL: 7904,
+        LLM_TOKEN_COUNT_PROMPT: 7901,
+        LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ: 4080,
+        LLM_TOKEN_COUNT_COMPLETION: 3,
+    }
+
+
 LLM_INPUT_MESSAGES = SpanAttributes.LLM_INPUT_MESSAGES
 LLM_OUTPUT_MESSAGES = SpanAttributes.LLM_OUTPUT_MESSAGES
 MESSAGE_CONTENTS = MessageAttributes.MESSAGE_CONTENTS
@@ -403,6 +643,7 @@ MESSAGE_CONTENT_IMAGE = MessageContentAttributes.MESSAGE_CONTENT_IMAGE
 IMAGE_URL = ImageAttributes.IMAGE_URL
 LLM_TOKEN_COUNT_TOTAL = SpanAttributes.LLM_TOKEN_COUNT_TOTAL
 LLM_TOKEN_COUNT_PROMPT = SpanAttributes.LLM_TOKEN_COUNT_PROMPT
+LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ = SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ
 LLM_TOKEN_COUNT_COMPLETION = SpanAttributes.LLM_TOKEN_COUNT_COMPLETION
 MESSAGE_ROLE = MessageAttributes.MESSAGE_ROLE
 MESSAGE_CONTENT = MessageAttributes.MESSAGE_CONTENT

@@ -19,12 +19,15 @@ from opentelemetry import trace as trace_api
 from opentelemetry.util.types import AttributeValue
 from wrapt import ObjectProxy
 
-from openinference.instrumentation import TraceConfig, safe_json_dumps
+from openinference.instrumentation import REDACTED_VALUE, TraceConfig, safe_json_dumps
 from openinference.instrumentation.google_genai._context import (
     CapturedRequestScope,
     get_input_attributes,
     get_llm_invocation_parameters,
     get_tool_attributes,
+)
+from openinference.instrumentation.google_genai._image_utils import (
+    redact_images_from_output_value,
 )
 from openinference.instrumentation.google_genai._utils import (
     _as_output_attributes,
@@ -58,6 +61,8 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
         "_request_scope",
         "_request_captured",
         "_config",
+        "_events",
+        "_async_events",
     )
 
     def __init__(
@@ -73,6 +78,10 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
         self._request_scope = request_scope
         self._request_captured = False
         self._config = config
+        # Iterators for next() and anext(); a for loop still gets its own, so a
+        # break there ends the span as before.
+        self._events: Iterator["GenerateContentResponse"] | None = None
+        self._async_events: AsyncIterator["GenerateContentResponse"] | None = None
 
     def _capture_request_once(self) -> None:
         """Read captured request from ContextVar on first iteration and set on span."""
@@ -99,7 +108,13 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
                 self._capture_request_once()
                 self._response_accumulator.process_chunk(item)
                 yield item
-        except Exception as exception:
+        except GeneratorExit:
+            # the caller stopped iterating early (break, close(), or the iterator was
+            # garbage collected); end the span with the output received so far,
+            # leaving the status unset like the anthropic and mistralai instrumentors
+            self._finish_tracing()
+            raise
+        except BaseException as exception:
             status = trace_api.Status(
                 status_code=trace_api.StatusCode.ERROR,
                 description=f"{type(exception).__name__}: {exception}",
@@ -119,7 +134,13 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
                 self._capture_request_once()
                 self._response_accumulator.process_chunk(item)
                 yield item
-        except Exception as exception:
+        except GeneratorExit:
+            # the caller stopped iterating early (break, close(), or the iterator was
+            # garbage collected); end the span with the output received so far,
+            # leaving the status unset like the anthropic and mistralai instrumentors
+            self._finish_tracing()
+            raise
+        except BaseException as exception:
             status = trace_api.Status(
                 status_code=trace_api.StatusCode.ERROR,
                 description=f"{type(exception).__name__}: {exception}",
@@ -137,12 +158,55 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
         self,
         status: trace_api.Status | None = None,
     ) -> None:
-        response_extractor = _ResponseExtractor(response_accumulator=self._response_accumulator)
+        response_extractor = _ResponseExtractor(
+            response_accumulator=self._response_accumulator,
+            config=self._config,
+        )
         _finish_tracing(
             with_span=self._with_span,
             attributes=response_extractor.get_attributes(),
             status=status,
         )
+
+
+class _SyncStream(_Stream):
+    # next() and close() only on the sync stream, so it does not look async too.
+    __slots__ = ()
+
+    def __next__(self) -> "GenerateContentResponse":
+        if self._events is None:
+            self._events = self.__iter__()
+        return next(self._events)
+
+    def close(self) -> None:
+        try:
+            if self._events is not None:
+                self._events.close()  # type: ignore[attr-defined]
+            else:
+                # Closed before it was read: no generator to close, so end the span here.
+                self._capture_request_once()
+                self._finish_tracing()
+        finally:
+            self.__wrapped__.close()
+
+
+class _AsyncStream(_Stream):
+    __slots__ = ()
+
+    async def __anext__(self) -> "GenerateContentResponse":
+        if self._async_events is None:
+            self._async_events = self.__aiter__()
+        return await self._async_events.__anext__()
+
+    async def aclose(self) -> None:
+        try:
+            if self._async_events is not None:
+                await self._async_events.aclose()  # type: ignore[attr-defined]
+            else:
+                self._capture_request_once()
+                self._finish_tracing()
+        finally:
+            await self.__wrapped__.aclose()
 
 
 class _ResponseAccumulator:
@@ -179,21 +243,42 @@ class _ResponseAccumulator:
 
 
 class _ResponseExtractor:
-    __slots__ = ("_response_accumulator",)
+    __slots__ = ("_response_accumulator", "_config")
 
     def __init__(
         self,
         response_accumulator: _ResponseAccumulator,
+        config: TraceConfig | None = None,
     ) -> None:
         self._response_accumulator = response_accumulator
+        self._config = config
 
     def get_attributes(self) -> Iterator[tuple[str, AttributeValue]]:
         if not (result := self._response_accumulator._result()):
             return
-        json_string = safe_json_dumps(result)
-        yield from _as_output_attributes(
-            _ValueAndType(json_string, OpenInferenceMimeTypeValues.JSON)
-        )
+        if self._config is None:
+            output_value_and_type = _ValueAndType(
+                safe_json_dumps(result), OpenInferenceMimeTypeValues.JSON
+            )
+        else:
+            try:
+                # Always serialize the walked tree: besides redacting oversized images,
+                # it base64-encodes inline bytes that safe_json_dumps would otherwise
+                # render as a Python bytes repr.
+                redacted, _ = redact_images_from_output_value(
+                    result,
+                    base64_image_max_length=int(self._config.base64_image_max_length or 0),
+                )
+                output_value_and_type = _ValueAndType(
+                    safe_json_dumps(redacted), OpenInferenceMimeTypeValues.JSON
+                )
+            except Exception:
+                # Fail closed: never export an unredacted image after a redaction error.
+                logger.exception("Failed to redact images from output value")
+                output_value_and_type = _ValueAndType(
+                    REDACTED_VALUE, OpenInferenceMimeTypeValues.TEXT
+                )
+        yield from _as_output_attributes(output_value_and_type)
 
         if model_version := result.get("model_version"):
             yield SpanAttributes.LLM_MODEL_NAME, model_version
@@ -294,6 +379,11 @@ class _ResponseExtractor:
                                     yield (
                                         f"{tc}.{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}",
                                         safe_json_dumps(function_args),
+                                    )
+                                if function_call_id := function_call.get("id"):
+                                    yield (
+                                        f"{tc}.{ToolCallAttributes.TOOL_CALL_ID}",
+                                        function_call_id,
                                     )
                                 if sig_str is not None:
                                     yield (

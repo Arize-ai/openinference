@@ -16,9 +16,12 @@ from openinference.instrumentation.together._response_attributes_extractor impor
     _ResponseAttributesExtractor,
 )
 from openinference.instrumentation.together._stream import _Stream
-from openinference.instrumentation.together._utils import _finish_tracing
+from openinference.instrumentation.together._utils import (
+    _finish_tracing,
+    _materialize_content_iterables,
+)
 from openinference.instrumentation.together._with_span import _WithSpan
-from together import AsyncStream, NotGiven, Omit, Stream
+from together import APIResponse, AsyncAPIResponse, AsyncStream, NotGiven, Omit, Stream
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -77,7 +80,7 @@ class _WithTracer:
         ) as span:
             yield _WithSpan(span=span, extra_attributes=dict(attributes))
 
-    def _finalize_error(self, span: _WithSpan, exception: Exception) -> None:
+    def _finalize_error(self, span: _WithSpan, exception: BaseException) -> None:
         span.record_exception(exception)
         span.finish_tracing(
             status=trace_api.Status(
@@ -98,6 +101,53 @@ class _WithTracer:
             logger.exception(f"Failed to finalize response of type {type(response)}")
             span.finish_tracing()
 
+    def _finalize_api_response(
+        self, span: _WithSpan, response: Any, request_parameters: Mapping[str, Any]
+    ) -> None:
+        """
+        with_raw_response and with_streaming_response return the HTTP response instead of the
+        chat completion. The parsed completion is cached for the caller's own parse().
+        """
+        if not _is_parseable(response, request_parameters):
+            span.finish_tracing()
+            return
+        try:
+            completion = response.parse()
+        except Exception:
+            logger.exception("Failed to parse the raw response")
+            span.finish_tracing()
+            return
+        self._finalize_response(span, completion)
+
+    async def _async_finalize_api_response(
+        self, span: _WithSpan, response: Any, request_parameters: Mapping[str, Any]
+    ) -> None:
+        """
+        See _finalize_api_response.
+        """
+        if not _is_parseable(response, request_parameters):
+            span.finish_tracing()
+            return
+        try:
+            completion = await response.parse()
+        except Exception:
+            logger.exception("Failed to parse the raw response")
+            span.finish_tracing()
+            return
+        self._finalize_response(span, completion)
+
+
+def _is_parseable(response: Any, request_parameters: Mapping[str, Any]) -> bool:
+    """
+    A raw response is parsed only if its body has been read and isn't a stream. A post_parser is
+    caller code, so it must only run when the caller parses the response itself.
+    """
+    return (
+        request_parameters.get("stream") is not True
+        and response.is_closed
+        and isinstance(getattr(getattr(response, "_options", None), "post_parser", None), NotGiven)
+    )
+
 
 class _CompletionsWrapper(_WithTracer):
     """Wraps ``CompletionsResource.create`` to trace synchronous chat calls."""
@@ -112,6 +162,12 @@ class _CompletionsWrapper(_WithTracer):
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return wrapped(*args, **kwargs)
 
+        materialize_error: Optional[Exception] = None
+        try:
+            kwargs = _materialize_content_iterables(kwargs)
+        except Exception as exception:
+            materialize_error = exception
+
         request_parameters = self._parse_request(wrapped, args, kwargs)
         with self._start_as_current_span(
             span_name="Completions",
@@ -121,14 +177,19 @@ class _CompletionsWrapper(_WithTracer):
             ),
         ) as span:
             try:
+                if materialize_error is not None:
+                    raise materialize_error
                 response = wrapped(*args, **kwargs)
-            except Exception as exception:
+            except BaseException as exception:
                 self._finalize_error(span, exception)
                 raise
             if isinstance(response, (Stream, AsyncStream)):
                 # The span is finished by the stream wrapper once the stream
                 # is fully consumed (or its context manager exits).
                 return _Stream(response, span, self._response_extractor)
+            if isinstance(response, APIResponse):
+                self._finalize_api_response(span, response, request_parameters)
+                return response
             self._finalize_response(span, response)
         return response
 
@@ -146,6 +207,12 @@ class _AsyncCompletionsWrapper(_WithTracer):
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return await wrapped(*args, **kwargs)
 
+        materialize_error: Optional[Exception] = None
+        try:
+            kwargs = _materialize_content_iterables(kwargs)
+        except Exception as exception:
+            materialize_error = exception
+
         request_parameters = self._parse_request(wrapped, args, kwargs)
         with self._start_as_current_span(
             span_name="AsyncCompletions",
@@ -155,13 +222,18 @@ class _AsyncCompletionsWrapper(_WithTracer):
             ),
         ) as span:
             try:
+                if materialize_error is not None:
+                    raise materialize_error
                 response = await wrapped(*args, **kwargs)
-            except Exception as exception:
+            except BaseException as exception:
                 self._finalize_error(span, exception)
                 raise
             if isinstance(response, (Stream, AsyncStream)):
                 # The span is finished by the stream wrapper once the stream
                 # is fully consumed (or its context manager exits).
                 return _Stream(response, span, self._response_extractor)
+            if isinstance(response, AsyncAPIResponse):
+                await self._async_finalize_api_response(span, response, request_parameters)
+                return response
             self._finalize_response(span, response)
         return response

@@ -1,9 +1,11 @@
+import asyncio
 import gc
 import json
-from typing import Any, Iterator
+from typing import Any, AsyncGenerator, AsyncIterator, Dict, Generator, Iterator, cast
 
 import ollama
 import pytest
+from httpx import CloseError
 from ollama import ChatResponse, Message
 from ollama._client import AsyncClient, Client
 from opentelemetry import trace as trace_api
@@ -21,6 +23,7 @@ from openinference.instrumentation import (
 from openinference.instrumentation.ollama import OllamaInstrumentor
 from openinference.semconv.trace import (
     MessageAttributes,
+    MessageContentAttributes,
     OpenInferenceLLMProviderValues,
     OpenInferenceSpanKindValues,
     SpanAttributes,
@@ -33,6 +36,24 @@ from openinference.semconv.trace import (
 # the model, and run pytest with `--record-mode=rewrite`.
 MODEL = "qwen3.6:latest"
 OPTIONS = {"temperature": 0, "seed": 42}
+
+
+def _content_item(prefix: str, index: int, key: str) -> str:
+    return f"{prefix}.{MessageAttributes.MESSAGE_CONTENTS}.{index}.{key}"
+
+
+def _assert_reasoning_and_text(
+    attrs: Dict[str, Any], prefix: str, thinking: str, content: str
+) -> None:
+    assert f"{prefix}.{MessageAttributes.MESSAGE_CONTENT}" not in attrs
+    type_, text = (
+        MessageContentAttributes.MESSAGE_CONTENT_TYPE,
+        MessageContentAttributes.MESSAGE_CONTENT_TEXT,
+    )
+    assert attrs[_content_item(prefix, 0, type_)] == "reasoning"
+    assert attrs[_content_item(prefix, 0, text)] == thinking
+    assert attrs[_content_item(prefix, 1, type_)] == "text"
+    assert attrs[_content_item(prefix, 1, text)] == content
 
 
 @pytest.fixture()
@@ -49,13 +70,13 @@ def tracer_provider(in_memory_span_exporter: InMemorySpanExporter) -> TracerProv
 
 @pytest.fixture(autouse=True)
 def instrument(tracer_provider: TracerProvider) -> Iterator[None]:
-    OllamaInstrumentor().instrument(tracer_provider=tracer_provider)
+    OllamaInstrumentor().instrument(tracer_provider=tracer_provider)  # type: ignore[no-untyped-call]
     yield
-    OllamaInstrumentor().uninstrument()
+    OllamaInstrumentor().uninstrument()  # type: ignore[no-untyped-call]
 
 
 def test_oitracer(tracer_provider: TracerProvider) -> None:
-    assert isinstance(OllamaInstrumentor()._tracer, OITracer)
+    assert isinstance(OllamaInstrumentor()._tracer, OITracer)  # type: ignore[no-untyped-call]
 
 
 def test_entrypoint_for_opentelemetry_instrument() -> None:
@@ -76,7 +97,7 @@ def test_chat(in_memory_span_exporter: InMemorySpanExporter) -> None:
     spans = in_memory_span_exporter.get_finished_spans()
     assert len(spans) == 1
     span = spans[0]
-    attrs = dict(span.attributes or {})
+    attrs: dict[str, Any] = dict(span.attributes or {})
     assert span.name == "Chat"
     assert span.status.status_code == trace_api.StatusCode.OK
     assert attrs[SpanAttributes.OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.LLM.value
@@ -94,9 +115,12 @@ def test_chat(in_memory_span_exporter: InMemorySpanExporter) -> None:
         attrs[f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_ROLE}"]
         == "assistant"
     )
-    assert (
-        attrs[f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"]
-        == response.message.content
+    assert response.message.thinking
+    _assert_reasoning_and_text(
+        attrs,
+        f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0",
+        response.message.thinking,
+        response.message.content or "",
     )
     prompt_tokens = attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT]
     completion_tokens = attrs[SpanAttributes.LLM_TOKEN_COUNT_COMPLETION]
@@ -238,9 +262,10 @@ def test_chat_stream(in_memory_span_exporter: InMemorySpanExporter) -> None:
     assert attrs[SpanAttributes.LLM_MODEL_NAME] == MODEL
     assert attrs[SpanAttributes.LLM_FINISH_REASON] == "stop"
     streamed_content = "".join(chunk.message.content or "" for chunk in chunks)
-    assert (
-        attrs[f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"]
-        == streamed_content
+    streamed_thinking = "".join(chunk.message.thinking or "" for chunk in chunks)
+    assert streamed_thinking
+    _assert_reasoning_and_text(
+        attrs, f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0", streamed_thinking, streamed_content
     )
     assert SpanAttributes.LLM_TOKEN_COUNT_TOTAL in attrs
     assert "generator" not in str(attrs[SpanAttributes.OUTPUT_VALUE])
@@ -268,9 +293,10 @@ async def test_async_chat_stream(in_memory_span_exporter: InMemorySpanExporter) 
     assert attrs[SpanAttributes.LLM_MODEL_NAME] == MODEL
     assert attrs[SpanAttributes.LLM_FINISH_REASON] == "stop"
     streamed_content = "".join(chunk.message.content or "" for chunk in chunks)
-    assert (
-        attrs[f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"]
-        == streamed_content
+    streamed_thinking = "".join(chunk.message.thinking or "" for chunk in chunks)
+    assert streamed_thinking
+    _assert_reasoning_and_text(
+        attrs, f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0", streamed_thinking, streamed_content
     )
     assert SpanAttributes.LLM_TOKEN_COUNT_TOTAL in attrs
 
@@ -292,6 +318,149 @@ def test_chat_error_records_model_name(in_memory_span_exporter: InMemorySpanExpo
     assert attrs[SpanAttributes.OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.LLM.value
     assert attrs[SpanAttributes.LLM_PROVIDER] == OpenInferenceLLMProviderValues.OLLAMA.value
     assert attrs[SpanAttributes.LLM_MODEL_NAME] == "nonexistent-model:latest"
+
+
+def _assert_interrupted_span(
+    in_memory_span_exporter: InMemorySpanExporter,
+    caplog: pytest.LogCaptureFixture,
+    name: str,
+    exception_type: "type[BaseException]",
+) -> Dict[str, Any]:
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.name == name
+    assert span.status.status_code == trace_api.StatusCode.ERROR
+    assert span.status.description is not None
+    assert span.status.description.startswith(f"{exception_type.__name__}:")
+    assert [event.name for event in span.events] == ["exception"]
+    event_type = str(dict(span.events[0].attributes or {})["exception.type"])
+    assert event_type.rsplit(".", 1)[-1] == exception_type.__name__
+    assert "Calling end() on an ended span" not in caplog.text
+    attrs = dict(span.attributes or {})
+    assert attrs[SpanAttributes.OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.LLM.value
+    assert attrs[SpanAttributes.LLM_MODEL_NAME] == MODEL
+    return attrs
+
+
+def test_chat_keyboard_interrupt_ends_span(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    interrupt = KeyboardInterrupt()
+
+    def _interrupted(self: Any, *a: Any, **k: Any) -> Any:
+        raise interrupt
+
+    monkeypatch.setattr(Client, "_request", _interrupted)
+
+    with pytest.raises(KeyboardInterrupt) as excinfo:
+        ollama.chat(model=MODEL, messages=[{"role": "user", "content": "hi"}])
+
+    assert excinfo.value is interrupt
+    attrs = _assert_interrupted_span(in_memory_span_exporter, caplog, "Chat", KeyboardInterrupt)
+    assert SpanAttributes.OUTPUT_VALUE not in attrs
+
+
+async def test_async_chat_cancelled_ends_span(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    started = asyncio.Event()
+
+    async def _hang(self: Any, *a: Any, **k: Any) -> Any:
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(AsyncClient, "_request", _hang)
+
+    task = asyncio.create_task(
+        AsyncClient().chat(model=MODEL, messages=[{"role": "user", "content": "hi"}])
+    )
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert task.cancelled()
+    attrs = _assert_interrupted_span(
+        in_memory_span_exporter, caplog, "AsyncChat", asyncio.CancelledError
+    )
+    assert SpanAttributes.OUTPUT_VALUE not in attrs
+
+
+def test_chat_stream_keyboard_interrupt_ends_span(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    interrupt = KeyboardInterrupt()
+
+    def _stream_chunks(self: Any, *a: Any, **k: Any) -> Iterator[ChatResponse]:
+        yield ChatResponse(
+            model=MODEL,
+            message=Message(role="assistant", content="The sky "),
+            done=False,
+        )
+        raise interrupt
+
+    monkeypatch.setattr(Client, "_request", _stream_chunks)
+
+    stream = ollama.chat(model=MODEL, messages=[{"role": "user", "content": "hi"}], stream=True)
+    with pytest.raises(KeyboardInterrupt) as excinfo:
+        list(stream)
+
+    assert excinfo.value is interrupt
+    attrs = _assert_interrupted_span(in_memory_span_exporter, caplog, "Chat", KeyboardInterrupt)
+    assert (
+        attrs[f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"]
+        == "The sky "
+    )
+
+
+async def test_async_chat_stream_cancelled_ends_span(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    first_chunk = asyncio.Event()
+
+    async def _stream_chunks() -> AsyncIterator[ChatResponse]:
+        yield ChatResponse(
+            model=MODEL,
+            message=Message(role="assistant", content="The sky "),
+            done=False,
+        )
+        await asyncio.Event().wait()
+
+    async def _request(self: Any, *a: Any, **k: Any) -> AsyncIterator[ChatResponse]:
+        return _stream_chunks()
+
+    monkeypatch.setattr(AsyncClient, "_request", _request)
+
+    async def _consume() -> None:
+        stream = await AsyncClient().chat(
+            model=MODEL, messages=[{"role": "user", "content": "hi"}], stream=True
+        )
+        async for _ in stream:
+            first_chunk.set()
+
+    task = asyncio.create_task(_consume())
+    await first_chunk.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert task.cancelled()
+    attrs = _assert_interrupted_span(
+        in_memory_span_exporter, caplog, "AsyncChat", asyncio.CancelledError
+    )
+    assert (
+        attrs[f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"]
+        == "The sky "
+    )
 
 
 @pytest.mark.vcr
@@ -324,7 +493,7 @@ def test_context_attributes_propagation(in_memory_span_exporter: InMemorySpanExp
     spans = in_memory_span_exporter.get_finished_spans()
     assert len(spans) == 1
     span = spans[0]
-    attrs = dict(span.attributes or {})
+    attrs: dict[str, Any] = dict(span.attributes or {})
     assert span.name == "Chat"
     assert span.status.status_code == trace_api.StatusCode.OK
     assert attrs[SpanAttributes.OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.LLM.value
@@ -334,7 +503,7 @@ def test_context_attributes_propagation(in_memory_span_exporter: InMemorySpanExp
     assert attrs[SpanAttributes.SESSION_ID] == "my-session"
     assert attrs[SpanAttributes.USER_ID] == "my-user"
     assert json.loads(str(attrs[SpanAttributes.METADATA])) == {"env": "test"}
-    assert list(attrs[SpanAttributes.TAG_TAGS]) == ["tag-1", "tag-2"]  # type: ignore[arg-type]
+    assert list(attrs[SpanAttributes.TAG_TAGS]) == ["tag-1", "tag-2"]
 
 
 @pytest.mark.vcr
@@ -342,7 +511,7 @@ def test_trace_config_masking(
     in_memory_span_exporter: InMemorySpanExporter,
     tracer_provider: TracerProvider,
 ) -> None:
-    instrumentor = OllamaInstrumentor()
+    instrumentor = OllamaInstrumentor()  # type: ignore[no-untyped-call]
     instrumentor.uninstrument()
     instrumentor.instrument(
         tracer_provider=tracer_provider,
@@ -366,10 +535,8 @@ def test_trace_config_masking(
     assert attrs[SpanAttributes.LLM_FINISH_REASON] == "stop"
     assert attrs[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
     assert attrs[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
-    assert f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}" not in attrs
-    assert (
-        f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}" not in attrs
-    )
+    assert not any(key.startswith(SpanAttributes.LLM_INPUT_MESSAGES) for key in attrs)
+    assert not any(key.startswith(SpanAttributes.LLM_OUTPUT_MESSAGES) for key in attrs)
 
 
 # ---------------------------------------------------------------------------
@@ -453,6 +620,78 @@ def test_chat_stream_error_keeps_partial_output(
     assert SpanAttributes.OUTPUT_VALUE in attrs
 
 
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_chat_stream_close(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+    close_fails: bool,
+) -> None:
+    def stream_chunks(self: Any, *args: Any, **kwargs: Any) -> Iterator[ChatResponse]:
+        try:
+            yield ChatResponse(model=MODEL, message=Message(role="assistant", content="hi"))
+        finally:
+            if close_fails:
+                raise CloseError("connection closed with an error")
+
+    monkeypatch.setattr(Client, "_request", stream_chunks)
+    stream = cast(
+        Generator[ChatResponse, None, None], ollama.Client().chat(model=MODEL, stream=True)
+    )
+    assert next(stream).message.content == "hi"
+    if close_fails:
+        with pytest.raises(CloseError, match="connection closed with an error"):
+            stream.close()
+    else:
+        stream.close()
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    expected_status = trace_api.StatusCode.ERROR if close_fails else trace_api.StatusCode.UNSET
+    assert span.status.status_code == expected_status
+    assert any(event.name == "exception" for event in span.events) == close_fails
+    attrs = dict(span.attributes or {})
+    assert (
+        attrs[f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"] == "hi"
+    )
+
+
+@pytest.mark.parametrize("close_fails", [False, True])
+async def test_async_chat_stream_close(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+    close_fails: bool,
+) -> None:
+    async def stream_chunks() -> AsyncIterator[ChatResponse]:
+        try:
+            yield ChatResponse(model=MODEL, message=Message(role="assistant", content="hi"))
+        finally:
+            if close_fails:
+                raise CloseError("connection closed with an error")
+
+    async def request(self: Any, *args: Any, **kwargs: Any) -> AsyncIterator[ChatResponse]:
+        return stream_chunks()
+
+    monkeypatch.setattr(AsyncClient, "_request", request)
+    stream = cast(
+        AsyncGenerator[ChatResponse, None],
+        await ollama.AsyncClient().chat(model=MODEL, stream=True),
+    )
+    assert (await stream.__anext__()).message.content == "hi"
+    if close_fails:
+        with pytest.raises(CloseError, match="connection closed with an error"):
+            await stream.aclose()
+    else:
+        await stream.aclose()
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    expected_status = trace_api.StatusCode.ERROR if close_fails else trace_api.StatusCode.UNSET
+    assert span.status.status_code == expected_status
+    assert any(event.name == "exception" for event in span.events) == close_fails
+    attrs = dict(span.attributes or {})
+    assert (
+        attrs[f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"] == "hi"
+    )
+
+
 def test_chat_stream_merges_thinking(
     in_memory_span_exporter: InMemorySpanExporter,
     monkeypatch: pytest.MonkeyPatch,
@@ -495,6 +734,48 @@ def test_chat_stream_merges_thinking(
     output = json.loads(str(attrs[SpanAttributes.OUTPUT_VALUE]))
     assert output["message"]["thinking"] == "Let me think."
     assert output["message"]["content"] == "Blue."
+    _assert_reasoning_and_text(
+        attrs, f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0", "Let me think.", "Blue."
+    )
+
+
+def test_chat_records_thinking_on_input_assistant_message(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _reply(self: Any, *a: Any, **k: Any) -> ChatResponse:
+        return ChatResponse(
+            model=MODEL,
+            message=Message(role="assistant", content="Green."),
+            done=True,
+            done_reason="stop",
+        )
+
+    monkeypatch.setattr(Client, "_request", _reply)
+
+    ollama.chat(
+        model=MODEL,
+        messages=[
+            {"role": "user", "content": "Why is the sky blue?"},
+            {"role": "assistant", "content": "Blue.", "thinking": "Rayleigh."},
+            {"role": "user", "content": "And grass?"},
+        ],
+    )
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attrs = dict(spans[0].attributes or {})
+    _assert_reasoning_and_text(
+        attrs, f"{SpanAttributes.LLM_INPUT_MESSAGES}.1", "Rayleigh.", "Blue."
+    )
+    assert (
+        attrs[f"{SpanAttributes.LLM_INPUT_MESSAGES}.2.{MessageAttributes.MESSAGE_CONTENT}"]
+        == "And grass?"
+    )
+    assert (
+        attrs[f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"]
+        == "Green."
+    )
 
 
 @pytest.mark.parametrize("done_reason", ["stop", "length"])
@@ -540,7 +821,7 @@ def test_uninstrument_deactivates_captured_aliases(
     )
     # Capture an alias WHILE instrumented: it points at the wrapper.
     captured_chat = ollama.chat
-    OllamaInstrumentor().uninstrument()
+    OllamaInstrumentor().uninstrument()  # type: ignore[no-untyped-call]
     try:
         captured_chat(
             model=MODEL,
@@ -550,4 +831,37 @@ def test_uninstrument_deactivates_captured_aliases(
         assert len(in_memory_span_exporter.get_finished_spans()) == 0
     finally:
         # Restore for the autouse fixture's teardown symmetry.
-        OllamaInstrumentor().instrument()
+        OllamaInstrumentor().instrument()  # type: ignore[no-untyped-call]
+
+
+def test_options_model_recorded_like_mapping(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`ollama.Options` must land in the span the way the equivalent mapping does.
+
+    `Client.chat` accepts either, and both send the same request body, so the
+    recorded invocation parameters should not depend on which one the caller
+    chose. Dumping the model with `str()` recorded its repr, carrying every
+    unset field along with it.
+    """
+    monkeypatch.setattr(
+        Client,
+        "_request",
+        lambda self, *a, **k: ChatResponse(
+            model=MODEL, message=Message(role="assistant", content="hi"), done=True
+        ),
+    )
+    messages = [{"role": "user", "content": "hi"}]
+
+    ollama.chat(model=MODEL, messages=messages, options={"temperature": 0.1})
+    ollama.chat(model=MODEL, messages=messages, options=ollama.Options(temperature=0.1))
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 2
+    from_mapping, from_model = (
+        json.loads(str(dict(span.attributes or {})[SpanAttributes.LLM_INVOCATION_PARAMETERS]))
+        for span in spans
+    )
+    assert from_mapping["options"] == {"temperature": 0.1}
+    assert from_model["options"] == {"temperature": 0.1}

@@ -5,7 +5,7 @@ import type {
 } from "@aws-sdk/client-bedrock-runtime";
 import { diag } from "@opentelemetry/api";
 
-import { isObjectWithStringKeys, withSafety } from "@arizeai/openinference-core";
+import { isObjectWithStringKeys, isUndefined, withSafety } from "@arizeai/openinference-core";
 import { LLMSystem } from "@arizeai/openinference-semantic-conventions";
 
 import type {
@@ -28,7 +28,11 @@ import {
 } from "../types/bedrock-types";
 
 const isExtendedConversationRole = (value: unknown): value is ExtendedConversationRole =>
-  value === "assistant" || value === "user" || value === "system" || value === "tool";
+  value === "assistant" ||
+  value === "user" ||
+  value === "system" ||
+  value === "tool" ||
+  value === "developer";
 
 const isMessageContentBlock = (
   item: unknown,
@@ -350,13 +354,17 @@ function convertMistralAssistantToolCallsMessage({
     if (typeof fn?.name !== "string" || typeof fn.arguments !== "string") {
       continue;
     }
-    const parsedInput: unknown = JSON.parse(fn.arguments);
-    content.push({
-      type: "tool_use",
-      id: typeof rawToolCall.id === "string" ? rawToolCall.id : "unknown",
-      name: fn.name,
-      input: parsedInput,
-    });
+    try {
+      content.push({
+        type: "tool_use",
+        id: typeof rawToolCall.id === "string" ? rawToolCall.id : "unknown",
+        name: fn.name,
+        input: JSON.parse(fn.arguments),
+      });
+    } catch (error) {
+      // Skip only this tool call so the rest of the history is still recorded
+      diag.warn("Failed to parse tool call arguments:", error);
+    }
   }
 
   // Add text content if present
@@ -480,6 +488,41 @@ function convertMistralChatToBedrockMessages(
 }
 
 /**
+ * Converts an OpenAI Chat Completions request (gpt-oss, GPT-5.x, GPT-6) to BedrockMessage array.
+ * Reuses the Mistral chat conversion, then restores the `developer` role and links `tool`
+ * messages to their tool call through `tool_call_id`.
+ *
+ * @param requestBody The OpenAI-formatted request body containing messages array
+ * @returns {BedrockMessage[]} Array of converted BedrockMessage objects
+ */
+function convertOpenAIChatToBedrockMessages(
+  requestBody: Record<string, unknown>,
+): BedrockMessage[] {
+  const rawMessages = Array.isArray(requestBody.messages)
+    ? requestBody.messages.filter(isObjectWithStringKeys)
+    : [];
+  return convertMistralChatToBedrockMessages(requestBody).map((converted, index) => {
+    const raw = rawMessages[index];
+    if (raw.role === "developer") {
+      return { ...converted, role: "developer" };
+    }
+    if (raw.role === "tool" && typeof raw.tool_call_id === "string") {
+      return {
+        ...converted,
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: raw.tool_call_id,
+            content: typeof raw.content === "string" ? raw.content : "",
+          },
+        ],
+      };
+    }
+    return converted;
+  });
+}
+
+/**
  * Converts AI21 Jamba request format to standardized BedrockMessage array
  * Handles messages with system, user, and assistant roles
  * Similar to Anthropic format but supports system role like Mistral
@@ -566,8 +609,11 @@ function normalizeAmazonRequestContentBlocks(
   requestBody: InvokeModelRequestBody,
 ): BedrockMessage[] {
   if (isNovaRequest(requestBody)) {
-    // Handle Amazon Nova format: { messages: [{ role, content: [{ text }] }] }
-    return convertNovaToBedrockMessages(requestBody);
+    // Handle Amazon Nova format: { system?: [{ text }], messages: [{ role, content: [{ text }] }] }
+    return [
+      ...systemPromptToBedrockMessages(requestBody),
+      ...convertNovaToBedrockMessages(requestBody),
+    ];
   }
   if (isTitanRequest(requestBody)) {
     // vs Titan format: { inputText: string }
@@ -596,6 +642,31 @@ function normalizeMistralRequestContentBlocks(
     return convertSimpleTextToBedrockMessages(requestBody, "prompt");
   }
   return [];
+}
+
+/**
+ * Converts the top-level `system` prompt of an Anthropic or Amazon Nova request (a string or an
+ * array of text blocks) to a leading system message. Text blocks are joined with a blank line,
+ * like Converse system prompts.
+ *
+ * @param requestBody The parsed request body
+ * @returns {BedrockMessage[]} A single system message, or an empty array without a usable prompt
+ */
+function systemPromptToBedrockMessages(requestBody: InvokeModelRequestBody): BedrockMessage[] {
+  const { system } = requestBody;
+  let text = "";
+  if (typeof system === "string") {
+    text = system;
+  } else if (Array.isArray(system)) {
+    // Anthropic blocks are { type: "text", text }, Nova blocks are { text }
+    text = system
+      .filter(isObjectWithStringKeys)
+      .filter((block) => block.type === undefined || block.type === "text")
+      .map((block) => block.text)
+      .filter((blockText): blockText is string => typeof blockText === "string" && !!blockText)
+      .join("\n\n");
+  }
+  return text ? [{ role: "system", content: text }] : [];
 }
 
 /**
@@ -633,9 +704,12 @@ export const normalizeRequestContentBlocks = withSafety({
   fn: (requestBody: InvokeModelRequestBody, llm_system: LLMSystem): BedrockMessage[] => {
     switch (llm_system) {
       case LLMSystem.ANTHROPIC:
-        return Array.isArray(requestBody.messages)
-          ? requestBody.messages.flatMap((message) => toBedrockMessage(message) ?? [])
-          : [];
+        return [
+          ...systemPromptToBedrockMessages(requestBody),
+          ...(Array.isArray(requestBody.messages)
+            ? requestBody.messages.flatMap((message) => toBedrockMessage(message) ?? [])
+            : []),
+        ];
       case LLMSystem.AMAZON:
         return normalizeAmazonRequestContentBlocks(requestBody);
       case LLMSystem.COHERE:
@@ -644,6 +718,10 @@ export const normalizeRequestContentBlocks = withSafety({
         return hasStringProperty({ requestBody, key: "prompt" })
           ? convertSimpleTextToBedrockMessages(requestBody, "prompt")
           : fallbackNormalizeRequestContentBlocks(requestBody);
+      case LLMSystem.OPENAI:
+        return isMistralChatRequest(requestBody)
+          ? convertOpenAIChatToBedrockMessages(requestBody)
+          : normalizeMistralRequestContentBlocks(requestBody);
       case LLMSystem.MISTRALAI:
         return normalizeMistralRequestContentBlocks(requestBody);
       case LLMSystem.AI21:
@@ -659,6 +737,50 @@ export const normalizeRequestContentBlocks = withSafety({
 });
 
 // Response Processing Helpers
+
+/**
+ * Extracts the provider-native finish reason from an opaque InvokeModel payload.
+ *
+ * @param responseBody - The raw, unknown response body from the model.
+ * @returns The extracted finish reason string if found, otherwise `undefined`.
+ */
+export function extractFinishReason({
+  responseBody,
+}: {
+  responseBody: unknown;
+}): string | undefined {
+  if (!isObjectWithStringKeys(responseBody)) return undefined;
+
+  for (const key of [
+    "stopReason",
+    "stop_reason",
+    "finishReason",
+    "finish_reason",
+    "completionReason",
+  ]) {
+    const value = responseBody[key];
+    if (typeof value === "string" && value) return value;
+  }
+
+  // Use the first completion for the span-level finish reason.
+  for (const [collectionKey, reasonKey] of [
+    ["results", "completionReason"],
+    ["generations", "finish_reason"],
+    ["outputs", "stop_reason"],
+    ["choices", "finish_reason"],
+    ["completions", "finishReason"],
+  ]) {
+    const collection = responseBody[collectionKey];
+    if (!Array.isArray(collection) || !isObjectWithStringKeys(collection[0])) continue;
+    const value = collection[0][reasonKey];
+    if (typeof value === "string" && value) return value;
+    // AI21 Jurassic returns a nested reason object.
+    if (collectionKey === "completions" && isObjectWithStringKeys(value)) {
+      if (typeof value.reason === "string" && value.reason) return value.reason;
+    }
+  }
+  return undefined;
+}
 
 /**
  * Safely parses the InvokeModel response body with comprehensive error handling
@@ -818,6 +940,12 @@ function convertAI21JambaToMessageContent(responseBody: Record<string, unknown>)
             type: "text",
             text: message.content,
           });
+        } else if (typeof message.refusal === "string") {
+          // OpenAI-style refusals arrive as { content: null, refusal: "..." }
+          content.push({
+            type: "text",
+            text: message.refusal,
+          });
         }
 
         // Handle tool calls - AI21 format: { tool_calls: [{ id, function: { name, arguments } }] }
@@ -952,6 +1080,8 @@ function normalizeResponseContent({
       return typeof responseBody.generation === "string"
         ? convertMetaToMessageContent(responseBody)
         : [];
+    // OpenAI models on Bedrock use the same Chat Completions body as AI21 Jamba.
+    case LLMSystem.OPENAI:
     case LLMSystem.AI21:
       return convertAI21JambaToMessageContent(responseBody);
     default:
@@ -1093,6 +1223,25 @@ function normalizeAI21Usage(responseBody: Record<string, unknown>): UsageAttribu
 }
 
 /**
+ * Returns the prompt token count to record for a normalized InvokeModel usage.
+ *
+ * Anthropic's `input_tokens` and Nova's `inputTokens` leave out the tokens read from and
+ * written to the prompt cache, so both cache counts are added back. Providers that report no
+ * cache counts keep their input count unchanged.
+ *
+ * @param usage The normalized usage of an InvokeModel response or stream
+ * @returns The prompt token count, or undefined when the response has no input count
+ */
+export function getPromptTokenCount(usage: UsageAttributes): number | undefined {
+  if (isUndefined(usage.input_tokens)) return undefined;
+  return (
+    usage.input_tokens +
+    (usage.cache_read_input_tokens ?? 0) +
+    (usage.cache_creation_input_tokens ?? 0)
+  );
+}
+
+/**
  * Normalizes token usage information from various model providers into standardized format
  * Handles different provider token count field names and structures including caching tokens
  * Returns comprehensive UsageAttributes with all available token information
@@ -1108,6 +1257,8 @@ export const normalizeUsageAttributes = withSafety({
         return normalizeAnthropicUsage(responseBody);
       case LLMSystem.AMAZON:
         return normalizeAmazonUsage(responseBody);
+      // OpenAI models on Bedrock use the same Chat Completions body as AI21 Jamba.
+      case LLMSystem.OPENAI:
       case LLMSystem.AI21:
         return normalizeAI21Usage(responseBody);
       case LLMSystem.META:

@@ -1,5 +1,153 @@
 # Changelog
 
+## [0.1.46](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.45...python-openinference-instrumentation-groq-v0.1.46) (2026-12-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.85 ([#4657](https://github.com/Arize-ai/openinference/issues/4657)) ([1ea1231](https://github.com/Arize-ai/openinference/commit/1ea1231bdb29fbbbf7e11c79a92e1d5c2bceec1c))
+
+## [0.1.45](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.44...python-openinference-instrumentation-groq-v0.1.45) (2026-12-10)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.84 ([#4511](https://github.com/Arize-ai/openinference/issues/4511)) ([5537269](https://github.com/Arize-ai/openinference/commit/55372693447113b8db83834df23cfe21ed8cd01d))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.48 ([#4512](https://github.com/Arize-ai/openinference/issues/4512)) ([59465ac](https://github.com/Arize-ai/openinference/commit/59465ac9ba9a67bcea97eed490985a8fd8912bad))
+* **groq:** record exception and set ERROR status when stream close() raises ([#4634](https://github.com/Arize-ai/openinference/issues/4634)) ([66f74f3](https://github.com/Arize-ai/openinference/commit/66f74f38fd9ee449ba51d0ddb9fa7e639c49954e))
+
+## [0.1.44](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.43...python-openinference-instrumentation-groq-v0.1.44) (2026-12-03)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.83 ([#4429](https://github.com/Arize-ai/openinference/issues/4429)) ([1d6cf21](https://github.com/Arize-ai/openinference/commit/1d6cf21550b91f8d136db94d4bf81a50fbdc5c16))
+* **groq:** record the completion for with_raw_response calls ([#4484](https://github.com/Arize-ai/openinference/issues/4484)) ([30f811a](https://github.com/Arize-ai/openinference/commit/30f811a6795eacca6caa4b2a127ca215eac7273b))
+
+## [0.1.43](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.42...python-openinference-instrumentation-groq-v0.1.43) (2026-11-21)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.82 ([#4413](https://github.com/Arize-ai/openinference/issues/4413)) ([6f8332e](https://github.com/Arize-ai/openinference/commit/6f8332ebba39e401193f599c5e8b87b8a1707ff6))
+
+## [0.1.42](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.41...python-openinference-instrumentation-groq-v0.1.42) (2026-11-20)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.81 ([#4379](https://github.com/Arize-ai/openinference/issues/4379)) ([b9bd21e](https://github.com/Arize-ai/openinference/commit/b9bd21e3f07985a4d1d8ef195c2c536998e93bd0))
+
+## [0.1.41](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.40...python-openinference-instrumentation-groq-v0.1.41) (2026-11-19)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.79 ([#4335](https://github.com/Arize-ai/openinference/issues/4335)) ([e03fde3](https://github.com/Arize-ai/openinference/commit/e03fde31a743fedd77fa3e2ab043bfa9b95b7058))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.46 ([#4334](https://github.com/Arize-ai/openinference/issues/4334)) ([70ce76a](https://github.com/Arize-ai/openinference/commit/70ce76aefaf3daa99292bf3d456e496ff75742bd))
+
+## [0.1.40](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.39...python-openinference-instrumentation-groq-v0.1.40) (2026-11-12)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.77 ([#4293](https://github.com/Arize-ai/openinference/issues/4293)) ([c251fe0](https://github.com/Arize-ai/openinference/commit/c251fe0f334fe5b8ac37c5c37a1e51daafc3a008))
+
+## [0.1.39](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.38...python-openinference-instrumentation-groq-v0.1.39) (2026-11-12)
+
+
+### Bug Fixes
+
+* bump openinference-semantic-conventions minimum to &gt;=0.1.44 ([#4279](https://github.com/Arize-ai/openinference/issues/4279)) ([99212dc](https://github.com/Arize-ai/openinference/commit/99212dca730bf28822af57f11ad6e04bbf8683e9))
+
+## [0.1.38](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.37...python-openinference-instrumentation-groq-v0.1.38) (2026-11-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.76 ([#4280](https://github.com/Arize-ai/openinference/issues/4280)) ([0d9d7e7](https://github.com/Arize-ai/openinference/commit/0d9d7e73b5f354ed76a6d1cdcedd03de8eeb8f28))
+
+## [0.1.37](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.36...python-openinference-instrumentation-groq-v0.1.37) (2026-11-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.75 ([#4203](https://github.com/Arize-ai/openinference/issues/4203)) ([c82a026](https://github.com/Arize-ai/openinference/commit/c82a026681c331351d32eea22b4bfe3cca246c8b))
+* **groq:** finish the span from the stream and record the streamed response ([#4093](https://github.com/Arize-ai/openinference/issues/4093)) ([11b283c](https://github.com/Arize-ai/openinference/commit/11b283cbf57b21a27ccb67f2d1d2c2b548f04b4f))
+
+## [0.1.36](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.35...python-openinference-instrumentation-groq-v0.1.36) (2026-11-04)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.74 ([6534b18](https://github.com/Arize-ai/openinference/commit/6534b18bf6c82129351f891c27da96f006c4befb))
+
+## [0.1.35](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.34...python-openinference-instrumentation-groq-v0.1.35) (2026-10-29)
+
+
+### Features
+
+* support Python 3.15 ([#4158](https://github.com/Arize-ai/openinference/issues/4158)) ([9e24fc0](https://github.com/Arize-ai/openinference/commit/9e24fc0bab5e0c6e4a6c483f6d49947d2a6810b1))
+
+## [0.1.34](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.33...python-openinference-instrumentation-groq-v0.1.34) (2026-10-29)
+
+
+### Bug Fixes
+
+* bump openinference-semantic-conventions minimum to &gt;=0.1.42 ([#4135](https://github.com/Arize-ai/openinference/issues/4135)) ([dc343d0](https://github.com/Arize-ai/openinference/commit/dc343d0ea719229bc110266ebd004e05d12045e4))
+
+## [0.1.33](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.32...python-openinference-instrumentation-groq-v0.1.33) (2026-10-09)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.71 ([#3975](https://github.com/Arize-ai/openinference/issues/3975)) ([3fbad7d](https://github.com/Arize-ai/openinference/commit/3fbad7d4859ad663b4ded076fbb9e5b60d51f4bf))
+
+## [0.1.32](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.31...python-openinference-instrumentation-groq-v0.1.32) (2026-10-07)
+
+
+### Bug Fixes
+
+* **groq:** record only the parameters the caller passed ([#3782](https://github.com/Arize-ai/openinference/issues/3782)) ([5822d35](https://github.com/Arize-ai/openinference/commit/5822d35d4a83ecadb741f851e5418756bdf3d223))
+
+## [0.1.31](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.30...python-openinference-instrumentation-groq-v0.1.31) (2026-10-01)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.69 ([#3911](https://github.com/Arize-ai/openinference/issues/3911)) ([ac30a8f](https://github.com/Arize-ai/openinference/commit/ac30a8f3df9da1c0fb00f923a5281ad5cec94674))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.41 ([#3907](https://github.com/Arize-ai/openinference/issues/3907)) ([04fe33f](https://github.com/Arize-ai/openinference/commit/04fe33f2b10147ec4481983f725d89a9ca42fc5f))
+
+## [0.1.30](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.29...python-openinference-instrumentation-groq-v0.1.30) (2026-10-01)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.66 ([#3837](https://github.com/Arize-ai/openinference/issues/3837)) ([6ec4270](https://github.com/Arize-ai/openinference/commit/6ec4270e758e3c1309e2c830cf1b4979eae43301))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.39 ([#3836](https://github.com/Arize-ai/openinference/issues/3836)) ([90c1e28](https://github.com/Arize-ai/openinference/commit/90c1e28701ff03ab90f0158adf16b670ed323e36))
+* **groq:** keep multimodal input message content on spans ([#3758](https://github.com/Arize-ai/openinference/issues/3758)) ([53a902d](https://github.com/Arize-ai/openinference/commit/53a902d7913e88b65cbce9b651a3123e8cdbee97))
+
+## [0.1.29](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.28...python-openinference-instrumentation-groq-v0.1.29) (2026-09-29)
+
+
+### Bug Fixes
+
+* **groq:** use local AttributeValue alias for mypy compat with opentelemetry-api 1.45.0 ([#3872](https://github.com/Arize-ai/openinference/issues/3872)) ([84598b1](https://github.com/Arize-ai/openinference/commit/84598b11e084e9434218e1f3f801a4cafeb26431))
+
+## [0.1.28](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.27...python-openinference-instrumentation-groq-v0.1.28) (2026-09-18)
+
+
+### Features
+
+* **groq:** capture reasoning content and token details ([#3754](https://github.com/Arize-ai/openinference/issues/3754)) ([5da0a96](https://github.com/Arize-ai/openinference/commit/5da0a96674d7716676aa7cc6ed3cbf7d6eb49838))
+
+## [0.1.27](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.26...python-openinference-instrumentation-groq-v0.1.27) (2026-09-15)
+
+
+### Bug Fixes
+
+* make the instruments extras match instrumentation_dependencies() ([#3543](https://github.com/Arize-ai/openinference/issues/3543)) ([1899791](https://github.com/Arize-ai/openinference/commit/18997915a9c3d5da05ad9ba0044d8dd6fb520208))
+
 ## [0.1.26](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-groq-v0.1.25...python-openinference-instrumentation-groq-v0.1.26) (2026-09-10)
 
 

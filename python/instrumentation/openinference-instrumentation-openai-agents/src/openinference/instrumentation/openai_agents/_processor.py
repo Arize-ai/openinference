@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 import logging
+import sys
 import threading
 from collections import OrderedDict
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, Optional, Union
 from urllib.parse import urlparse
 
 from agents import MCPListToolsSpanData
@@ -52,7 +54,7 @@ from openai.types.responses.response_input_item_param import (
     Message,
 )
 from openai.types.responses.response_output_message_param import Content
-from opentelemetry.context import attach, detach
+from opentelemetry.context import attach, detach, get_value
 from opentelemetry.trace import Span as OtelSpan
 from opentelemetry.trace import (
     Status,
@@ -66,6 +68,7 @@ from typing_extensions import assert_never
 from openinference.instrumentation import infer_llm_provider_from_host, safe_json_dumps
 from openinference.instrumentation.openai_agents._tool_schemas import get_tool_schema
 from openinference.semconv.trace import (
+    DocumentAttributes,
     ImageAttributes,
     MessageAttributes,
     MessageContentAttributes,
@@ -97,15 +100,21 @@ _INCOMPLETE_REASON_TO_FINISH_REASON = {
 class OpenInferenceTracingProcessor(TracingProcessor):
     _MAX_HANDOFFS_IN_FLIGHT = 1000
 
-    def __init__(self, tracer: Tracer) -> None:
+    def __init__(
+        self,
+        tracer: Tracer,
+        tool_span_kinds: Optional[Mapping[str, str]] = None,
+    ) -> None:
         self._tracer = tracer
-        # Guards the capped insert into _reverse_handoffs_dict below, which is the only
-        # read-modify-write here: every other access to the dicts on this object is a
-        # single subscript, pop or get. Those are atomic because every key here is a str,
-        # so the operation never re-enters the interpreter to hash or compare -- a key
-        # with a Python-level __hash__ or __eq__ would not get that. The SDK invokes these
-        # callbacks on whichever thread is running the agent, so a process driving
-        # Runner.run_sync from several threads reaches them concurrently.
+        self._tool_span_kinds = _normalize_tool_span_kinds(tool_span_kinds)
+        # Guards the capped insert into _reverse_handoffs_dict below and the draining
+        # state (see drain()), the only read-modify-writes here: every other access to
+        # the dicts on this object is a single subscript, pop or get. Those are atomic
+        # because every key here is a str, so the operation never re-enters the
+        # interpreter to hash or compare -- a key with a Python-level __hash__ or __eq__
+        # would not get that. The SDK invokes these callbacks on whichever thread is
+        # running the agent, so a process driving Runner.run_sync from several threads
+        # reaches them concurrently.
         self._lock = threading.Lock()
         # Spans and traces still in flight, deliberately unbounded. The number of
         # simultaneously open spans scales with how many runs are in flight, so any cap
@@ -117,11 +126,50 @@ class OpenInferenceTracingProcessor(TracingProcessor):
         self._root_spans: dict[str, OtelSpan] = {}
         self._otel_spans: dict[str, OtelSpan] = {}
         self._tokens: dict[str, object] = {}
+        # The exception already being handled when each trace started, if any. It belongs
+        # to the caller (a run started inside an ``except`` block), not to the run, so
+        # on_trace_end must not take it as the run failing.
+        self._trace_start_exceptions: dict[str, Optional[BaseException]] = {}
         # This captures in flight handoff. Once the handoff is complete, the entry is deleted
         # If the handoff does not complete, the entry stays in the dict.
         # Use an OrderedDict and _MAX_HANDOFFS_IN_FLIGHT to cap the size of the dict
         # in case there are large numbers of orphaned handoffs
         self._reverse_handoffs_dict: OrderedDict[str, str] = OrderedDict()
+        # Set by drain(): no new traces are started, and on_drained is called once the
+        # traces and spans already in flight have all ended.
+        self._draining = False
+        self._on_drained: Optional[Callable[[], None]] = None
+
+    @property
+    def draining(self) -> bool:
+        return self._draining
+
+    def drain(self, on_drained: Optional[Callable[[], None]] = None) -> None:
+        """Stop tracing new runs, but keep ending the traces and spans already started, so
+        that a run in flight when the instrumentor is removed is still exported whole.
+
+        ``on_drained`` is called once nothing is left in flight -- right away if nothing is
+        -- and is where the caller unregisters this processor, which has to keep receiving
+        the end events until then.
+        """
+        with self._lock:
+            self._draining = True
+            self._on_drained = on_drained
+        self._notify_if_drained()
+
+    def _notify_if_drained(self) -> None:
+        if not self._draining:
+            return
+        with self._lock:
+            if self._root_spans or self._otel_spans or (on_drained := self._on_drained) is None:
+                return
+            self._on_drained = None
+        on_drained()
+
+    def _get_span_kind(self, data: SpanData) -> str:
+        if isinstance(data, FunctionSpanData) and (kind := self._tool_span_kinds.get(data.name)):
+            return kind
+        return _get_span_kind(data)
 
     def on_trace_start(self, trace: Trace) -> None:
         """Called when a trace is started.
@@ -129,13 +177,27 @@ class OpenInferenceTracingProcessor(TracingProcessor):
         Args:
             trace: The trace that started.
         """
-        otel_span = self._tracer.start_span(
-            name=trace.name,
-            attributes={
+        # Under the lock so that drain() cannot find this processor idle, and have it
+        # unregistered, between the check and the insert -- the trace would never end.
+        with self._lock:
+            if self._draining:
+                return
+            attributes: dict[str, AttributeValue] = {
                 OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.AGENT.value,
-            },
-        )
-        self._root_spans[trace.trace_id] = otel_span
+            }
+            # The SDK's Trace.group_id carries the conversation/thread grouping
+            # (e.g. set via trace(group_id=...)). Map it to session.id so multiple
+            # traces in one conversation correlate. A using_session() value wins; skip
+            # group_id then so the sampler sees the same session.id the span exports.
+            group_id = getattr(trace, "group_id", None)
+            if group_id and get_value(SESSION_ID) is None:
+                attributes[SESSION_ID] = str(group_id)
+            otel_span = self._tracer.start_span(
+                name=trace.name,
+                attributes=attributes,
+            )
+            self._root_spans[trace.trace_id] = otel_span
+            self._trace_start_exceptions[trace.trace_id] = sys.exc_info()[1]
 
     def on_trace_end(self, trace: Trace) -> None:
         """Called when a trace is finished.
@@ -144,9 +206,11 @@ class OpenInferenceTracingProcessor(TracingProcessor):
             trace: The trace that started.
         """
         root_span = self._root_spans.pop(trace.trace_id, None)
+        start_exception = self._trace_start_exceptions.pop(trace.trace_id, None)
         if root_span:
-            root_span.set_status(Status(StatusCode.OK))
+            root_span.set_status(_get_trace_status(start_exception))
             root_span.end()
+        self._notify_if_drained()
 
     def on_span_start(self, span: Span[Any]) -> None:
         """Called when a span is started.
@@ -156,6 +220,12 @@ class OpenInferenceTracingProcessor(TracingProcessor):
         """
         if not span.started_at:
             return
+        # Only trace spans of traces this processor started. A processor registered while
+        # a run is in flight (re-instrumenting mid-run) would otherwise record the rest of
+        # that run as orphaned root spans, duplicating what the previous processor, still
+        # draining, records for it.
+        if span.trace_id not in self._root_spans:
+            return
         start_time = datetime.fromisoformat(span.started_at)
         parent_span = (
             self._otel_spans.get(span.parent_id)
@@ -164,7 +234,7 @@ class OpenInferenceTracingProcessor(TracingProcessor):
         )
         context = set_span_in_context(parent_span) if parent_span else None
         span_name = _get_span_name(span)
-        span_kind = _get_span_kind(span.span_data)
+        span_kind = self._get_span_kind(span.span_data)
         attributes: dict[str, AttributeValue] = {OPENINFERENCE_SPAN_KIND: span_kind}
         # llm.system describes the LLM being called, so it belongs on LLM spans only
         # rather than on every agent, tool, and handoff span in the trace.
@@ -189,34 +259,22 @@ class OpenInferenceTracingProcessor(TracingProcessor):
         otel_span = self._otel_spans.pop(span.span_id, None)
         if token:
             detach(token)  # type: ignore[arg-type]
+        # Safe before the span is ended below: unregistering only affects later events.
+        self._notify_if_drained()
         if otel_span is None:
             return
         otel_span.update_name(_get_span_name(span))
         data = span.span_data
         if isinstance(data, ResponseSpanData):
-            if isinstance(response := data.response, Response):
-                otel_span.set_attribute(OUTPUT_MIME_TYPE, JSON)
-                otel_span.set_attribute(OUTPUT_VALUE, response.model_dump_json())
-                for k, v in _get_attributes_from_response(response):
-                    otel_span.set_attribute(k, v)
-            if input := data.input:
-                if isinstance(input, str):
-                    otel_span.set_attribute(INPUT_VALUE, input)
-                elif isinstance(input, list):
-                    otel_span.set_attribute(INPUT_MIME_TYPE, JSON)
-                    otel_span.set_attribute(
-                        INPUT_VALUE, safe_json_dumps(_without_computer_screenshot_urls(input))
-                    )
-                    for k, v in _get_attributes_from_input(input):
-                        otel_span.set_attribute(k, v)
-                elif TYPE_CHECKING:
-                    assert_never(input)
+            _set_attributes_within_limit(otel_span, _get_attributes_from_response_span_data(data))
         elif isinstance(data, GenerationSpanData):
-            for k, v in _get_attributes_from_generation_span_data(data):
-                otel_span.set_attribute(k, v)
+            _set_attributes_within_limit(otel_span, _get_attributes_from_generation_span_data(data))
         elif isinstance(data, FunctionSpanData):
             for k, v in _get_attributes_from_function_span_data(data):
                 otel_span.set_attribute(k, v)
+            if self._get_span_kind(data) == OpenInferenceSpanKindValues.RETRIEVER.value:
+                for k, v in _get_retrieval_document_attributes(data.output):
+                    otel_span.set_attribute(k, v)
             # Function spans carry no schema of their own, so read it off the live tool
             # object being invoked. See _tool_schemas for how that is made available.
             if (schema := get_tool_schema(data.name)) is not None:
@@ -275,6 +333,35 @@ class OpenInferenceTracingProcessor(TracingProcessor):
         pass
 
 
+def _set_attributes_within_limit(
+    otel_span: OtelSpan,
+    attributes: Iterable[tuple[str, AttributeValue]],
+) -> None:
+    """Set ``attributes`` on ``otel_span``, leaving out the earliest ones when they would
+    not all fit under the span attribute count limit (OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT,
+    128 by default).
+
+    Callers put the attributes whose count grows with the request (input messages, offered
+    tools) first and the fixed-size ones (model name, token counts, output) last. Once a
+    span is full, older OTel SDKs evict its oldest attribute while newer ones (API 1.46+)
+    drop the new one instead, so leaving the excess to the SDK keeps the fixed-size
+    attributes under one policy only. Leaving it out here keeps them under both, and
+    input.value still holds the whole conversation.
+    """
+    items = dict(attributes)
+    excess = 0
+    try:
+        limit = getattr(getattr(otel_span, "_limits", None), "max_span_attributes", None)
+        if isinstance(limit, int):
+            # Keys already on the span are overwritten in place and take no extra room.
+            others = sum(1 for k in getattr(otel_span, "attributes", None) or () if k not in items)
+            excess = max(0, len(items) - max(0, limit - others))
+    except Exception:
+        logger.debug("could not read the span attribute limit", exc_info=True)
+    for k, v in list(items.items())[excess:]:
+        otel_span.set_attribute(k, v)
+
+
 def _as_utc_nano(dt: datetime) -> int:
     return int(dt.astimezone(timezone.utc).timestamp() * 1_000_000_000)
 
@@ -285,6 +372,22 @@ def _get_span_name(obj: Span[Any]) -> str:
     if isinstance(obj.span_data, HandoffSpanData) and obj.span_data.to_agent:
         return f"handoff to {obj.span_data.to_agent}"
     return obj.span_data.type  # type: ignore[no-any-return]
+
+
+# Span kinds a function tool can be mapped to with `tool_span_kinds`.
+_SUPPORTED_TOOL_SPAN_KINDS = (OpenInferenceSpanKindValues.RETRIEVER.value,)
+
+
+def _normalize_tool_span_kinds(tool_span_kinds: Optional[Mapping[str, str]]) -> dict[str, str]:
+    normalized: dict[str, str] = {}
+    for tool_name, kind in (tool_span_kinds or {}).items():
+        if not isinstance(kind, str) or kind.upper() not in _SUPPORTED_TOOL_SPAN_KINDS:
+            raise ValueError(
+                f"Unsupported span kind {kind!r} for tool {tool_name!r} in tool_span_kinds. "
+                f"Supported kinds: {', '.join(_SUPPORTED_TOOL_SPAN_KINDS)}"
+            )
+        normalized[tool_name] = kind.upper()
+    return normalized
 
 
 def _get_span_kind(obj: SpanData) -> str:
@@ -621,9 +724,37 @@ def _get_attributes_from_computer_call_output(
     )
 
 
+def _get_attributes_from_response_span_data(
+    obj: ResponseSpanData,
+) -> Iterator[tuple[str, AttributeValue]]:
+    # The attributes whose count grows with the request (input messages, then the
+    # response's tools) come before the fixed-size ones (token counts, model name,
+    # output.value), so that _set_attributes_within_limit leaves out the former.
+    if input := obj.input:
+        if isinstance(input, str):
+            yield INPUT_VALUE, input
+        elif isinstance(input, list):
+            yield from _get_attributes_from_input(input)
+            yield INPUT_MIME_TYPE, JSON
+            yield INPUT_VALUE, safe_json_dumps(_without_computer_screenshot_urls(input))
+        elif TYPE_CHECKING:
+            assert_never(input)
+    if isinstance(response := obj.response, Response):
+        yield from _get_attributes_from_response(response)
+        yield OUTPUT_MIME_TYPE, JSON
+        yield OUTPUT_VALUE, response.model_dump_json()
+
+
 def _get_attributes_from_generation_span_data(
     obj: GenerationSpanData,
 ) -> Iterator[tuple[str, AttributeValue]]:
+    # The attributes whose count grows with the request come first and the fixed-count
+    # ones last, so that _set_attributes_within_limit sheds a long conversation's oldest
+    # input messages rather than the model name, invocation parameters and token counts.
+    yield from _get_attributes_from_chat_completions_input(obj.input)
+    # openai-agents >= 0.25.0 records the tools sent with the request; older versions don't.
+    yield from _get_attributes_from_chat_completions_tools(getattr(obj, "tools", None))
+    yield from _get_attributes_from_chat_completions_output(obj.output)
     if isinstance(model := obj.model, str):
         yield LLM_MODEL_NAME, model
     if isinstance(obj.model_config, dict) and (
@@ -635,8 +766,6 @@ def _get_attributes_from_generation_span_data(
         ):
             if provider := infer_llm_provider_from_host(host):
                 yield LLM_PROVIDER, provider.value
-    yield from _get_attributes_from_chat_completions_input(obj.input)
-    yield from _get_attributes_from_chat_completions_output(obj.output)
     yield from _get_attributes_from_chat_completions_usage(obj.usage)
 
 
@@ -652,15 +781,17 @@ def _get_attributes_from_chat_completions_input(
 ) -> Iterator[tuple[str, AttributeValue]]:
     if not obj:
         return
+    # The per-message attributes come first: under the span attribute limit they are
+    # left out oldest-first, while input.value still holds the whole conversation.
+    yield from _get_attributes_from_chat_completions_message_dicts(
+        obj,
+        f"{LLM_INPUT_MESSAGES}.",
+    )
     try:
         yield INPUT_VALUE, safe_json_dumps(obj)
         yield INPUT_MIME_TYPE, JSON
     except Exception:
         pass
-    yield from _get_attributes_from_chat_completions_message_dicts(
-        obj,
-        f"{LLM_INPUT_MESSAGES}.",
-    )
 
 
 def _get_attributes_from_chat_completions_output(
@@ -683,7 +814,6 @@ def _get_attributes_from_chat_completions_message_dicts(
     obj: Iterable[Mapping[str, Any]],
     prefix: str = "",
     msg_idx: int = 0,
-    tool_call_idx: int = 0,
 ) -> Iterator[tuple[str, AttributeValue]]:
     if not isinstance(obj, Iterable):
         return
@@ -698,12 +828,11 @@ def _get_attributes_from_chat_completions_message_dicts(
         if isinstance(tool_call_id := msg.get("tool_call_id"), str):
             yield f"{prefix}{msg_idx}.{MESSAGE_TOOL_CALL_ID}", tool_call_id
         if isinstance(tool_calls := msg.get("tool_calls"), Iterable):
-            for tc in tool_calls:
+            for tool_call_idx, tc in enumerate(tool_calls):
                 yield from _get_attributes_from_chat_completions_tool_call_dict(
                     tc,
                     f"{prefix}{msg_idx}.{MESSAGE_TOOL_CALLS}.{tool_call_idx}.",
                 )
-                tool_call_idx += 1
         msg_idx += 1
 
 
@@ -746,15 +875,42 @@ def _get_attributes_from_chat_completions_tool_call_dict(
                 yield f"{prefix}{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}", arguments
 
 
+def _get_attributes_from_chat_completions_tools(
+    tools: Optional[Iterable[Mapping[str, Any]]],
+) -> Iterator[tuple[str, AttributeValue]]:
+    if not tools:
+        return
+    for i, tool in enumerate(tools):
+        if isinstance(tool, Mapping):
+            yield f"{LLM_TOOLS}.{i}.{TOOL_JSON_SCHEMA}", safe_json_dumps(tool)
+
+
 def _get_attributes_from_chat_completions_usage(
     obj: Optional[Mapping[str, Any]],
 ) -> Iterator[tuple[str, AttributeValue]]:
     if not obj:
         return
-    if input_tokens := obj.get("input_tokens"):
+    # When the provider returns no usage, the Agents SDK still records a default
+    # Usage() here: every count is 0 and so is "requests". Those zeros weren't
+    # reported by anyone, so skip them rather than putting fake counts on the span.
+    if obj.get("requests") == 0:
+        return
+    # A count of 0 is a real value (e.g. no cache hit), so emit it the same way
+    # _get_attributes_from_usage does on the Responses path.
+    if (input_tokens := obj.get("input_tokens")) is not None:
         yield LLM_TOKEN_COUNT_PROMPT, input_tokens
-    if output_tokens := obj.get("output_tokens"):
+    if (output_tokens := obj.get("output_tokens")) is not None:
         yield LLM_TOKEN_COUNT_COMPLETION, output_tokens
+    if (total_tokens := obj.get("total_tokens")) is not None:
+        yield LLM_TOKEN_COUNT_TOTAL, total_tokens
+    if isinstance(input_tokens_details := obj.get("input_tokens_details"), Mapping):
+        if (cached_tokens := input_tokens_details.get("cached_tokens")) is not None:
+            yield LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ, cached_tokens
+        if (cache_write_tokens := input_tokens_details.get("cache_write_tokens")) is not None:
+            yield LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE, cache_write_tokens
+    if isinstance(output_tokens_details := obj.get("output_tokens_details"), Mapping):
+        if (reasoning_tokens := output_tokens_details.get("reasoning_tokens")) is not None:
+            yield LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING, reasoning_tokens
 
 
 # convert dict, tuple, etc into one of these types ['bool', 'str', 'bytes', 'int', 'float']
@@ -788,13 +944,54 @@ def _get_attributes_from_function_span_data(
         yield OUTPUT_MIME_TYPE, JSON
     elif obj.output is not None:
         yield OUTPUT_VALUE, _convert_to_primitive(obj.output)
-        if (
-            isinstance(obj.output, str)
-            and len(obj.output) > 1
-            and obj.output[0] == "{"
-            and obj.output[-1] == "}"
-        ):
+        # Lists and dicts are serialized to JSON above.
+        if isinstance(obj.output, (list, tuple, dict)) or _is_json_object_or_array(obj.output):
             yield OUTPUT_MIME_TYPE, JSON
+
+
+def _is_json_object_or_array(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    # json.loads allows whitespace around the value, so the quick check skips it too.
+    stripped = value.strip()
+    if (stripped[:1], stripped[-1:]) not in (("{", "}"), ("[", "]")):
+        return False
+    try:
+        return isinstance(json.loads(value), (dict, list))
+    except (ValueError, RecursionError):
+        return False
+
+
+def _get_retrieval_document_attributes(output: Any) -> Iterator[tuple[str, AttributeValue]]:
+    """Documents from a retriever tool's output, when it is a list of objects.
+
+    The output is the tool's return value: a list of dicts or pydantic models, or a JSON
+    string of one. `id`, `content` and `score` are read from keys of the same name and
+    every other key goes into the document metadata. Any other output is left to
+    `output.value` alone.
+    """
+    if isinstance(output, str):
+        try:
+            output = json.loads(output)
+        except ValueError:
+            return
+    output = _dump_model(output)
+    if not isinstance(output, list) or not all(isinstance(doc, dict) for doc in output):
+        return
+    for i, doc in enumerate(output):
+        prefix = f"{RETRIEVAL_DOCUMENTS}.{i}."
+        doc = dict(doc)
+        if (id_ := doc.pop("id", None)) is not None:
+            yield f"{prefix}{DOCUMENT_ID}", str(id_)
+        if (content := doc.pop("content", None)) is not None:
+            if not isinstance(content, str):
+                content = safe_json_dumps(content)
+            yield f"{prefix}{DOCUMENT_CONTENT}", content
+        score = doc.pop("score", None)
+        if isinstance(score, (int, float)) and not isinstance(score, bool):
+            yield f"{prefix}{DOCUMENT_SCORE}", float(score)
+        if doc:
+            yield f"{prefix}{DOCUMENT_METADATA}", safe_json_dumps(doc)
 
 
 def _get_attributes_from_message_content_list(
@@ -1102,6 +1299,10 @@ def _get_attributes_from_usage(
     yield LLM_TOKEN_COUNT_TOTAL, obj.total_tokens
     if obj.input_tokens_details:
         yield LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ, obj.input_tokens_details.cached_tokens
+        if (
+            cache_write_tokens := getattr(obj.input_tokens_details, "cache_write_tokens", None)
+        ) is not None:
+            yield LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE, cache_write_tokens
     if obj.output_tokens_details:
         yield (
             LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING,
@@ -1145,6 +1346,39 @@ def _map_finish_reason(status: Optional[str], incomplete_reason: Optional[str]) 
     return None
 
 
+def _get_trace_status(start_exception: Optional[BaseException]) -> Status:
+    """Status for the root span of a trace that is ending: ERROR if the run raised.
+
+    The SDK ends a run's trace while the exception the run raised is still being handled:
+    ``Runner.run`` ends it in the ``__exit__`` of the context manager around the run, and a
+    streamed run ends it in an ``except`` or ``finally`` block. So that exception is the
+    active one here. A trace opened with ``with trace(...)`` ends the same way, so its root
+    is ERROR when an exception leaves the ``with`` block.
+
+    Errors recorded on child spans don't decide it. The SDK records some before it knows
+    whether the run recovers (a tool error handed back to the model, a failed agent run as
+    a tool, extra handoffs, a ``max_turns`` error handler, a model retry), and some failed
+    runs record none.
+
+    Only ``Exception`` counts: a cancelled or interrupted run (``CancelledError``,
+    ``GeneratorExit``, ``KeyboardInterrupt``) did not fail, so it stays OK as before. That
+    includes a run timed out with ``asyncio.wait_for``: the caller gets ``TimeoutError``, but
+    the run itself only sees ``CancelledError``.
+
+    A streamed run can also fail after its trace has ended: the SDK raises some errors only
+    when the caller reads the stream (``max_turns`` exceeded without a handler, and on older
+    SDK versions a guardrail tripwire). Those roots stay OK, as before.
+    """
+    exception = sys.exc_info()[1]
+    if not isinstance(exception, Exception) or exception is start_exception:
+        return Status(StatusCode.OK)
+    try:
+        description = f"{type(exception).__name__}: {exception}"
+    except Exception:
+        description = type(exception).__name__
+    return Status(StatusCode.ERROR, description)
+
+
 def _get_span_status(obj: Span[Any]) -> Status:
     if error := getattr(obj, "error", None):
         return Status(
@@ -1167,6 +1401,9 @@ LLM_TOKEN_COUNT_COMPLETION = SpanAttributes.LLM_TOKEN_COUNT_COMPLETION
 LLM_TOKEN_COUNT_PROMPT = SpanAttributes.LLM_TOKEN_COUNT_PROMPT
 LLM_TOKEN_COUNT_TOTAL = SpanAttributes.LLM_TOKEN_COUNT_TOTAL
 LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ = SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ
+LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE = (
+    SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE
+)
 LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING = (
     SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING
 )
@@ -1175,12 +1412,19 @@ METADATA = SpanAttributes.METADATA
 OPENINFERENCE_SPAN_KIND = SpanAttributes.OPENINFERENCE_SPAN_KIND
 OUTPUT_MIME_TYPE = SpanAttributes.OUTPUT_MIME_TYPE
 OUTPUT_VALUE = SpanAttributes.OUTPUT_VALUE
+RETRIEVAL_DOCUMENTS = SpanAttributes.RETRIEVAL_DOCUMENTS
 TOOL_DESCRIPTION = SpanAttributes.TOOL_DESCRIPTION
 TOOL_NAME = SpanAttributes.TOOL_NAME
 TOOL_PARAMETERS = SpanAttributes.TOOL_PARAMETERS
 GRAPH_NODE_ID = SpanAttributes.GRAPH_NODE_ID
 GRAPH_NODE_PARENT_ID = SpanAttributes.GRAPH_NODE_PARENT_ID
 AGENT_NAME = SpanAttributes.AGENT_NAME
+SESSION_ID = SpanAttributes.SESSION_ID
+
+DOCUMENT_CONTENT = DocumentAttributes.DOCUMENT_CONTENT
+DOCUMENT_ID = DocumentAttributes.DOCUMENT_ID
+DOCUMENT_METADATA = DocumentAttributes.DOCUMENT_METADATA
+DOCUMENT_SCORE = DocumentAttributes.DOCUMENT_SCORE
 
 IMAGE_URL = ImageAttributes.IMAGE_URL
 

@@ -39,6 +39,7 @@ from langchain_core.messages import BaseMessage
 from langchain_core.messages.ai import UsageMetadata
 from langchain_core.tracers import BaseTracer, LangChainTracer
 from langchain_core.tracers.schemas import Run
+from langsmith.run_helpers import get_current_run_tree
 from opentelemetry import context as context_api
 from opentelemetry import trace as trace_api
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY, get_value
@@ -168,6 +169,27 @@ class OpenInferenceTracer(BaseTracer):
     def get_span(self, run_id: UUID) -> Optional[Span]:
         return self._spans_by_run.get(run_id)
 
+    def _get_parent_span(self, parent_run_id: UUID) -> Optional[Span]:
+        if span := self._spans_by_run.get(parent_run_id):
+            return span
+        # LangSmith @traceable runs (e.g. create_agent middleware) do not emit
+        # LangChain callbacks. Their dotted order still includes the callback
+        # ancestors, even when the tree was reconstructed without parent_run links.
+        try:
+            if (run_tree := get_current_run_tree()) is None:
+                return None
+            ancestor_ids = [UUID(part[-36:]) for part in run_tree.dotted_order.split(".")]
+            if parent_run_id not in ancestor_ids:
+                return None
+            # Only consider ancestors of the requested parent, not descendants
+            # or unrelated runs that happen to be active in the current context.
+            for ancestor_id in reversed(ancestor_ids[: ancestor_ids.index(parent_run_id)]):
+                if span := self._spans_by_run.get(ancestor_id):
+                    return span
+        except Exception:
+            logger.exception("Failed to resolve parent span from LangSmith run tree.")
+        return None
+
     @audit_timing  # type: ignore
     def _start_trace(self, run: Run) -> None:
         self.run_map[str(run.id)] = run
@@ -177,7 +199,7 @@ class OpenInferenceTracer(BaseTracer):
             parent_context = (
                 trace_api.set_span_in_context(parent)
                 if (parent_run_id := run.parent_run_id)
-                and (parent := self._spans_by_run.get(parent_run_id))
+                and (parent := self._get_parent_span(parent_run_id))
                 else (context_api.Context() if self._separate_trace_from_runtime_context else None)
             )
         # We can't use real time because the handler may be
@@ -189,13 +211,10 @@ class OpenInferenceTracer(BaseTracer):
             start_time=start_time_utc_nano,
         )
 
-        # The following line of code is commented out to serve as a reminder that in a system
-        # of callbacks, attaching the context can be hazardous because there is no guarantee
-        # that the context will be detached. An error could happen between callbacks leaving
-        # the context attached forever, and all future spans will use it as parent. What's
-        # worse is that the error could have also prevented the span from being exported,
-        # leaving all future spans as orphans. That is a very bad scenario.
-        # token = context_api.attach(context)
+        # The context is deliberately not attached here. In a system of callbacks there is no
+        # guarantee that it would be detached: an error could happen between callbacks, leaving
+        # the context attached forever, and all future spans would use it as parent. The span
+        # is instead made current around the code that executes the run. See `_context.py`.
         with self._lock:
             self._spans_by_run[run.id] = span
 
@@ -206,10 +225,11 @@ class OpenInferenceTracer(BaseTracer):
             return
         span = self._spans_by_run.pop(run.id, None)
         if span:
-            try:
-                _update_span(span, run)
-            except Exception:
-                logger.exception("Failed to update span with run data.")
+            if span.is_recording():
+                try:
+                    _update_span(span, run)
+                except Exception:
+                    logger.exception("Failed to update span with run data.")
             # We can't use real time because the handler may be
             # called in a background thread.
             end_time_utc_nano = _as_utc_nano(run.end_time) if run.end_time else None
@@ -493,7 +513,10 @@ class _OpenInferenceJSONEncoder(json.JSONEncoder):
 
         # Handle Pydantic models
         if hasattr(obj, "model_dump") and callable(obj.model_dump):
-            return obj.model_dump()
+            try:
+                return obj.model_dump()
+            except Exception:
+                return str(obj)
 
         # Handle dataclasses
         if dataclasses.is_dataclass(obj):
@@ -529,8 +552,7 @@ class _OpenInferenceJSONEncoder(json.JSONEncoder):
         if isinstance(obj, set):
             return list(obj)
 
-        # Let the base class handle everything else (will raise TypeError for unsupported types)
-        return super().default(obj)
+        return str(obj)
 
 
 def _serialize_langchain_message(message: BaseMessage) -> Any:
@@ -615,17 +637,11 @@ def _json_dumps(obj: Any) -> str:
     Simple JSON serialization using standard library with custom encoder.
 
     This approach is much simpler and more robust than manual recursive processing.
-    It handles most common types while falling back to safe_json_dumps for edge cases.
+    Values the encoder does not recognize are stringified in place.
     """
     if isinstance(obj, dict):
         obj = {str(k): v for k, v in obj.items()}
-
-    try:
-        # Use standard json.dumps with our custom encoder
-        return json.dumps(obj, cls=_OpenInferenceJSONEncoder, ensure_ascii=False)
-    except (TypeError, ValueError, OverflowError):
-        # Fallback to safe_json_dumps for any unsupported types or circular references
-        return safe_json_dumps(obj)
+    return json.dumps(obj, cls=_OpenInferenceJSONEncoder, ensure_ascii=False)
 
 
 @stop_on_exception
@@ -876,7 +892,22 @@ def _extract_message_kwargs(message_data: Optional[Mapping[str, Any]]) -> Iterat
     assert hasattr(message_data, "get"), f"expected Mapping, found {type(message_data)}"
     if kwargs := message_data.get("kwargs"):
         assert hasattr(kwargs, "get"), f"expected Mapping, found {type(kwargs)}"
-        if content := kwargs.get("content"):
+        content = kwargs.get("content")
+        additional_kwargs = kwargs.get("additional_kwargs")
+        reasoning = (
+            additional_kwargs.get("reasoning_content")
+            if hasattr(additional_kwargs, "get")
+            else None
+        )
+        if reasoning and isinstance(reasoning, str) and (not content or isinstance(content, str)):
+            # Ollama, DeepSeek, Groq and other OpenAI-compatible integrations put the reasoning in
+            # `additional_kwargs`; record it as an ordered reasoning item before the answer.
+            yield f"{MESSAGE_CONTENTS}.0.{MESSAGE_CONTENT_TYPE}", "reasoning"
+            yield f"{MESSAGE_CONTENTS}.0.{MESSAGE_CONTENT_TEXT}", reasoning
+            if content:
+                yield f"{MESSAGE_CONTENTS}.1.{MESSAGE_CONTENT_TYPE}", "text"
+                yield f"{MESSAGE_CONTENTS}.1.{MESSAGE_CONTENT_TEXT}", content
+        elif content:
             if isinstance(content, str):
                 yield MESSAGE_CONTENT, content
             elif isinstance(content, list):
@@ -1024,7 +1055,7 @@ def _parse_prompt_template(
         messages = kwargs.get("messages")
         assert isinstance(messages, Sequence), f"expected list, found {type(messages)}"
         # FIXME: Multiple templates are possible (and the templated messages can also be
-        # interleaved with user massages), but we only have room for one template.
+        # interleaved with user messages), but we only have room for one template.
         message = messages[0]
         assert isinstance(message, Mapping), f"expected dict, found {type(message)}"
         if partial_variables := kwargs.get("partial_variables"):
@@ -1475,6 +1506,8 @@ def _metadata(run: Run) -> Iterator[Tuple[str, str]]:
 
 @stop_on_exception
 def _as_document(document: Any) -> Iterator[Tuple[str, Any]]:
+    if document_id := getattr(document, "id", None):
+        yield DOCUMENT_ID, str(document_id)
     if page_content := getattr(document, "page_content", None):
         assert isinstance(page_content, str), f"expected str, found {type(page_content)}"
         yield DOCUMENT_CONTENT, page_content
@@ -1533,18 +1566,56 @@ def _get_attributes_from_message_content(
         yield f"{MESSAGE_CONTENT_TYPE}", "text"
         if text := content.pop("text"):
             yield f"{MESSAGE_CONTENT_TEXT}", text
+        # Gemini attaches its thought signature to the text part.
+        if signature := _get_signature(content):
+            yield f"{MESSAGE_CONTENT_SIGNATURE}", signature
     elif type_ == "image_url":
         yield f"{MESSAGE_CONTENT_TYPE}", "image"
         if image := content.pop("image_url"):
             for key, value in _get_attributes_from_image(image):
                 yield f"{MESSAGE_CONTENT_IMAGE}.{key}", value
+    elif type_ in ("thinking", "redacted_thinking", "reasoning"):
+        yield from _get_attributes_from_reasoning_content(content)
+
+
+def _get_attributes_from_reasoning_content(
+    content: Mapping[str, Any],
+) -> Iterator[Tuple[str, AttributeValue]]:
+    # Anthropic and Gemini `thinking` / `redacted_thinking`, OpenAI Responses `reasoning` with
+    # a `summary` list, and the LangChain v1 standard `reasoning` block.
+    yield f"{MESSAGE_CONTENT_TYPE}", "reasoning"
+    text = content.get("thinking") or content.get("reasoning")
+    if not text and isinstance(summary := content.get("summary"), list):
+        text = "\n".join(
+            part["text"]
+            for part in summary
+            if hasattr(part, "get") and isinstance(part.get("text"), str)
+        )
+    if text and isinstance(text, str):
+        yield f"{MESSAGE_CONTENT_TEXT}", text
+    for key, value in (
+        (MESSAGE_CONTENT_ID, content.get("id")),
+        (MESSAGE_CONTENT_SIGNATURE, _get_signature(content)),
+        (MESSAGE_CONTENT_DATA, content.get("data")),
+        (MESSAGE_CONTENT_ENCRYPTED_CONTENT, content.get("encrypted_content")),
+    ):
+        if value and isinstance(value, str):
+            yield key, value
+
+
+def _get_signature(content: Mapping[str, Any]) -> Optional[str]:
+    signature = content.get("signature")
+    if not signature and isinstance(extras := content.get("extras"), Mapping):
+        signature = extras.get("signature")
+    return signature if signature and isinstance(signature, str) else None
 
 
 def _get_attributes_from_image(
-    image: Mapping[str, Any],
+    image: Union[str, Mapping[str, Any]],
 ) -> Iterator[Tuple[str, AttributeValue]]:
-    image = dict(image)
-    if url := image.pop("url"):
+    # `image_url` is either {"url": ...} or the URL string itself.
+    url = image.get("url") if isinstance(image, Mapping) else image
+    if isinstance(url, str) and url:
         yield f"{IMAGE_URL}", url
 
 
@@ -1586,7 +1657,11 @@ LLM_TOKEN_COUNT_PROMPT_DETAILS_AUDIO = SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DET
 LLM_TOKEN_COUNT_TOTAL = SpanAttributes.LLM_TOKEN_COUNT_TOTAL
 MESSAGE_CONTENT = MessageAttributes.MESSAGE_CONTENT
 MESSAGE_CONTENTS = MessageAttributes.MESSAGE_CONTENTS
+MESSAGE_CONTENT_DATA = MessageContentAttributes.MESSAGE_CONTENT_DATA
+MESSAGE_CONTENT_ENCRYPTED_CONTENT = MessageContentAttributes.MESSAGE_CONTENT_ENCRYPTED_CONTENT
+MESSAGE_CONTENT_ID = MessageContentAttributes.MESSAGE_CONTENT_ID
 MESSAGE_CONTENT_IMAGE = MessageContentAttributes.MESSAGE_CONTENT_IMAGE
+MESSAGE_CONTENT_SIGNATURE = MessageContentAttributes.MESSAGE_CONTENT_SIGNATURE
 MESSAGE_CONTENT_TEXT = MessageContentAttributes.MESSAGE_CONTENT_TEXT
 MESSAGE_CONTENT_TYPE = MessageContentAttributes.MESSAGE_CONTENT_TYPE
 MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON = MessageAttributes.MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON
@@ -1637,6 +1712,7 @@ _PROVIDER_TO_SYSTEM = {
     "groq": OpenInferenceLLMSystemValues.OPENAI.value,
     "huggingface": _NA,  # TODO
     "ibm": _NA,  # TODO
+    "mistral": OpenInferenceLLMSystemValues.MISTRALAI.value,
     "mistralai": OpenInferenceLLMSystemValues.MISTRALAI.value,
     "ollama": OpenInferenceLLMSystemValues.OPENAI.value,
     "openai": OpenInferenceLLMSystemValues.OPENAI.value,
@@ -1649,7 +1725,10 @@ _PROVIDER_TO_SYSTEM = {
 
 # Map LangChain provider names to OpenInference provider values
 _LANGCHAIN_PROVIDER_MAP = {
+    "amazon_bedrock": OpenInferenceLLMProviderValues.AWS.value,
     "anthropic": OpenInferenceLLMProviderValues.ANTHROPIC.value,
+    "anthropic-bedrock": OpenInferenceLLMProviderValues.AWS.value,
+    "anthropic-mantle": OpenInferenceLLMProviderValues.AWS.value,
     "azure": OpenInferenceLLMProviderValues.AZURE.value,
     "azure_ai": OpenInferenceLLMProviderValues.AZURE.value,
     "azure_openai": OpenInferenceLLMProviderValues.AZURE.value,
@@ -1665,10 +1744,12 @@ _LANGCHAIN_PROVIDER_MAP = {
     "groq": "groq",
     "huggingface": "huggingface",
     "ibm": "ibm",
+    "mistral": OpenInferenceLLMProviderValues.MISTRALAI.value,
     "mistralai": OpenInferenceLLMProviderValues.MISTRALAI.value,
     "nvidia": "nvidia",
     "ollama": "ollama",
     "openai": OpenInferenceLLMProviderValues.OPENAI.value,
+    "openai-mantle": OpenInferenceLLMProviderValues.AWS.value,
     "perplexity": "perplexity",
     "together": "together",
     "vertex": OpenInferenceLLMProviderValues.GOOGLE.value,

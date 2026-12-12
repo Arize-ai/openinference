@@ -14,6 +14,7 @@ from openinference.instrumentation import (
     get_embedding_attributes,
     get_llm_attributes,
     get_retriever_attributes,
+    using_attributes,
     using_session,
 )
 from openinference.instrumentation._genai_attributes import (
@@ -31,13 +32,15 @@ from openinference.instrumentation._genai_conversion import (
 from openinference.semconv.trace import (
     OpenInferenceMimeTypeValues,
     OpenInferenceSpanKindValues,
+    RerankerAttributes,
     SpanAttributes,
     ToolAttributes,
+    ToolCallAttributes,
 )
 
-# OTel GenAI semconv JSON schemas (v1.41.1) vendored at tests/fixtures/genai_schemas/.
-# Source: https://github.com/open-telemetry/semantic-conventions/tree/v1.41.1/docs/gen-ai
-# Refresh from ~/.cache/oi-conformance/semconv/<version>/docs/gen-ai/ when bumping.
+# OTel GenAI semconv JSON schemas vendored at tests/fixtures/genai_schemas/.
+# Source: https://github.com/open-telemetry/semantic-conventions-genai/tree/6fd0d763a092/model/gen-ai
+# Refresh from ~/.cache/oi-conformance/semconv-genai/<ref>/model/gen-ai/ when bumping.
 _SCHEMA_DIR = Path(__file__).parent / "fixtures" / "genai_schemas"
 _GENAI_SCHEMA_VALIDATORS: Dict[str, Draft202012Validator] = {
     GenAIAttributes.GEN_AI_INPUT_MESSAGES: Draft202012Validator(
@@ -99,6 +102,7 @@ def test_get_genai_attributes_maps_llm_chat_attributes() -> None:
             model_name="gpt-4o-mini",
             invocation_parameters={
                 "temperature": 0.5,
+                "top_k": 40.0,
                 "max_tokens": 128,
                 "stop": ["DONE"],
                 "n": 2,
@@ -166,6 +170,8 @@ def test_get_genai_attributes_maps_llm_chat_attributes() -> None:
     assert genai_attributes[GenAIAttributes.GEN_AI_CONVERSATION_ID] == "conversation-123"
     assert genai_attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "gpt-4o-mini"
     assert genai_attributes[GenAIAttributes.GEN_AI_REQUEST_TEMPERATURE] == 0.5
+    top_k = genai_attributes[GenAIAttributes.GEN_AI_REQUEST_TOP_K]
+    assert isinstance(top_k, int) and top_k == 40
     assert genai_attributes[GenAIAttributes.GEN_AI_REQUEST_MAX_TOKENS] == 128
     assert genai_attributes[GenAIAttributes.GEN_AI_REQUEST_STOP_SEQUENCES] == ("DONE",)
     assert genai_attributes[GenAIAttributes.GEN_AI_REQUEST_CHOICE_COUNT] == 2
@@ -173,7 +179,8 @@ def test_get_genai_attributes_maps_llm_chat_attributes() -> None:
     assert genai_attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 10
     assert genai_attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 4
     assert genai_attributes[GenAIAttributes.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS] == 2
-    assert genai_attributes[GenAIAttributes.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS] == 1
+    assert genai_attributes["gen_ai.usage.cache_write.input_tokens"] == 1
+    assert "gen_ai.usage.cache_creation.input_tokens" not in genai_attributes
     assert genai_attributes[GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS] == ("tool_call",)
 
     input_messages = _load_json_attribute(genai_attributes, GenAIAttributes.GEN_AI_INPUT_MESSAGES)
@@ -417,6 +424,114 @@ def test_get_genai_attributes_maps_tool_span_attributes() -> None:
     assert _load_json_attribute(genai_attributes, GenAIAttributes.GEN_AI_TOOL_CALL_RESULT) == {
         "forecast": "sunny"
     }
+
+
+def test_get_genai_attributes_prefers_json_input_over_tool_definition_for_tool_arguments() -> None:
+    openinference_attributes = {
+        SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.TOOL.value,
+        SpanAttributes.TOOL_NAME: "lookup_weather",
+        SpanAttributes.INPUT_VALUE: '{"city": "Denver"}',
+        SpanAttributes.INPUT_MIME_TYPE: OpenInferenceMimeTypeValues.JSON.value,
+        SpanAttributes.TOOL_PARAMETERS: (
+            '{"type": "object", "properties": {"city": {"type": "string"}}}'
+        ),
+    }
+
+    genai_attributes = get_genai_attributes(openinference_attributes)
+
+    assert _load_json_attribute(genai_attributes, GenAIAttributes.GEN_AI_TOOL_CALL_ARGUMENTS) == {
+        "city": "Denver"
+    }
+
+
+def test_get_genai_attributes_falls_back_to_tool_parameters_for_text_tool_input() -> None:
+    openinference_attributes = {
+        SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.TOOL.value,
+        SpanAttributes.TOOL_NAME: "lookup_weather",
+        SpanAttributes.INPUT_VALUE: "Denver",
+        SpanAttributes.TOOL_PARAMETERS: '{"city": "Denver"}',
+    }
+
+    genai_attributes = get_genai_attributes(openinference_attributes)
+
+    assert _load_json_attribute(genai_attributes, GenAIAttributes.GEN_AI_TOOL_CALL_ARGUMENTS) == {
+        "city": "Denver"
+    }
+
+
+def test_oi_tracer_tool_decorator_exports_call_arguments_not_the_schema(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    tracer = OITracer(
+        tracer_provider.get_tracer(__name__),
+        TraceConfig(enable_genai_semconv=True),
+    )
+
+    @tracer.tool
+    def get_weather(city: str) -> str:
+        """Look up the weather."""
+        return "sunny"
+
+    get_weather("Denver")
+
+    attributes = dict(in_memory_span_exporter.get_finished_spans()[0].attributes or {})
+    assert json.loads(str(attributes[GenAIAttributes.GEN_AI_TOOL_CALL_ARGUMENTS])) == {
+        "city": "Denver"
+    }
+    assert "properties" in json.loads(str(attributes[SpanAttributes.TOOL_PARAMETERS]))
+
+
+def test_get_genai_attributes_prefers_tool_call_function_arguments_over_wrapped_input() -> None:
+    # ag2 records the whole func_call in input.value and the bare arguments separately.
+    openinference_attributes = {
+        SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.TOOL.value,
+        SpanAttributes.TOOL_NAME: "get_weather",
+        SpanAttributes.INPUT_VALUE: json.dumps(
+            {"name": "get_weather", "arguments": json.dumps({"city": "Denver"})}
+        ),
+        SpanAttributes.INPUT_MIME_TYPE: OpenInferenceMimeTypeValues.JSON.value,
+        ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON: json.dumps({"city": "Denver"}),
+        SpanAttributes.TOOL_PARAMETERS: json.dumps({"city": "str"}),
+    }
+
+    genai_attributes = get_genai_attributes(openinference_attributes)
+
+    assert _load_json_attribute(genai_attributes, GenAIAttributes.GEN_AI_TOOL_CALL_ARGUMENTS) == {
+        "city": "Denver"
+    }
+
+
+@pytest.mark.parametrize("writer", ["decorator", "ag2"])
+def test_hide_inputs_keeps_call_arguments_out_of_genai_tool_call_arguments(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    writer: str,
+) -> None:
+    tracer = OITracer(
+        tracer_provider.get_tracer(__name__),
+        TraceConfig(enable_genai_semconv=True, hide_inputs=True),
+    )
+
+    if writer == "decorator":
+
+        @tracer.tool
+        def get_weather(city: str) -> str:
+            return "sunny"
+
+        get_weather("Denver")
+    else:
+        with tracer.start_as_current_span("get_weather", openinference_span_kind="tool") as span:
+            span.set_tool(name="get_weather", parameters={"city": "str"})
+            span.set_input({"name": "get_weather", "arguments": json.dumps({"city": "Denver"})})
+            span.set_attribute(
+                ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON, json.dumps({"city": "Denver"})
+            )
+            span.set_output("sunny")
+
+    attributes = dict(in_memory_span_exporter.get_finished_spans()[0].attributes or {})
+    assert attributes[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
+    assert "Denver" not in str(attributes.get(GenAIAttributes.GEN_AI_TOOL_CALL_ARGUMENTS))
 
 
 @pytest.mark.parametrize(
@@ -760,6 +875,103 @@ def test_get_genai_attributes_skips_response_extraction_for_non_llm_spans() -> N
     assert GenAIAttributes.GEN_AI_RESPONSE_MODEL not in genai_attributes
 
 
+def test_get_genai_attributes_maps_response_model_name_without_json_output() -> None:
+    openinference_attributes = {
+        SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.LLM.value,
+        SpanAttributes.LLM_RESPONSE_MODEL_NAME: "gpt-4o-mini-2024-07-18",
+        SpanAttributes.OUTPUT_MIME_TYPE: OpenInferenceMimeTypeValues.TEXT.value,
+        SpanAttributes.OUTPUT_VALUE: "Hello there",
+    }
+
+    genai_attributes = get_genai_attributes(openinference_attributes)
+
+    assert genai_attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL] == "gpt-4o-mini-2024-07-18"
+    assert GenAIAttributes.GEN_AI_RESPONSE_ID not in genai_attributes
+
+
+def test_get_genai_attributes_prefers_response_model_name_over_output_value() -> None:
+    openinference_attributes = {
+        SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.LLM.value,
+        SpanAttributes.LLM_RESPONSE_MODEL_NAME: "gpt-4o-mini-2024-07-18",
+        SpanAttributes.OUTPUT_MIME_TYPE: OpenInferenceMimeTypeValues.JSON.value,
+        SpanAttributes.OUTPUT_VALUE: json.dumps({"id": "chatcmpl-123", "model": "gpt-4o-mini"}),
+    }
+
+    genai_attributes = get_genai_attributes(openinference_attributes)
+
+    assert genai_attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL] == "gpt-4o-mini-2024-07-18"
+    assert genai_attributes[GenAIAttributes.GEN_AI_RESPONSE_ID] == "chatcmpl-123"
+
+
+def test_oi_tracer_keeps_genai_response_model_when_outputs_are_hidden(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    tracer = OITracer(
+        tracer_provider.get_tracer(__name__),
+        TraceConfig(enable_genai_semconv=True, hide_outputs=True),
+    )
+
+    with tracer.start_as_current_span("llm-span", openinference_span_kind="llm") as span:
+        span.set_attributes(get_llm_attributes(response_model_name="gpt-4o-mini-2024-07-18"))
+        span.set_output(
+            json.dumps({"id": "chatcmpl-123", "model": "gpt-4o-mini-2024-07-18"}),
+            mime_type="application/json",
+        )
+
+    exported_span = in_memory_span_exporter.get_finished_spans()[0]
+    attributes = dict(exported_span.attributes or {})
+    assert attributes[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
+    assert attributes[GenAIAttributes.GEN_AI_RESPONSE_MODEL] == "gpt-4o-mini-2024-07-18"
+
+
+def test_get_genai_attributes_omits_unknown_response_finish_reasons() -> None:
+    openinference_attributes = {
+        SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.LLM.value,
+        **get_llm_attributes(output_messages=[{"role": "assistant", "content": "Hello"}]),
+    }
+
+    genai_attributes = get_genai_attributes(openinference_attributes)
+
+    assert GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS not in genai_attributes
+    # finish_reason is optional (and deprecated) on output messages, so none is invented.
+    assert _load_json_attribute(genai_attributes, GenAIAttributes.GEN_AI_OUTPUT_MESSAGES) == [
+        {
+            "role": "assistant",
+            "parts": [{"type": "text", "content": "Hello"}],
+        }
+    ]
+
+
+def test_get_genai_attributes_reports_only_known_response_finish_reasons() -> None:
+    openinference_attributes = {
+        SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.LLM.value,
+        SpanAttributes.LLM_OUTPUT_MESSAGES: json.dumps(
+            [
+                {"role": "assistant", "content": "cut off", "finish_reason": "length"},
+                {"role": "assistant", "content": "no reason recorded"},
+            ]
+        ),
+    }
+
+    genai_attributes = get_genai_attributes(openinference_attributes)
+
+    assert genai_attributes[GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS] == ("length",)
+    output_messages = _load_json_attribute(genai_attributes, GenAIAttributes.GEN_AI_OUTPUT_MESSAGES)
+    assert [message.get("finish_reason") for message in output_messages] == ["length", None]
+
+
+def test_get_genai_attributes_ignores_empty_llm_finish_reason() -> None:
+    openinference_attributes = {
+        SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.LLM.value,
+        SpanAttributes.LLM_FINISH_REASON: "",
+    }
+
+    genai_attributes = get_genai_attributes(openinference_attributes)
+
+    assert GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS not in genai_attributes
+
+
 def test_get_genai_attributes_keeps_system_role_messages_in_input_messages() -> None:
     """System role messages are part of the chat history and stay in
     gen_ai.input.messages. The schema admits "system" as a valid role."""
@@ -780,3 +992,85 @@ def test_get_genai_attributes_keeps_system_role_messages_in_input_messages() -> 
         {"role": "user", "parts": [{"type": "text", "content": "Hello"}]},
     ]
     assert GenAIAttributes.GEN_AI_SYSTEM_INSTRUCTIONS not in genai_attributes
+
+
+def test_genai_semconv_only_exports_genai_in_place_of_openinference_attributes(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    tracer = OITracer(
+        tracer_provider.get_tracer(__name__),
+        TraceConfig(genai_semconv_only=True),
+    )
+
+    with using_attributes(
+        session_id="session-123",
+        user_id="user-123",
+        metadata={"k": "v"},
+        tags=["t"],
+    ):
+        with tracer.start_as_current_span(
+            "llm-span",
+            openinference_span_kind="llm",
+            attributes={"http.request.method": "POST", "user.email": "a@example.com"},
+        ) as span:
+            span.set_attributes(
+                get_llm_attributes(
+                    provider="openai",
+                    system="openai",
+                    model_name="gpt-4o-mini",
+                    input_messages=[{"role": "user", "content": "hello"}],
+                    output_messages=[{"role": "assistant", "content": "hi"}],
+                    token_count={"prompt": 3, "completion": 1, "total": 4},
+                )
+            )
+            span.set_input("hello")
+            span.set_output("hi")
+            span.set_attribute(RerankerAttributes.RERANKER_QUERY, "q")
+            span.set_attribute(SpanAttributes.TRACE_ANNOTATIONS, "a")
+
+    attributes = dict(in_memory_span_exporter.get_finished_spans()[0].attributes or {})
+    assert _load_json_attribute(attributes, GenAIAttributes.GEN_AI_INPUT_MESSAGES) == [
+        {"role": "user", "parts": [{"type": "text", "content": "hello"}]}
+    ]
+    assert _load_json_attribute(attributes, GenAIAttributes.GEN_AI_OUTPUT_MESSAGES) == [
+        {"role": "assistant", "parts": [{"type": "text", "content": "hi"}]}
+    ]
+    attributes.pop(GenAIAttributes.GEN_AI_INPUT_MESSAGES)
+    attributes.pop(GenAIAttributes.GEN_AI_OUTPUT_MESSAGES)
+    assert attributes.pop(GenAIAttributes.GEN_AI_OPERATION_NAME) == (
+        GenAIOperationNameValues.CHAT.value
+    )
+    assert attributes.pop(GenAIAttributes.GEN_AI_PROVIDER_NAME) == (
+        GenAIProviderNameValues.OPENAI.value
+    )
+    assert attributes.pop(GenAIAttributes.GEN_AI_REQUEST_MODEL) == "gpt-4o-mini"
+    assert attributes.pop(GenAIAttributes.GEN_AI_CONVERSATION_ID) == "session-123"
+    assert attributes.pop(GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS) == 3
+    assert attributes.pop(GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS) == 1
+    assert attributes.pop("http.request.method") == "POST"
+    assert attributes.pop("user.email") == "a@example.com"
+    assert not attributes
+
+
+def test_genai_semconv_only_keeps_user_defined_genai_attributes(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    tracer = OITracer(
+        tracer_provider.get_tracer(__name__),
+        TraceConfig(genai_semconv_only=True),
+    )
+
+    tracer.start_span(
+        "llm-span",
+        openinference_span_kind="llm",
+        attributes={
+            SpanAttributes.LLM_MODEL_NAME: "gpt-4o-mini",
+            GenAIAttributes.GEN_AI_REQUEST_MODEL: "custom-model",
+        },
+    ).end()
+
+    attributes = dict(in_memory_span_exporter.get_finished_spans()[0].attributes or {})
+    assert attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "custom-model"
+    assert SpanAttributes.LLM_MODEL_NAME not in attributes

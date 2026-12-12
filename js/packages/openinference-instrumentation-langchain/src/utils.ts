@@ -12,23 +12,36 @@ import {
   SemanticConventions,
 } from "@arizeai/openinference-semantic-conventions";
 
+import { getLLMProvider, getLLMSystem, parseLangSmithParams } from "./langSmithParams";
 import type {
   LLMMessage,
   LLMMessageFunctionCall,
   LLMMessagesAttributes,
   LLMMessageToolCalls,
   LLMParameterAttributes,
+  LLMProviderAttributes,
+  ModelNameAttributes,
   PromptTemplateAttributes,
   RetrievalDocument,
   TokenCountAttributes,
   ToolAttributes,
+  LLMMessageContent,
 } from "./types";
-import { assertUnreachable, isNonEmptyArray, isNumber, isObject, isString } from "./typeUtils";
+import {
+  assertUnreachable,
+  getNonBlankString,
+  isNonEmptyArray,
+  isNumber,
+  isObject,
+  isString,
+} from "./typeUtils";
 
 export const RETRIEVAL_DOCUMENTS =
   `${SemanticAttributePrefixes.retrieval}.${RetrievalAttributePostfixes.documents}` as const;
 
 export const SESSION_ID_KEYS = ["session_id", "thread_id", "conversation_id"] as const;
+
+const FINISH_REASON_KEYS = ["finish_reason", "stop_reason", "finishReason", "stopReason"] as const;
 
 /**
  * Handler for any unexpected errors that occur during processing.
@@ -194,6 +207,73 @@ function getContentFromMessageData(messageKwargs: Record<string, unknown>): stri
   return isString(messageKwargs.content) ? messageKwargs.content : null;
 }
 
+/**
+ * Extracts the url of an image content block.
+ *
+ * Handles the OpenAI-style block `{ type: "image_url", image_url: url | { url } }`
+ * as well as the langchain standard block `{ type: "image", ... }`, whose image
+ * is given either as a `url` or as base64 `data` plus a `mimeType` (or the
+ * legacy `mime_type`). Base64 data is folded into a data url so that the
+ * TraceConfig base64 image masking applies to it.
+ * @param block - The image content block
+ * @returns The image url, or null when the block does not carry one
+ */
+function getImageUrlFromBlock(block: Record<string, unknown>): string | null {
+  const imageUrl = block.image_url;
+  if (isString(imageUrl)) {
+    return imageUrl;
+  }
+  if (isObject(imageUrl) && isString(imageUrl.url)) {
+    return imageUrl.url;
+  }
+  if (isString(block.url)) {
+    return block.url;
+  }
+  const mimeType = isString(block.mimeType) ? block.mimeType : block.mime_type;
+  if (isString(block.data) && isString(mimeType)) {
+    return `data:${mimeType};base64,${block.data}`;
+  }
+  return null;
+}
+
+/**
+ * Parses one entry of a langchain content block array into OpenInference
+ * message contents. Text blocks carry their text, image blocks carry their
+ * url, plain strings count as text, and unknown block types are skipped.
+ * @param block - The content block to parse
+ * @returns The OpenInference message content for the block, or null
+ */
+function parseMessageContentBlock(block: unknown): LLMMessageContent | null {
+  if (isString(block)) {
+    return {
+      [SemanticConventions.MESSAGE_CONTENT_TYPE]: "text",
+      [SemanticConventions.MESSAGE_CONTENT_TEXT]: block,
+    };
+  }
+  if (!isObject(block)) {
+    return null;
+  }
+  const type = block.type;
+  if (type === "text" && isString(block.text)) {
+    return {
+      [SemanticConventions.MESSAGE_CONTENT_TYPE]: "text",
+      [SemanticConventions.MESSAGE_CONTENT_TEXT]: block.text,
+    };
+  }
+  if (type === "image_url" || type === "image") {
+    const url = getImageUrlFromBlock(block);
+    if (url != null) {
+      return {
+        [SemanticConventions.MESSAGE_CONTENT_TYPE]: "image",
+        [SemanticConventions.MESSAGE_CONTENT_IMAGE]: {
+          [SemanticConventions.IMAGE_URL]: url,
+        },
+      };
+    }
+  }
+  return null;
+}
+
 function getFunctionCallDataFromAdditionalKwargs(
   additionalKwargs: Record<string, unknown>,
 ): LLMMessageFunctionCall {
@@ -259,6 +339,13 @@ function parseMessage(messageData: Record<string, unknown>): LLMMessage {
   const maybeContent = getContentFromMessageData(messageKwargs);
   if (maybeContent != null) {
     message[SemanticConventions.MESSAGE_CONTENT] = maybeContent;
+  } else if (Array.isArray(messageKwargs.content)) {
+    const contents = messageKwargs.content
+      .map(parseMessageContentBlock)
+      .filter((content): content is LLMMessageContent => content != null);
+    if (contents.length > 0) {
+      message[SemanticConventions.MESSAGE_CONTENTS] = contents;
+    }
   }
 
   const additionalKwargs = messageKwargs.additional_kwargs;
@@ -390,9 +477,9 @@ function formatRetrievalDocuments(run: Run) {
 }
 
 /**
- * Gets the model name from the langchain run extra data.
+ * Formats the invocation params and tool schemas from the langchain run extra data.
  * @param runExtra - The extra data from a langchain run
- * @returns The OpenInference attributes for the model name
+ * @returns The OpenInference attributes for the invocation params and tools
  */
 function formatLLMParams(runExtra: Run["extra"]): LLMParameterAttributes | null {
   if (!isObject(runExtra) || !isObject(runExtra.invocation_params)) {
@@ -402,12 +489,6 @@ function formatLLMParams(runExtra: Run["extra"]): LLMParameterAttributes | null 
 
   openInferenceParams[SemanticConventions.LLM_INVOCATION_PARAMETERS] =
     safelyJSONStringify(runExtra.invocation_params) ?? undefined;
-
-  if (isString(runExtra.invocation_params.model_name)) {
-    openInferenceParams[SemanticConventions.LLM_MODEL_NAME] = runExtra.invocation_params.model_name;
-  } else if (isString(runExtra.invocation_params.model)) {
-    openInferenceParams[SemanticConventions.LLM_MODEL_NAME] = runExtra.invocation_params.model;
-  }
 
   // add tool json schema if present in the invocation params
   const tools = runExtra.invocation_params.tools;
@@ -422,6 +503,61 @@ function formatLLMParams(runExtra: Run["extra"]): LLMParameterAttributes | null 
     });
   }
   return openInferenceParams;
+}
+
+/**
+ * Gets the first non-blank string among an object's `model_name` and `model` fields.
+ */
+function getModelNameFromObject(value: unknown): string | undefined {
+  if (!isObject(value)) {
+    return undefined;
+  }
+  return getNonBlankString(value.model_name) ?? getNonBlankString(value.model);
+}
+
+/**
+ * Formats the model name of a langchain run into OpenInference attributes.
+ *
+ * Matches the Python instrumentation's precedence: the model the response
+ * reports in `llmOutput` (e.g. `@langchain/anthropic`'s resolved model
+ * version), then the model the chat model reports to LangChain as
+ * `ls_model_name` (the only place `@langchain/google`'s chat models report it),
+ * then the model in the invocation params.
+ * @param run - The langchain run to extract the model name from
+ * @returns The OpenInference attributes for the model name
+ */
+function formatModelName(run: Run): ModelNameAttributes | null {
+  const runExtra = isObject(run.extra) ? run.extra : undefined;
+  const modelName =
+    getModelNameFromObject(isObject(run.outputs) ? run.outputs.llmOutput : undefined) ??
+    parseLangSmithParams(runExtra?.metadata).ls_model_name ??
+    getModelNameFromObject(runExtra?.invocation_params);
+  if (modelName == null) {
+    return null;
+  }
+  return { [SemanticConventions.LLM_MODEL_NAME]: modelName };
+}
+
+/**
+ * Formats the provider and system of a langchain run into OpenInference
+ * attributes, from the `ls_provider` that LangChain integrations report in the
+ * run's metadata.
+ * @param runExtra - The extra data from a langchain run
+ * @returns The OpenInference attributes for the provider and system
+ */
+function formatLLMProvider(runExtra: Run["extra"]): LLMProviderAttributes | null {
+  if (!isObject(runExtra)) {
+    return null;
+  }
+  const lsProvider = parseLangSmithParams(runExtra.metadata).ls_provider;
+  if (lsProvider == null) {
+    return null;
+  }
+  const system = getLLMSystem(lsProvider);
+  return {
+    [SemanticConventions.LLM_PROVIDER]: getLLMProvider(lsProvider),
+    ...(system != null && { [SemanticConventions.LLM_SYSTEM]: system }),
+  };
 }
 
 function getTemplateFromSerialized(serialized: Run["serialized"]) {
@@ -513,6 +649,8 @@ function formatTokenCounts(outputs: Run["outputs"]): TokenCountAttributes | null
     if (isObject(usageMetadata.input_token_details)) {
       tokenCountAttributes[SemanticConventions.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] =
         getTokenCount(usageMetadata.input_token_details.cache_read) || undefined;
+      tokenCountAttributes[SemanticConventions.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE] =
+        getTokenCount(usageMetadata.input_token_details.cache_creation) || undefined;
       tokenCountAttributes[SemanticConventions.LLM_TOKEN_COUNT_PROMPT_DETAILS_AUDIO] =
         getTokenCount(usageMetadata.input_token_details.audio) || undefined;
     }
@@ -582,6 +720,49 @@ function formatTokenCounts(outputs: Run["outputs"]): TokenCountAttributes | null
     };
   }
   return null;
+}
+
+function getFinishReason(metadata: unknown): string | null {
+  if (!isObject(metadata)) {
+    return null;
+  }
+  for (const key of FINISH_REASON_KEYS) {
+    const finishReason = metadata[key];
+    if (isString(finishReason) && finishReason.length > 0) {
+      return finishReason;
+    }
+  }
+  return null;
+}
+
+/**
+ * Formats the finish reason of a langchain run into OpenInference attributes.
+ * @param outputs - The outputs of a langchain run
+ * @returns The OpenInference attributes for the finish reason
+ */
+function formatFinishReason(outputs: Run["outputs"]) {
+  const firstGeneration = getFirstOutputGeneration(outputs);
+  if (firstGeneration == null || !isObject(firstGeneration[0])) {
+    return null;
+  }
+  const generation = firstGeneration[0];
+
+  const generationFinishReason = getFinishReason(generation.generationInfo);
+  if (generationFinishReason != null) {
+    return { [SemanticConventions.LLM_FINISH_REASON]: generationFinishReason };
+  }
+
+  if (!isObject(generation.message)) {
+    return null;
+  }
+  let responseMetadata = generation.message.response_metadata;
+  if (!isObject(responseMetadata) && isObject(generation.message.lc_kwargs)) {
+    responseMetadata = generation.message.lc_kwargs.response_metadata;
+  }
+  const responseMetadataFinishReason = getFinishReason(responseMetadata);
+  return responseMetadataFinishReason == null
+    ? null
+    : { [SemanticConventions.LLM_FINISH_REASON]: responseMetadataFinishReason };
 }
 
 /**
@@ -702,6 +883,14 @@ export const safelyFormatLLMParams = withSafety({
   fn: formatLLMParams,
   onError: onError("Error formatting LLM params"),
 });
+export const safelyFormatModelName = withSafety({
+  fn: formatModelName,
+  onError: onError("Error formatting model name"),
+});
+export const safelyFormatLLMProvider = withSafety({
+  fn: formatLLMProvider,
+  onError: onError("Error formatting LLM provider"),
+});
 export const safelyFormatPromptTemplate = withSafety({
   fn: formatPromptTemplate,
   onError: onError("Error formatting prompt template"),
@@ -709,6 +898,10 @@ export const safelyFormatPromptTemplate = withSafety({
 export const safelyFormatTokenCounts = withSafety({
   fn: formatTokenCounts,
   onError: onError("Error formatting token counts"),
+});
+export const safelyFormatFinishReason = withSafety({
+  fn: formatFinishReason,
+  onError: onError("Error formatting finish reason"),
 });
 export const safelyFormatFunctionCalls = withSafety({
   fn: formatFunctionCalls,

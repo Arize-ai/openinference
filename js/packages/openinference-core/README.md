@@ -135,9 +135,11 @@ const retrieve = withSpan(
 );
 ```
 
-### `traceChain`, `traceAgent`, `traceTool`
+### `traceChain`, `traceAgent`, `traceTool`, and friends
 
-These wrappers call `withSpan` and set `kind` automatically.
+These wrappers call `withSpan` and set `kind` automatically. One exists for every
+OpenInference span kind (`traceLLM`, `traceRetriever`, `traceReranker`,
+`traceEmbedding`, `traceGuardrail`, `traceEvaluator`, `tracePrompt`, `traceDecision`).
 
 ```typescript
 import { traceAgent, traceChain, traceTool } from "@arizeai/openinference-core";
@@ -205,6 +207,7 @@ class ChatService {
 Use these helpers to generate OpenInference-compatible attributes and attach them to spans:
 
 - `getLLMAttributes({ provider, modelName, inputMessages, outputMessages, tokenCount, tools, ... })`
+- `getDecisionAttributes({ provider, system, modelName, requestModelName, responseModelName, tokenCount })`
 - `getEmbeddingAttributes({ modelName, embeddings })`
 - `getRetrieverAttributes({ documents })`
 - `getAnnotationAttributes({ annotations, scope? })`
@@ -276,6 +279,10 @@ You can also configure masking with environment variables:
 - `OPENINFERENCE_HIDE_EMBEDDING_VECTORS`
 - `OPENINFERENCE_BASE64_IMAGE_MAX_LENGTH`
 - `OPENINFERENCE_HIDE_PROMPTS`
+
+### GenAI semantic conventions (experimental)
+
+Set `OPENINFERENCE_ENABLE_GENAI_SEMCONV=true` (or `traceConfig: { enableGenAISemconv: true }`) to also emit OpenTelemetry [GenAI semantic convention](https://opentelemetry.io/docs/specs/semconv/gen-ai/) `gen_ai.*` attributes on every span created through an `OITracer`. They are derived at span end from the span's masked OpenInference attributes, and never overwrite `gen_ai.*` attributes you set yourself. See [Trace Configuration and Data Masking](https://github.com/Arize-ai/openinference/blob/main/js/packages/openinference-core/docs/trace-config-and-masking.md#genai-semantic-conventions-export) for the mapping.
 
 ## Utility Helpers
 
