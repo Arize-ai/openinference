@@ -43,8 +43,10 @@ async function main() {
   const tracer = trace.getTracer("tanstack-ai-anthropic-example");
   const stream = chat({
     adapter: anthropicText(
-      (process.env["ANTHROPIC_MODEL"] as Parameters<typeof anthropicText>[0]) ?? "claude-haiku-4-5",
+      (process.env["ANTHROPIC_MODEL"] as Parameters<typeof anthropicText>[0]) ?? "claude-haiku-5-5",
     ),
+    // TanStack AI 1.x requires a threadId. It is recorded as the trace session id.
+    threadId: `example-${Date.now()}`,
     messages: [
       {
         role: "user",

@@ -1,0 +1,30 @@
+{
+  "name": "@arizeai/openinference-example-pii-shield-chat",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A browser chat with OpenAI in which TypeSafe Jev hides personal information as the reply streams in, traced with OpenInference",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "type:check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@arizeai/openinference-core": "workspace:*",
+    "@arizeai/openinference-instrumentation-openai": "workspace:*",
+    "@arizeai/openinference-instrumentation-typesafe": "workspace:*",
+    "@arizeai/openinference-semantic-conventions": "workspace:*",
+    "@opentelemetry/api": "^1.9.0",
+    "@opentelemetry/exporter-trace-otlp-proto": "^0.223.0",
+    "@opentelemetry/instrumentation": "^0.46.0",
+    "@opentelemetry/resources": "^2.12.0",
+    "@opentelemetry/sdk-trace-base": "^2.12.0",
+    "@opentelemetry/sdk-trace-web": "^2.12.0",
+    "@types/node": "^20.14.11",
+    "@typesafe-ai/sdk": "0.6.0",
+    "openai": "^7.30.0",
+    "typescript": "^7.0.2",
+    "vite": "~8.1.6",
+    "zod": "^3.24.3"
+  }
+}

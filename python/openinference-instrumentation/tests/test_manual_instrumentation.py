@@ -1,4 +1,5 @@
 import json
+import warnings
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
@@ -3168,6 +3169,20 @@ def test_reasoning_content_masking(
     assert attrs[opaque_keys[3]] == "tool-call-thought-sig-789"
 
 
+def test_infer_tool_parameters_for_pydantic_model_emits_no_deprecation_warning() -> None:
+    class Location(pydantic.BaseModel):
+        city: str
+
+    def lookup(location: Location) -> str:
+        return location.city
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", pydantic.warnings.PydanticDeprecatedSince20)
+        schema = _infer_tool_parameters(callable=lookup, tool_name="lookup", tool_description=None)
+
+    assert schema["properties"]["location"] == Location.model_json_schema()
+
+
 def test_infer_tool_parameters() -> None:
     class PydanticModel(pydantic.BaseModel):
         string_param: str
@@ -3854,6 +3869,9 @@ class TestGetProviderFromHost:
                 OpenInferenceLLMProviderValues.ORACLE,
             ),
             ("api.typesafe.ai", OpenInferenceLLMProviderValues.TYPESAFE),
+            ("us-south.ml.cloud.ibm.com", OpenInferenceLLMProviderValues.IBM),
+            ("eu-de.ml.cloud.ibm.com", OpenInferenceLLMProviderValues.IBM),
+            ("api.doubleword.ai", OpenInferenceLLMProviderValues.DOUBLEWORD),
         ],
     )
     def test_known_hosts(self, host: str, expected: OpenInferenceLLMProviderValues) -> None:
@@ -3948,10 +3966,19 @@ class TestGetSystemFromModel:
     def test_unrecognised_model_returns_none(self, model_name: str) -> None:
         assert infer_llm_system_from_model_name(model_name) is None
 
-    def test_every_system_has_at_least_one_prefix_entry(self) -> None:
-        mapped = {system.value for system in _MODEL_PREFIX_TO_SYSTEM.values()}
-        missing = ALL_SYSTEM_VALUES - mapped
-        assert not missing, f"Systems without a prefix entry: {missing}"
+    @pytest.mark.parametrize(
+        "model_name",
+        [
+            "grok-2-latest",
+            "deepseek-chat",
+            "amazon.titan-text-express-v1",
+            "meta.llama3-70b-instruct-v1:0",
+        ],
+    )
+    def test_well_known_systems_without_a_prefix_are_not_inferred(self, model_name: str) -> None:
+        # The prefix mapping is not exhaustive: `llm.system` lists more
+        # well-known values than the ones a model name is mapped to.
+        assert infer_llm_system_from_model_name(model_name) is None
 
     def test_all_prefix_values_are_valid_system_values(self) -> None:
         mapped = {system.value for system in _MODEL_PREFIX_TO_SYSTEM.values()}

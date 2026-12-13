@@ -20,11 +20,13 @@ from openinference.instrumentation import (
     TraceConfig,
     get_llm_attributes,
     suppress_tracing,
+    using_trace_config,
 )
 from openinference.instrumentation._spans import _IMPORTANT_ATTRIBUTES  # type:ignore[attr-defined]
 from openinference.instrumentation.config import (
     DEFAULT_BASE64_IMAGE_MAX_LENGTH,
     DEFAULT_ENABLE_GENAI_SEMCONV,
+    DEFAULT_GENAI_SEMCONV_ONLY,
     DEFAULT_HIDE_CHOICES,
     DEFAULT_HIDE_EMBEDDING_VECTORS,
     DEFAULT_HIDE_EMBEDDINGS_TEXT,
@@ -43,6 +45,7 @@ from openinference.instrumentation.config import (
     DEFAULT_HIDE_RETRIEVAL_DOCUMENTS,
     OPENINFERENCE_BASE64_IMAGE_MAX_LENGTH,
     OPENINFERENCE_ENABLE_GENAI_SEMCONV,
+    OPENINFERENCE_GENAI_SEMCONV_ONLY,
     OPENINFERENCE_HIDE_CHOICES,
     OPENINFERENCE_HIDE_EMBEDDING_VECTORS,
     OPENINFERENCE_HIDE_EMBEDDINGS_TEXT,
@@ -89,6 +92,7 @@ def test_default_settings() -> None:
     assert config.hide_retrieval_documents == DEFAULT_HIDE_RETRIEVAL_DOCUMENTS
     assert config.hide_reasoning == DEFAULT_HIDE_REASONING
     assert config.enable_genai_semconv == DEFAULT_ENABLE_GENAI_SEMCONV
+    assert config.genai_semconv_only == DEFAULT_GENAI_SEMCONV_ONLY
     assert config.base64_image_max_length == DEFAULT_BASE64_IMAGE_MAX_LENGTH
 
 
@@ -297,6 +301,28 @@ def test_settings_from_env_vars_and_code(
     assert config.hide_llm_tools is new_hide_llm_tools
     assert config.enable_genai_semconv is new_enable_genai_semconv
     assert config.base64_image_max_length == new_base64_image_max_length
+
+
+@pytest.mark.parametrize(
+    ("env_value", "code_value", "expected"),
+    [
+        (None, None, False),
+        ("true", None, True),
+        ("true", False, False),
+        (None, True, True),
+    ],
+)
+def test_genai_semconv_only_implies_enable_genai_semconv(
+    env_value: Optional[str],
+    code_value: Optional[bool],
+    expected: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if env_value is not None:
+        monkeypatch.setenv(OPENINFERENCE_GENAI_SEMCONV_ONLY, env_value)
+    config = TraceConfig(enable_genai_semconv=False, genai_semconv_only=code_value)
+    assert config.genai_semconv_only is expected
+    assert config.enable_genai_semconv is expected
 
 
 @pytest.mark.parametrize(
@@ -977,6 +1003,106 @@ def test_hide_reasoning_drops_a_part_whose_type_is_set_lazily(
     assert _message_contents(attributes, SpanAttributes.LLM_OUTPUT_MESSAGES, 0) == []
 
 
+def test_hide_reasoning_applies_through_using_trace_config(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """A using_trace_config scope can turn hide_reasoning on for the spans started
+    inside it; spans started outside keep the instrumentor's config."""
+    with using_trace_config(hide_reasoning=True):
+        hidden = dict(_end_llm_span(TraceConfig(), tracer_provider, in_memory_span_exporter))
+    in_memory_span_exporter.clear()
+    kept = dict(_end_llm_span(TraceConfig(), tracer_provider, in_memory_span_exporter))
+
+    output_messages = SpanAttributes.LLM_OUTPUT_MESSAGES
+    assert _message_contents(hidden, output_messages, 0) == [
+        {_TYPE: "text", _TEXT: "6"},
+        {_TYPE: "image", _IMAGE_URL: "https://example.com/six.png"},
+    ]
+    assert "reasoning" not in hidden.values()
+    assert "reasoning" in kept.values()
+
+
+def test_held_parts_do_not_evict_replayed_attributes_from_a_full_span(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """Held content parts are written before the replayed and important
+    attributes, so a span at its attribute limit keeps the protected ones. The
+    order only matters on opentelemetry-sdk<1.46, which evicts the oldest
+    attribute when full; there, the reverse order evicts the replayed model
+    name."""
+    max_attributes = 4
+    provider = trace_sdk.TracerProvider(span_limits=SpanLimits(max_attributes=max_attributes))
+    provider.add_span_processor(SimpleSpanProcessor(in_memory_span_exporter))
+    tracer = OITracer(provider.get_tracer(__name__), TraceConfig(hide_reasoning=True))
+
+    with tracer.start_as_current_span("llm", openinference_span_kind="llm") as span:
+        span.set_attribute(SpanAttributes.LLM_MODEL_NAME, "gpt-4o")
+        for i in range(10):
+            span.set_attribute(f"filler.{i}", i)
+        # More held keys than the limit: written after the replay, they would
+        # evict it.
+        contents = f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENTS}"
+        for i in range(3):
+            span.set_attribute(f"{contents}.{i}.{_TYPE}", "text")
+            span.set_attribute(f"{contents}.{i}.{_TEXT}", f"answer {i}")
+
+    (finished,) = in_memory_span_exporter.get_finished_spans()
+    attributes = dict(finished.attributes or {})
+    assert attributes.get(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
+    assert attributes.get(SpanAttributes.LLM_MODEL_NAME) == "gpt-4o"
+    assert len(attributes) == max_attributes
+
+
+def _raise_lazy() -> str:
+    raise RuntimeError("lazy boom")
+
+
+@pytest.mark.parametrize("raising", ["type", "text"])
+@pytest.mark.parametrize("current", [True, False], ids=["start_as_current_span", "start_span"])
+def test_a_raising_held_part_still_ends_the_span_and_keeps_the_user_error(
+    raising: str,
+    current: bool,
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """Held parts are first evaluated when the span ends. One that raises is
+    dropped; the span is still exported with the other parts, and the exception
+    from the caller's code propagates unchanged."""
+    tracer = OITracer(tracer_provider.get_tracer(__name__), TraceConfig(hide_reasoning=True))
+    second = f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENTS}.1"
+
+    def fill_and_fail(span: Any) -> None:
+        # Typed Any: the proxy accepts lazy values at runtime; the stub doesn't.
+        if raising == "type":
+            span.set_attribute(f"{_OUTPUT_PART}.{_TYPE}", _raise_lazy)
+            span.set_attribute(f"{_OUTPUT_PART}.{_TEXT}", "maybe reasoning")
+        else:
+            span.set_attribute(f"{_OUTPUT_PART}.{_TYPE}", "text")
+            span.set_attribute(f"{_OUTPUT_PART}.{_TEXT}", _raise_lazy)
+        span.set_attribute(f"{second}.{_TYPE}", "text")
+        span.set_attribute(f"{second}.{_TEXT}", "answer")
+        raise ValueError("user error")
+
+    with pytest.raises(ValueError, match="user error"):
+        if current:
+            with tracer.start_as_current_span("llm", openinference_span_kind="llm") as span:
+                fill_and_fail(span)
+        else:
+            with tracer.start_span("llm", openinference_span_kind="llm") as span:
+                fill_and_fail(span)
+
+    (finished,) = in_memory_span_exporter.get_finished_spans()
+    attributes = dict(finished.attributes or {})
+    contents = _message_contents(attributes, SpanAttributes.LLM_OUTPUT_MESSAGES, 0)
+    if raising == "type":
+        # A part whose type can't be told may be reasoning, so it is dropped.
+        assert contents == [{_TYPE: "text", _TEXT: "answer"}]
+    else:
+        assert contents == [{_TYPE: "text"}, {_TYPE: "text", _TEXT: "answer"}]
+    assert "maybe reasoning" not in attributes.values()
+
+
 def _message_document_key(messages_prefix: str, leaf: str) -> str:
     return (
         f"{messages_prefix}.0.message.contents.1."
@@ -1110,6 +1236,17 @@ def test_oversized_document_url_is_externalized(key: str, lazy: bool) -> None:
     assert blob.attribute_key == key
 
 
+@pytest.mark.parametrize("key", _ALL_DOCUMENT_URL_KEYS)
+def test_oversized_document_url_with_media_type_parameter_is_externalized(key: str) -> None:
+    uploader = _RecordingUploader()
+    config = TraceConfig(base64_image_max_length=100, blob_uploader=uploader)
+    value = "data:application/pdf;name=report.pdf;base64," + "A" * 200
+
+    assert config.mask(key, value) == "https://storage.example.com/blob"
+    assert len(uploader.uploads) == 1
+    assert uploader.uploads[0].mime_type == "application/pdf"
+
+
 @pytest.mark.parametrize("lazy", [False, True])
 @pytest.mark.parametrize("key", _ALL_DOCUMENT_URL_KEYS)
 def test_oversized_document_url_falls_back_to_redaction(key: str, lazy: bool) -> None:
@@ -1237,3 +1374,29 @@ def test_document_rules_leave_images_unchanged() -> None:
     assert config.mask(image_key, oversized_image) == "https://storage.example.com/blob"
     assert len(uploader.uploads) == 1
     assert config.mask(image_key, non_image_data_uri) == non_image_data_uri
+
+
+class _CallableStr(str):
+    """A ``str`` that is also callable, like LangChain's ``message.text`` (``TextAccessor``),
+    whose call is deprecated."""
+
+    def __call__(self) -> str:
+        raise AssertionError("a callable str must not be evaluated as a lazy value")
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        SpanAttributes.OUTPUT_VALUE,
+        f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.message.contents.0."
+        f"{MessageContentAttributes.MESSAGE_CONTENT_IMAGE}.{ImageAttributes.IMAGE_URL}",
+        _message_document_key(SpanAttributes.LLM_INPUT_MESSAGES, DocumentAttributes.DOCUMENT_URL),
+    ],
+)
+def test_mask_does_not_call_callable_str(key: str) -> None:
+    value = _CallableStr("hello")
+    assert TraceConfig().mask(key, value) == "hello"
+
+
+def test_mask_still_evaluates_lazy_values() -> None:
+    assert TraceConfig().mask(SpanAttributes.OUTPUT_VALUE, lambda: "hello") == "hello"

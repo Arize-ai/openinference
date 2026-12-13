@@ -144,7 +144,7 @@ def _get_llm_token_counts(usage: Dict[str, Any]) -> Iterator[Tuple[str, Any]]:
         - Cache-specific token details
     """
     prompt_tokens = sum(
-        usage.get(key, 0)
+        usage.get(key) or 0
         for key in [
             "input_tokens",
             "cache_creation_input_tokens",
@@ -156,6 +156,8 @@ def _get_llm_token_counts(usage: Dict[str, Any]) -> Iterator[Tuple[str, Any]]:
 
     if usage.get("output_tokens"):
         yield LLM_TOKEN_COUNT_COMPLETION, usage.get("output_tokens")
+    if total_tokens := prompt_tokens + (usage.get("output_tokens") or 0):
+        yield LLM_TOKEN_COUNT_TOTAL, total_tokens
     if usage.get("cache_read_input_tokens"):
         yield LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ, usage.get("cache_read_input_tokens")
     if usage.get("cache_creation_input_tokens"):

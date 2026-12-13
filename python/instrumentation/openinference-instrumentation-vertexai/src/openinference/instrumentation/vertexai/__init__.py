@@ -1,7 +1,9 @@
 import logging
 from typing import Any, Collection
 
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
+from opentelemetry.instrumentation.instrumentor import (  # type: ignore[attr-defined,import-untyped,unused-ignore]
+    BaseInstrumentor,
+)
 from opentelemetry.trace import get_tracer, get_tracer_provider
 from wrapt import wrap_function_wrapper
 
@@ -14,7 +16,7 @@ logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
 
-class VertexAIInstrumentor(BaseInstrumentor):  # type: ignore
+class VertexAIInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
     """
     An instrumentor for `google-cloud-aiplatform` or the `vertexai` SDK
     """
