@@ -486,6 +486,12 @@ def test_plain_text_message_attributes(text: str) -> None:
             OpenInferenceLLMSystemValues.OPENAI.value,
             id="gen-ai-system-wins-over-provider-name",
         ),
+        pytest.param(
+            {"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "get_weather"},
+            OpenInferenceSpanKindValues.TOOL.value,
+            None,
+            id="tool-execution",
+        ),
     ],
 )
 def test_span_kind_and_system_from_either_key(
