@@ -801,7 +801,9 @@ _REASONING_STREAM_EVENTS: List[Dict[str, Any]] = [
 ]
 
 
-def _reasoning_client() -> "cohere.ClientV2":
+def _reasoning_client(
+    stream_events: Sequence[Dict[str, Any]] = _REASONING_STREAM_EVENTS,
+) -> "cohere.ClientV2":
     """A real client whose transport answers the way a reasoning model does.
 
     Reasoning models (thinking is on by default) return a `thinking` block ahead of
@@ -811,8 +813,7 @@ def _reasoning_client() -> "cohere.ClientV2":
     def handler(request: httpx.Request) -> httpx.Response:
         if json.loads(request.content).get("stream"):
             body = "".join(
-                f"event: {event['type']}\ndata: {json.dumps(event)}\n\n"
-                for event in _REASONING_STREAM_EVENTS
+                f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in stream_events
             )
             return httpx.Response(
                 200, headers={"content-type": "text/event-stream"}, content=body.encode()
@@ -897,6 +898,79 @@ def test_chat_stream_records_thinking_as_reasoning_content(
     }
     assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 20
     assert attrs[SpanAttributes.LLM_TOKEN_COUNT_COMPLETION] == 45
+
+
+def test_chat_stream_records_thinking_before_tool_calls(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """A reasoning model that answers with a tool call streams thinking and no text block."""
+    stream_events: List[Dict[str, Any]] = [
+        *_REASONING_STREAM_EVENTS[:5],
+        {
+            "type": "tool-plan-delta",
+            "delta": {"message": {"tool_plan": "I will look up the weather."}},
+        },
+        {
+            "type": "tool-call-start",
+            "index": 0,
+            "delta": {
+                "message": {
+                    "tool_calls": {
+                        "id": "call-1",
+                        "type": "function",
+                        "function": {"name": "get_current_weather", "arguments": ""},
+                    }
+                }
+            },
+        },
+        {
+            "type": "tool-call-delta",
+            "index": 0,
+            "delta": {"message": {"tool_calls": {"function": {"arguments": '{"city": "Paris"}'}}}},
+        },
+        {"type": "tool-call-end", "index": 0},
+        {
+            "type": "message-end",
+            "delta": {"finish_reason": "TOOL_CALL", "usage": _REASONING_USAGE},
+        },
+    ]
+    events = list(
+        _reasoning_client(stream_events).chat_stream(
+            model="command-a-reasoning-08-2025",
+            messages=[_user_message("What is the weather in Paris?")],
+        )
+    )
+    assert len(events) == len(stream_events)
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    message = f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0"
+    contents = f"{message}.{MessageAttributes.MESSAGE_CONTENTS}"
+    assert attrs[f"{contents}.0.{MessageContentAttributes.MESSAGE_CONTENT_TYPE}"] == "reasoning"
+    assert (
+        attrs[f"{contents}.0.{MessageContentAttributes.MESSAGE_CONTENT_TEXT}"]
+        == "The user asks for 2 + 2. That is 4."
+    )
+    assert f"{contents}.1.{MessageContentAttributes.MESSAGE_CONTENT_TYPE}" not in attrs
+    assert f"{message}.{MessageAttributes.MESSAGE_CONTENT}" not in attrs
+    tool_call = f"{message}.{MessageAttributes.MESSAGE_TOOL_CALLS}.0"
+    assert attrs[f"{tool_call}.{ToolCallAttributes.TOOL_CALL_ID}"] == "call-1"
+    assert (
+        attrs[f"{tool_call}.{ToolCallAttributes.TOOL_CALL_FUNCTION_NAME}"] == "get_current_weather"
+    )
+    assert attrs[SpanAttributes.LLM_FINISH_REASON] == "TOOL_CALL"
+    assert json.loads(str(attrs[SpanAttributes.OUTPUT_VALUE])) == {
+        "role": "assistant",
+        "content": [{"type": "thinking", "thinking": "The user asks for 2 + 2. That is 4."}],
+        "tool_plan": "I will look up the weather.",
+        "tool_calls": [
+            {
+                "id": "call-1",
+                "type": "function",
+                "function": {"name": "get_current_weather", "arguments": '{"city": "Paris"}'},
+            }
+        ],
+    }
 
 
 def test_chat_stream_span_is_open_until_consumed(
