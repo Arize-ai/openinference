@@ -88,8 +88,14 @@ def _is_chain_span(attrs: Dict[str, Any]) -> bool:
     return False
 
 
+# Model calls. OpenLIT also writes gen_ai.tool.name on these spans when the reply has tool calls.
+_LLM_OPERATION_NAMES = frozenset({"chat", "text_completion"})
+
+
 def _is_tool_span(attrs: dict[str, Any]) -> bool:
     operation_name = attrs.get("gen_ai.operation.name")
+    if operation_name in _LLM_OPERATION_NAMES:
+        return False
     tool_name = attrs.get("gen_ai.tool.name")
     return operation_name == "execute_tool" or tool_name is not None
 
