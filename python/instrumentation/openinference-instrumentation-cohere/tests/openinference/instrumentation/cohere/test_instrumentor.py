@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Sequence, cast
 
 import cohere
+import httpx
 import pytest
 from cohere.core.request_options import RequestOptions
 from cohere.types import (
@@ -50,6 +51,7 @@ from openinference.semconv.trace import (
     DocumentAttributes,
     EmbeddingAttributes,
     MessageAttributes,
+    MessageContentAttributes,
     OpenInferenceSpanKindValues,
     RerankerAttributes,
     SpanAttributes,
@@ -760,6 +762,141 @@ def test_chat_stream_records_cached_prompt_tokens(
     attrs = dict(span.attributes or {})
     assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 26
     assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] == 16
+
+
+_REASONING_USAGE = {
+    "billed_units": {"input_tokens": 12, "output_tokens": 40},
+    "tokens": {"input_tokens": 20, "output_tokens": 45},
+}
+_REASONING_STREAM_EVENTS: List[Dict[str, Any]] = [
+    {"id": "c-2", "type": "message-start", "delta": {"message": {"role": "assistant"}}},
+    {
+        "type": "content-start",
+        "index": 0,
+        "delta": {"message": {"content": {"type": "thinking", "thinking": ""}}},
+    },
+    {
+        "type": "content-delta",
+        "index": 0,
+        "delta": {"message": {"content": {"thinking": "The user asks for 2 + 2. "}}},
+    },
+    {
+        "type": "content-delta",
+        "index": 0,
+        "delta": {"message": {"content": {"thinking": "That is 4."}}},
+    },
+    {"type": "content-end", "index": 0},
+    {
+        "type": "content-start",
+        "index": 1,
+        "delta": {"message": {"content": {"type": "text", "text": ""}}},
+    },
+    {"type": "content-delta", "index": 1, "delta": {"message": {"content": {"text": "2 + 2 "}}}},
+    {"type": "content-delta", "index": 1, "delta": {"message": {"content": {"text": "is 4."}}}},
+    {"type": "content-end", "index": 1},
+    {
+        "type": "message-end",
+        "delta": {"finish_reason": "COMPLETE", "usage": _REASONING_USAGE},
+    },
+]
+
+
+def _reasoning_client() -> "cohere.ClientV2":
+    """A real client whose transport answers the way a reasoning model does.
+
+    Reasoning models (thinking is on by default) return a `thinking` block ahead of
+    the `text` block, and stream it as `content-delta` events carrying `thinking`.
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content).get("stream"):
+            body = "".join(
+                f"event: {event['type']}\ndata: {json.dumps(event)}\n\n"
+                for event in _REASONING_STREAM_EVENTS
+            )
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=body.encode()
+            )
+        return httpx.Response(
+            200,
+            json={
+                "id": "c-2",
+                "finish_reason": "COMPLETE",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "thinking", "thinking": "The user asks for 2 + 2. That is 4."},
+                        {"type": "text", "text": "2 + 2 is 4."},
+                    ],
+                },
+                "usage": _REASONING_USAGE,
+            },
+        )
+
+    return cohere.ClientV2(
+        api_key="fake-key",
+        httpx_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+
+def _assert_reasoning_then_text(attrs: Dict[str, Any]) -> None:
+    message = f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0"
+    assert attrs[f"{message}.{MessageAttributes.MESSAGE_ROLE}"] == "assistant"
+    contents = f"{message}.{MessageAttributes.MESSAGE_CONTENTS}"
+    assert attrs[f"{contents}.0.{MessageContentAttributes.MESSAGE_CONTENT_TYPE}"] == "reasoning"
+    assert (
+        attrs[f"{contents}.0.{MessageContentAttributes.MESSAGE_CONTENT_TEXT}"]
+        == "The user asks for 2 + 2. That is 4."
+    )
+    assert attrs[f"{contents}.1.{MessageContentAttributes.MESSAGE_CONTENT_TYPE}"] == "text"
+    assert attrs[f"{contents}.1.{MessageContentAttributes.MESSAGE_CONTENT_TEXT}"] == "2 + 2 is 4."
+    # The answer is not also recorded as plain content beside the ordered items.
+    assert f"{message}.{MessageAttributes.MESSAGE_CONTENT}" not in attrs
+
+
+def test_chat_records_thinking_as_reasoning_content(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    response = _reasoning_client().chat(
+        model="command-a-reasoning-08-2025",
+        messages=[_user_message("What is 2 + 2?")],
+    )
+    assert [item.type for item in response.message.content or []] == ["thinking", "text"]
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert span.name == "ClientV2.chat"
+    _assert_reasoning_then_text(attrs)
+    assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 20
+    assert attrs[SpanAttributes.LLM_TOKEN_COUNT_COMPLETION] == 45
+
+
+def test_chat_stream_records_thinking_as_reasoning_content(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    events = list(
+        _reasoning_client().chat_stream(
+            model="command-a-reasoning-08-2025",
+            messages=[_user_message("What is 2 + 2?")],
+        )
+    )
+    assert len(events) == len(_REASONING_STREAM_EVENTS)
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert span.name == "ClientV2.chat_stream"
+    _assert_reasoning_then_text(attrs)
+    assert attrs[SpanAttributes.LLM_FINISH_REASON] == "COMPLETE"
+    assert attrs[SpanAttributes.OUTPUT_MIME_TYPE] == "application/json"
+    assert json.loads(str(attrs[SpanAttributes.OUTPUT_VALUE])) == {
+        "role": "assistant",
+        "content": [
+            {"type": "thinking", "thinking": "The user asks for 2 + 2. That is 4."},
+            {"type": "text", "text": "2 + 2 is 4."},
+        ],
+    }
+    assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 20
+    assert attrs[SpanAttributes.LLM_TOKEN_COUNT_COMPLETION] == 45
 
 
 def test_chat_stream_span_is_open_until_consumed(
