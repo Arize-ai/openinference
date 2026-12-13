@@ -1,0 +1,31 @@
+interactions:
+- request:
+    body: '{"messages": [{"role": "user", "content": [{"type": "text", "text": "What''s
+      the current weather in Las Vegas?"}]}, {"role": "assistant", "tool_calls": [{"id":
+      "call_abc123", "type": "function", "function": {"arguments": "{\"location_name\":
+      \"Las Vegas\"}", "name": "OpenMeteoTool"}}]}, {"tool_call_id": "call_abc123",
+      "role": "tool", "name": "OpenMeteoTool", "content": "{\"temperature\": 30}"}],
+      "model": "gpt-4o-mini", "max_tokens": 20, "temperature": 0.0}'
+    headers:
+      accept:
+      - application/json
+      content-type:
+      - application/json
+      host:
+      - api.openai.com
+    method: POST
+    uri: https://api.openai.com/v1/chat/completions
+  response:
+    body:
+      string: '{"id": "chatcmpl-test", "object": "chat.completion", "created": 1765497600,
+        "model": "gpt-4o-mini-2024-07-18", "choices": [{"index": 0, "message": {"role":
+        "assistant", "content": "It is 30 degrees Celsius in Las Vegas.", "refusal":
+        null}, "logprobs": null, "finish_reason": "stop"}], "usage": {"prompt_tokens":
+        47, "completion_tokens": 11, "total_tokens": 58}}'
+    headers:
+      Content-Type:
+      - application/json
+    status:
+      code: 200
+      message: OK
+version: 1

@@ -3,7 +3,14 @@ from typing import Any
 import pytest
 from beeai_framework.adapters.anthropic import AnthropicChatModel
 from beeai_framework.adapters.openai import OpenAIChatModel
-from beeai_framework.backend import SystemMessage, UserMessage
+from beeai_framework.backend import (
+    AssistantMessage,
+    MessageToolCallContent,
+    MessageToolResultContent,
+    SystemMessage,
+    ToolMessage,
+    UserMessage,
+)
 from beeai_framework.tools.search.duckduckgo import DuckDuckGoSearchTool
 from beeai_framework.tools.weather import OpenMeteoTool
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
@@ -190,6 +197,63 @@ async def test_llm_records_prompt_cache_token_counts(
 
 @pytest.mark.vcr
 @pytest.mark.asyncio
+async def test_llm_with_tool_result_message(
+    in_memory_span_exporter: InMemorySpanExporter,
+    openai_api_key: str,
+) -> None:
+    llm = OpenAIChatModel(model_id="gpt-4o-mini")
+    await llm.run(
+        [
+            UserMessage("What's the current weather in Las Vegas?"),
+            AssistantMessage(
+                MessageToolCallContent(
+                    id="call_abc123",
+                    tool_name="OpenMeteoTool",
+                    args='{"location_name": "Las Vegas"}',
+                )
+            ),
+            # BeeAI agents add each tool result to their memory as a ToolMessage like this
+            ToolMessage(
+                MessageToolResultContent(
+                    result='{"temperature": 30}',
+                    tool_name="OpenMeteoTool",
+                    tool_call_id="call_abc123",
+                )
+            ),
+        ],
+        stream=False,
+        max_tokens=20,
+    )
+    spans = list(in_memory_span_exporter.get_finished_spans())
+    assert len(spans) == 1
+    attrs: dict[str, Any] = dict(spans[0].attributes or {})
+    input_message_attrs = {
+        key: value for key, value in attrs.items() if key.startswith(f"{LLM_INPUT_MESSAGES}.")
+    }
+    user_msg = f"{LLM_INPUT_MESSAGES}.0"
+    assistant_msg = f"{LLM_INPUT_MESSAGES}.1"
+    tool_msg = f"{LLM_INPUT_MESSAGES}.2"
+    assert input_message_attrs == {
+        f"{user_msg}.{MESSAGE_ROLE}": "user",
+        f"{user_msg}.{MESSAGE_CONTENTS}.0.{MESSAGE_CONTENT_TYPE}": "text",
+        f"{user_msg}.{MESSAGE_CONTENTS}.0.{MESSAGE_CONTENT_TEXT}": (
+            "What's the current weather in Las Vegas?"
+        ),
+        f"{assistant_msg}.{MESSAGE_ROLE}": "assistant",
+        f"{assistant_msg}.{MESSAGE_TOOL_CALLS}.0.{ToolCallAttributes.TOOL_CALL_ID}": "call_abc123",
+        f"{assistant_msg}.{MESSAGE_TOOL_CALLS}.0.{TOOL_CALL_FUNCTION_NAME}": "OpenMeteoTool",
+        f"{assistant_msg}.{MESSAGE_TOOL_CALLS}.0.{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}": (
+            '{"location_name": "Las Vegas"}'
+        ),
+        f"{tool_msg}.{MESSAGE_ROLE}": "tool",
+        f"{tool_msg}.{MESSAGE_TOOL_CALL_ID}": "call_abc123",
+        f"{tool_msg}.{MESSAGE_CONTENTS}.0.{MESSAGE_CONTENT_TYPE}": "text",
+        f"{tool_msg}.{MESSAGE_CONTENTS}.0.{MESSAGE_CONTENT_TEXT}": '{"temperature": 30}',
+    }
+
+
+@pytest.mark.vcr
+@pytest.mark.asyncio
 async def test_agent(
     in_memory_span_exporter: InMemorySpanExporter,
     openai_api_key: str,
@@ -302,6 +366,7 @@ MESSAGE_CONTENT = MessageAttributes.MESSAGE_CONTENT
 MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON = MessageAttributes.MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON
 MESSAGE_FUNCTION_CALL_NAME = MessageAttributes.MESSAGE_FUNCTION_CALL_NAME
 MESSAGE_ROLE = MessageAttributes.MESSAGE_ROLE
+MESSAGE_TOOL_CALL_ID = MessageAttributes.MESSAGE_TOOL_CALL_ID
 MESSAGE_TOOL_CALLS = MessageAttributes.MESSAGE_TOOL_CALLS
 MESSAGE_CONTENTS = MessageAttributes.MESSAGE_CONTENTS
 MESSAGE_CONTENT_TEXT = MessageContentAttributes.MESSAGE_CONTENT_TEXT

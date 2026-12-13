@@ -223,7 +223,6 @@ def _process_messages(
                             }
                             if isinstance(content, MessageImageContent)
                             else {
-                                MessageAttributes.MESSAGE_TOOL_CALL_ID: content.tool_call_id,
                                 MessageContentAttributes.MESSAGE_CONTENT_TYPE: "text",
                                 MessageContentAttributes.MESSAGE_CONTENT_TEXT: stringify(
                                     content.result, pretty=True
@@ -239,6 +238,11 @@ def _process_messages(
             )
         )
         # )
+
+        # A tool result is linked to its tool call on the message, not on a content item.
+        if tool_results := msg.get_by_type(MessageToolResultContent):
+            tool_call_id_key = f"{prefix}{i}.{MessageAttributes.MESSAGE_TOOL_CALL_ID}"
+            output[tool_call_id_key] = tool_results[0].tool_call_id
 
         tool_calls: list[dict[str, Any]] = [
             {
