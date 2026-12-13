@@ -492,6 +492,16 @@ def test_plain_text_message_attributes(text: str) -> None:
             None,
             id="tool-execution",
         ),
+        pytest.param(
+            {
+                "gen_ai.provider.name": "ollama",
+                "gen_ai.operation.name": "text_completion",
+                "gen_ai.tool.name": "get_weather",
+            },
+            OpenInferenceSpanKindValues.LLM.value,
+            None,
+            id="text-completion-with-tool-name",
+        ),
     ],
 )
 def test_span_kind_and_system_from_either_key(
