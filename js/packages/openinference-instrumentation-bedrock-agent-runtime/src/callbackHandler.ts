@@ -37,22 +37,51 @@ export class CallbackHandler {
   consumeTrace(trace: Record<string, unknown>) {
     this.traceAggregator.collect(trace);
   }
+
+  /**
+   * Ends the span once the stream has been read to its end, with status OK.
+   */
   onComplete(): void {
-    const finalOutput = this.outputChunks.join("");
-    new SpanCreator(this.oiTracer).createSpans({
-      parentSpan: this.span,
-      traceNode: this.traceAggregator.rootNode,
-    });
-    this.span.setAttributes({
-      [SemanticConventions.OUTPUT_VALUE]: finalOutput,
-      [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.TEXT,
-      [`${SemanticConventions.LLM_OUTPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_ROLE}`]:
-        "assistant",
-      [`${SemanticConventions.LLM_OUTPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_CONTENT}`]:
-        finalOutput,
-    });
-    this.span.setStatus({ code: SpanStatusCode.OK });
-    this.span.end();
+    this.finish({ isComplete: true });
+  }
+
+  /**
+   * Ends the span when the caller stops reading the stream before its end, for example
+   * with `break`. The span keeps the output and the agent trace spans read so far, and its
+   * status stays UNSET, because the output may be incomplete.
+   */
+  onEarlyExit(): void {
+    this.finish({ isComplete: false });
+  }
+
+  /**
+   * Creates the agent trace spans, records the output read so far on the span and ends it.
+   * The span ends even if building the trace spans or the output attributes fails.
+   * @param params.isComplete - Whether the stream was read to its end; only then is the status set to OK
+   */
+  private finish({ isComplete }: { isComplete: boolean }): void {
+    try {
+      const finalOutput = this.outputChunks.join("");
+      new SpanCreator(this.oiTracer).createSpans({
+        parentSpan: this.span,
+        traceNode: this.traceAggregator.rootNode,
+      });
+      this.span.setAttributes({
+        [SemanticConventions.OUTPUT_VALUE]: finalOutput,
+        [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.TEXT,
+        [`${SemanticConventions.LLM_OUTPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_ROLE}`]:
+          "assistant",
+        [`${SemanticConventions.LLM_OUTPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_CONTENT}`]:
+          finalOutput,
+      });
+    } catch (error: unknown) {
+      diag.debug("Error in CallbackHandler finish:", error);
+    } finally {
+      if (isComplete) {
+        this.span.setStatus({ code: SpanStatusCode.OK });
+      }
+      this.span.end();
+    }
   }
 
   onError(error: unknown): void {
@@ -77,6 +106,7 @@ export class CallbackHandler {
  *
  * - handleCitation: Collects citation objects as they are received.
  * - onComplete: Sets output and citation attributes on the span and ends it.
+ * - onEarlyExit: Does the same without setting a status, when the caller stops reading early.
  * - onError: Records exceptions and sets error status on the span.
  */
 export class RagCallbackHandler {
@@ -102,16 +132,40 @@ export class RagCallbackHandler {
       this.citations.push(citation);
     }
   }
+
+  /**
+   * Ends the span once the stream has been read to its end, with status OK.
+   */
   onComplete(): void {
+    this.finish({ isComplete: true });
+  }
+
+  /**
+   * Ends the span when the caller stops reading the stream before its end, for example
+   * with `break`. The span keeps the output and citations read so far, and its status
+   * stays UNSET, because the output may be incomplete.
+   */
+  onEarlyExit(): void {
+    this.finish({ isComplete: false });
+  }
+
+  /**
+   * Records the output and citations read so far on the span and ends it.
+   * The span ends even if building the attributes fails.
+   * @param params.isComplete - Whether the stream was read to its end; only then is the status set to OK
+   */
+  private finish({ isComplete }: { isComplete: boolean }): void {
     try {
       this.span.setAttributes({
         ...getOutputAttributes(this.output),
         ...extractRetrievedReferencesAttributes(this.citations),
       });
     } catch (error: unknown) {
-      diag.debug("Error in onComplete callback:", error);
+      diag.debug("Error in RagCallbackHandler finish:", error);
     } finally {
-      this.span.setStatus({ code: SpanStatusCode.OK });
+      if (isComplete) {
+        this.span.setStatus({ code: SpanStatusCode.OK });
+      }
       this.span.end();
     }
   }
