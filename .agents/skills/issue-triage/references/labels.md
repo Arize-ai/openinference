@@ -120,6 +120,19 @@ issue.
 `size:S`, `size:M`, `size:L` on issues. `size:XS`, `size:XL`, `size:XXL` are
 the PR bot's and never go on issues.
 
+## Priority (with stage 5)
+
+One per `bug`, `enhancement`, `documentation` and `cleanup` issue, graded by
+SKILL.md → Priority. Triage adds one only to an issue that has none and
+isn't waiting on `needs information`, and never
+changes or removes one, since a maintainer may have set it.
+
+| Label | Means |
+| --- | --- |
+| `priority: high` | Urgent: production breakage, data loss, security, or a blocked customer |
+| `priority: medium` | Normal queue work: users are affected, but a workaround or narrow reach keeps it from being urgent |
+| `priority: low` | Nice to have; no one is waiting on it |
+
 ## Status and process — read, never write
 
 These describe state a maintainer or a bot owns. The stages read them (a
@@ -134,7 +147,6 @@ duplicate of an older open one; the sweep never does.
 | `blocked` | Not startable. Stage 8 treats a `Blocked by #NNNN` line in prose the same way |
 | `stale`, `duplicate`, `wontfix`, `invalid`, `cannot reproduce` | Not a candidate for any gate |
 | `needs attention` | A person must respond. Independent of triage |
-| `priority: high`, `priority: low` | Maintainer prioritisation |
 | `customer request` | Raised for an Arize or Phoenix customer |
 | `help wanted` | Maintainers welcome outside help; not itself a gate |
 | `triage` | Needs triage **and** drives the Slack digest — see SKILL.md → Finishing an issue |
