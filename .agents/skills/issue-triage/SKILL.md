@@ -469,7 +469,9 @@ support thread gets none.
 | `priority: medium` | Wrong or missing span data on a commonly used path of a maintained instrumentor while the application itself is unaffected. A problem that would be high but has a workaround or a narrow reach, such as a crash only in an edge-case configuration or with an old upstream version. An enhancement many users of a popular package would use: an attribute the semantic conventions define but the instrumentor drops, support for a new upstream API, a parity gap between Python and JS, a new instrumentor for a widely used library |
 | `priority: low` | Everything nobody is waiting on: wrong span data in an edge-case configuration, a rarely used package or an old upstream version, cosmetic span naming, a nice-to-have option, docs polish, internal cleanup |
 
-When torn between two levels, pick the lower and say what would raise it. An
+Hold the priority while the issue is `needs information`: the grade needs
+the facts the reporter still owes, and once set it is never changed. When
+torn between two levels, pick the lower and say what would raise it. An
 issue that already carries a `priority: *` label keeps it, since a maintainer
 may have set it: never add a second, change or remove one. Report a
 disagreement instead.

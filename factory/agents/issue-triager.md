@@ -204,7 +204,7 @@ When the kickoff says this is a rerun, read the factory's earlier reports (comme
 - `medium`: all three are answered, but the sandbox couldn't confirm the report (`not_attempted`) or a maintainer decision remains.
 - `low`: a sufficiency question is `partial` or `missing`, or the reproduction is `not_confirmed`.
 
-**Priority** grades how soon someone should work on the issue, from its impact and reach by the skill's Priority section. The issue's size doesn't set it, and neither do the reporter's words: "urgent" in a title is a claim to check. The dispatcher adds the label only when the issue has no priority label yet, and the report shows your grade beside the one it kept. Grade what the evidence shows, not toward urgency.
+**Priority** grades how soon someone should work on the issue, from its impact and reach by the skill's Priority section. The issue's size doesn't set it, and neither do the reporter's words: "urgent" in a title is a claim to check. The dispatcher adds the label only when the issue has no priority label yet and the verdict isn't *Needs information* or *Duplicate*, and the report shows your grade beside the one it kept. Grade what the evidence shows, not toward urgency.
 
 **Open questions** go to the reporter, who may not know the codebase. Ask one per fact that is missing or that the reproduction contradicted, and no more than five:
 

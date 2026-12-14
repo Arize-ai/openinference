@@ -134,3 +134,16 @@ def test_the_report_shows_the_priority_after_the_type(bug_submission: dict[str, 
         "| Priority | `medium`: Streamed chat spans lose the model name, which every streaming "
         "user hits. |"
     )
+
+
+@pytest.mark.parametrize("verdict", ["needs-information", "duplicate"])
+def test_an_issue_still_waiting_on_facts_gets_no_priority(
+    bug_submission: dict[str, Any], verdict: str
+) -> None:
+    issue = issue_with_labels("bug")
+
+    labels_added, _ = triage.plan_label_changes(
+        issue=issue, submission=bug_submission, verdict=verdict
+    )
+
+    assert "priority: medium" not in labels_added

@@ -80,6 +80,9 @@ TRIAGE_LABEL_PATTERN = re.compile(
 CANDIDATE_SIZE_LABELS = {"size:S", "size:M"}
 PRIORITY_LABELS = {"high": "priority: high", "medium": "priority: medium", "low": "priority: low"}
 PRIORITY_LEVELS = (*PRIORITY_LABELS, "none")
+# A priority graded while the reporter still owes facts would stick, since a rerun keeps any
+# priority label it finds, so only these verdicts get one.
+PRIORITY_VERDICTS = ("ready", "needs-maintainer")
 SUBMISSION_FIELD_TYPES = {
     "issue_type": str,
     "labels": list,
@@ -771,13 +774,17 @@ def plan_label_changes(
     """Return the labels to add and to remove, before the factory-candidate decision.
 
     Triage removes only a type label another type replaces and a `needs information` that no
-    longer holds, and adds a priority only to an issue that has none, so it never undoes what a
+    longer holds, and adds a priority only to a graded issue that has none, so it never undoes what a
     maintainer set.
     """
     current_label_names = {label["name"] for label in issue["labels"]}
     wanted_label_names = set(submission["labels"])
     priority_level = submission["priority"]["level"]
-    if priority_level != "none" and not any(map(is_priority_label, current_label_names)):
+    if (
+        verdict in PRIORITY_VERDICTS
+        and priority_level != "none"
+        and not any(map(is_priority_label, current_label_names))
+    ):
         wanted_label_names.add(PRIORITY_LABELS[priority_level])
     if verdict == "needs-information":
         wanted_label_names.add(NEEDS_INFORMATION_LABEL)
@@ -1110,7 +1117,7 @@ def format_report(
     )
     priority_rows = (
         []
-        if submission["priority"]["level"] == "none"
+        if verdict not in PRIORITY_VERDICTS or submission["priority"]["level"] == "none"
         else [f"| Priority | {format_priority_result(issue=issue, submission=submission)} |"]
     )
     lines += [

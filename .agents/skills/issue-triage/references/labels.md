@@ -123,7 +123,8 @@ the PR bot's and never go on issues.
 ## Priority (with stage 5)
 
 One per `bug`, `enhancement`, `documentation` and `cleanup` issue, graded by
-SKILL.md → Priority. Triage adds one only to an issue that has none, and never
+SKILL.md → Priority. Triage adds one only to an issue that has none and
+isn't waiting on `needs information`, and never
 changes or removes one, since a maintainer may have set it.
 
 | Label | Means |
