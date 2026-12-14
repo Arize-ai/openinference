@@ -226,6 +226,13 @@ describe("BedrockAgentInstrumentation Trace Collector Integration - agent attrib
       );
     });
     expect(toolSpans.length).toBe(2);
+    // The invocation metadata of the code interpreter is kept, not replaced by the trace metadata
+    toolSpans.forEach((span) => {
+      expect(JSON.parse(String(span.attributes[SemanticConventions.METADATA]))).toEqual({
+        invocation_type: "code_execution",
+        execution_context: {},
+      });
+    });
     const agentSpans = spans.filter((span) => {
       return (
         span.attributes[SemanticConventions.OPENINFERENCE_SPAN_KIND] === OpenInferenceSpanKind.AGENT
@@ -278,6 +285,9 @@ describe("BedrockAgentInstrumentation Trace Collector Integration - agent attrib
     });
     expect(retrieverSpan).toBeDefined();
     expect(retrieverSpan?.name).toBe("knowledge_base");
+    expect(
+      JSON.parse(String(retrieverSpan?.attributes[SemanticConventions.METADATA])),
+    ).toMatchObject({ invocation_type: "knowledge_base_lookup", knowledge_base_id: "SSGLURQ9A5" });
     const agentSpan = spans.find((span) => {
       return (
         span.attributes[SemanticConventions.OPENINFERENCE_SPAN_KIND] === OpenInferenceSpanKind.AGENT
@@ -430,6 +440,18 @@ describe("BedrockAgentInstrumentation Trace Collector Integration - agent attrib
       expect(
         span.name === "bedrock.invoke_agent" || /agent_collaborator\[.*?\]/.test(span.name),
       ).toBe(true);
+    });
+    // The collaborator's invocation input and output metadata are merged with the trace metadata
+    const collaboratorSpans = agentSpans.filter((span) => span.name !== "bedrock.invoke_agent");
+    expect(collaboratorSpans.length).toBe(3);
+    collaboratorSpans.forEach((span) => {
+      expect(JSON.parse(String(span.attributes[SemanticConventions.METADATA]))).toMatchObject({
+        invocation_type: "agent_collaborator_invocation",
+        agent_collaborator_name: span.name.slice("agent_collaborator[".length, -1),
+        input_type: "TEXT",
+        output_type: "TEXT",
+        clientRequestId: expect.any(String),
+      });
     });
     const chainSpans = spans.filter((span) => {
       return (
