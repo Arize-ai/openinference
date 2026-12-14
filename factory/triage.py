@@ -1230,6 +1230,7 @@ def run_start(*, args: argparse.Namespace) -> None:
         CANDIDATE_LABEL,
         NEEDS_INFORMATION_LABEL,
         DUPLICATE_LABEL,
+        *PRIORITY_LABELS.values(),
     } - read_repo_label_names()
     if missing_label_names:
         raise SystemExit(
