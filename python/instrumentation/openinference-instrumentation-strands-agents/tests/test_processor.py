@@ -274,7 +274,7 @@ class TestStrandsAgentsToOpenInferenceProcessor:
         assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "TOOL"
         assert attributes.pop("graph.node.id") == "tool_weather_12345"
         assert attributes.pop(SpanAttributes.TOOL_NAME) == "weather"
-        assert attributes.pop("tool.call_id") == "call_1"
+        assert attributes.pop(SpanAttributes.TOOL_ID) == "call_1"
         assert json.loads(attributes.pop(SpanAttributes.TOOL_PARAMETERS)) == {"city": "Paris"}
         self._pop_all(
             attributes,
@@ -1468,7 +1468,7 @@ class TestLatestToolSpans:
         assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "TOOL"
         assert attributes.pop("graph.node.id") == "tool_weather_12345"
         assert attributes.pop(SpanAttributes.TOOL_NAME) == "weather"
-        assert attributes.pop("tool.call_id") == "call_1"
+        assert attributes.pop(SpanAttributes.TOOL_ID) == "call_1"
         assert json.loads(attributes.pop(SpanAttributes.TOOL_PARAMETERS)) == {"city": "Paris"}
         prefix = f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.message"
         assert attributes.pop(f"{prefix}.role") == "assistant"
@@ -1563,7 +1563,7 @@ class TestZeroArgumentToolSpans:
         assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "TOOL"
         assert attributes.pop("graph.node.id") == "tool_get_time_12345"
         assert attributes.pop(SpanAttributes.TOOL_NAME) == "get_time"
-        assert attributes.pop("tool.call_id") == "call_1"
+        assert attributes.pop(SpanAttributes.TOOL_ID) == "call_1"
         assert attributes.pop(SpanAttributes.TOOL_PARAMETERS) == "{}"
         prefix = f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.message"
         assert attributes.pop(f"{prefix}.role") == "assistant"
@@ -1832,7 +1832,7 @@ class TestTraceConfigMasking:
         assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "TOOL"
         assert attributes.pop("graph.node.id") == "tool_weather_12345"
         assert attributes.pop(SpanAttributes.TOOL_NAME) == "weather"
-        assert attributes.pop("tool.call_id") == "call_1"
+        assert attributes.pop(SpanAttributes.TOOL_ID) == "call_1"
         assert attributes.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
         assert attributes.pop(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
         assert json.loads(attributes.pop(SpanAttributes.METADATA)) == {
