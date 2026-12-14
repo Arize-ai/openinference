@@ -27,6 +27,7 @@ from agent_framework import tool
 from agent_framework.openai import OpenAIChatClient
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
 
 from openinference.semconv.trace import OpenInferenceSpanKindValues, SpanAttributes
 
@@ -506,6 +507,51 @@ async def test_agent_with_different_model(
     assert SpanAttributes.LLM_TOKEN_COUNT_PROMPT in attrs
     assert SpanAttributes.LLM_TOKEN_COUNT_COMPLETION in attrs
     assert SpanAttributes.LLM_TOKEN_COUNT_TOTAL in attrs
+
+
+def test_spans_from_other_tracers_are_left_unchanged(
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+) -> None:
+    """Spans that Agent Framework did not emit keep their kind, metadata and status."""
+    tracer = tracer_provider.get_tracer("my_app")
+    with tracer.start_as_current_span("lookup_weather") as span:
+        span.set_attribute(
+            SpanAttributes.OPENINFERENCE_SPAN_KIND, OpenInferenceSpanKindValues.TOOL.value
+        )
+        span.set_attribute(SpanAttributes.METADATA, '{"tenant": "acme"}')
+    with tracer.start_as_current_span("GET /health") as span:
+        span.set_attribute("http.request.method", "GET")
+
+    tool_span, http_span = in_memory_span_exporter.get_finished_spans()
+
+    assert dict(cast(dict, tool_span.attributes)) == {
+        SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.TOOL.value,
+        SpanAttributes.METADATA: '{"tenant": "acme"}',
+    }
+    assert tool_span.status.status_code == StatusCode.UNSET
+    assert dict(cast(dict, http_span.attributes)) == {"http.request.method": "GET"}
+    assert http_span.status.status_code == StatusCode.UNSET
+
+
+def test_spans_from_the_agent_framework_tracer_are_converted(
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+) -> None:
+    """Spans from the tracer Agent Framework uses are converted to OpenInference."""
+    tracer = tracer_provider.get_tracer("agent_framework")
+    with tracer.start_as_current_span("chat gpt-4o-mini") as span:
+        span.set_attribute("gen_ai.operation.name", "chat")
+        span.set_attribute("gen_ai.request.model", "gpt-4o-mini")
+
+    (llm_span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(cast(dict, llm_span.attributes))
+
+    assert (
+        attrs.get(SpanAttributes.OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.LLM.value
+    )
+    assert attrs.get(SpanAttributes.LLM_MODEL_NAME) == "gpt-4o-mini"
+    assert llm_span.status.status_code == StatusCode.OK
 
 
 # Helper function to find spans by kind
