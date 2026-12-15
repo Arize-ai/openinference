@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.9.3](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-agents-v2.9.2...python-openinference-instrumentation-openai-agents-v2.9.3) (2026-12-15)
+
+
+### Bug Fixes
+
+* **openai_agents:** handle new openai 3.68 response item and message types ([#4775](https://github.com/Arize-ai/openinference/issues/4775)) ([cc38772](https://github.com/Arize-ai/openinference/commit/cc38772ce9460c1a006e7e7dd3983e62bfe42df9))
+
 ## [2.9.2](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-agents-v2.9.1...python-openinference-instrumentation-openai-agents-v2.9.2) (2026-12-11)
 
 
