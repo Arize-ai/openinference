@@ -428,7 +428,9 @@ def _get_attributes_from_input(
                     prefix,
                 )
         elif item["type"] == "message":
-            yield from _get_attributes_from_message_param(item, prefix)
+            # openai 3.68.0 adds ResponseMediaUserMessageParam (role + content parts) to the
+            # message union; it is absent from older releases, so it can't be named here.
+            yield from _get_attributes_from_message_param(item, prefix)  # type: ignore[arg-type,unused-ignore]
         elif item["type"] == "file_search_call":
             yield f"{prefix}{MESSAGE_ROLE}", "assistant"
             yield from _get_attributes_from_response_file_search_tool_call(
@@ -526,6 +528,30 @@ def _get_attributes_from_input(
             continue
         elif item["type"] == "configuration_update":
             # TODO: Handle configuration update
+            continue
+        elif item["type"] == "reasoning_deadline":
+            # TODO: Handle reasoning deadline
+            continue
+        elif item["type"] == "current_time_reminder":
+            # TODO: Handle current time reminder
+            continue
+        elif item["type"] == "clock_call":
+            # TODO: Handle clock call
+            continue
+        elif item["type"] == "clock_call_output":
+            # TODO: Handle clock call output
+            continue
+        elif item["type"] == "video_metadata_call":
+            # TODO: Handle video metadata call
+            continue
+        elif item["type"] == "video_metadata_call_output":
+            # TODO: Handle video metadata call output
+            continue
+        elif item["type"] == "video_read_call":
+            # TODO: Handle video read call
+            continue
+        elif item["type"] == "video_read_call_output":
+            # TODO: Handle video read call output
             continue
         elif TYPE_CHECKING and item["type"] is not None:
             assert_never(item["type"])
@@ -1161,6 +1187,22 @@ def _get_attributes_from_response_output(
         elif item.type == "program":
             ...  # TODO
         elif item.type == "program_output":
+            ...  # TODO
+        elif item.type == "reasoning_deadline":
+            ...  # TODO
+        elif item.type == "current_time_reminder":
+            ...  # TODO
+        elif item.type == "clock_call":
+            ...  # TODO
+        elif item.type == "clock_call_output":
+            ...  # TODO
+        elif item.type == "video_metadata_call":
+            ...  # TODO
+        elif item.type == "video_metadata_call_output":
+            ...  # TODO
+        elif item.type == "video_read_call":
+            ...  # TODO
+        elif item.type == "video_read_call_output":
             ...  # TODO
         elif TYPE_CHECKING:
             assert_never(item)
