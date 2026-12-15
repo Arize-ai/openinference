@@ -1,6 +1,9 @@
 from typing import Any
 
 import pytest
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage, HumanMessage
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from openinference.instrumentation.langchain._tracer import (
     _is_lc_usage_metadata,
@@ -61,6 +64,66 @@ from openinference.semconv.trace import SpanAttributes
             },
             True,
             id="bedrock_invokemodel",
+        ),
+        pytest.param(
+            {
+                "input_tokens": 9003,
+                "output_tokens": 5,
+                "total_tokens": 9008,
+                "input_token_details": {
+                    "cache_read": 7000,
+                    "cache_creation": 0,
+                    "ephemeral_5m_input_tokens": 2000,
+                },
+            },
+            {
+                SpanAttributes.LLM_TOKEN_COUNT_PROMPT: 9003,
+                SpanAttributes.LLM_TOKEN_COUNT_COMPLETION: 5,
+                SpanAttributes.LLM_TOKEN_COUNT_TOTAL: 9008,
+                SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE: 2000,
+                SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ: 7000,
+            },
+            True,
+            id="cache_write_per_ttl",
+        ),
+        pytest.param(
+            {
+                "input_tokens": 10,
+                "output_tokens": 20,
+                "total_tokens": 30,
+                "input_token_details": {
+                    "ephemeral_5m_input_tokens": 3,
+                    "ephemeral_1h_input_tokens": 4,
+                },
+            },
+            {
+                SpanAttributes.LLM_TOKEN_COUNT_PROMPT: 10,
+                SpanAttributes.LLM_TOKEN_COUNT_COMPLETION: 20,
+                SpanAttributes.LLM_TOKEN_COUNT_TOTAL: 30,
+                SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE: 7,
+            },
+            True,
+            id="cache_write_per_ttl_without_aggregate",
+        ),
+        pytest.param(
+            {
+                "input_tokens": 10,
+                "output_tokens": 20,
+                "total_tokens": 30,
+                "input_token_details": {
+                    "cache_creation": 7,
+                    "ephemeral_5m_input_tokens": 3,
+                    "ephemeral_1h_input_tokens": 4,
+                },
+            },
+            {
+                SpanAttributes.LLM_TOKEN_COUNT_PROMPT: 10,
+                SpanAttributes.LLM_TOKEN_COUNT_COMPLETION: 20,
+                SpanAttributes.LLM_TOKEN_COUNT_TOTAL: 30,
+                SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE: 7,
+            },
+            True,
+            id="cache_write_aggregate_and_per_ttl",
         ),
         pytest.param(
             {
@@ -153,6 +216,33 @@ def test_token_counts_from_lc_usage_metadata(
     if _is_lc_usage_metadata(usage_metadata):
         result = dict(_token_counts_from_lc_usage_metadata(usage_metadata))
         assert result == expected
+
+
+def test_cache_write_reported_per_ttl_is_recorded_on_span(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    message = AIMessage(
+        content="hello",
+        usage_metadata={
+            "input_tokens": 9003,
+            "output_tokens": 5,
+            "total_tokens": 9008,
+            "input_token_details": {
+                "cache_read": 7000,
+                "cache_creation": 0,
+                "ephemeral_5m_input_tokens": 1500,
+                "ephemeral_1h_input_tokens": 500,
+            },
+        },
+    )
+    GenericFakeChatModel(messages=iter([message])).invoke([HumanMessage(content="hi")])
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attributes = dict(span.attributes or {})
+    assert attributes.pop(SpanAttributes.LLM_TOKEN_COUNT_PROMPT) == 9003
+    assert attributes.pop(SpanAttributes.LLM_TOKEN_COUNT_COMPLETION) == 5
+    assert attributes.pop(SpanAttributes.LLM_TOKEN_COUNT_TOTAL) == 9008
+    assert attributes.pop(SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ) == 7000
+    assert attributes.pop(SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE, None) == 2000
 
 
 @pytest.mark.parametrize(
