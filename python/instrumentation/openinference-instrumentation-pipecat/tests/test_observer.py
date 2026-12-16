@@ -408,6 +408,76 @@ class TestMetricsHandling:
         span_info = observer._active_spans[service_id]
         assert span_info["processing_time_seconds"] == 1.5
 
+    async def test_metrics_with_custom_service_name(
+        self,
+        observer: OpenInferenceObserver,
+        mock_llm_service: Mock,
+    ) -> None:
+        """Token counts are kept when the service has a custom name.
+
+        Pipecat reports the configured name (e.g. "dialogue") as the
+        metrics processor, not the service class name.
+        """
+        mock_llm_service.name = "dialogue"
+        await observer.on_push_frame(
+            create_frame_pushed(
+                source=None,
+                destination=mock_llm_service,
+                frame=LLMContextFrame(context=LLMContext()),
+                direction="down",
+            )
+        )
+
+        token_usage = LLMTokenUsage(prompt_tokens=10, completion_tokens=2, total_tokens=12)
+        metrics_frame = MetricsFrame(
+            data=[LLMUsageMetricsData(processor="dialogue", model="gpt-4", value=token_usage)]
+        )
+        await observer.on_push_frame(
+            create_frame_pushed(
+                source=mock_llm_service, destination=None, frame=metrics_frame, direction="down"
+            )
+        )
+
+        span = observer._active_spans[id(mock_llm_service)]["span"]
+        attributes = dict(span.attributes or {})
+        assert attributes[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 10
+        assert attributes[SpanAttributes.LLM_TOKEN_COUNT_COMPLETION] == 2
+        assert attributes[SpanAttributes.LLM_TOKEN_COUNT_TOTAL] == 12
+
+    @pytest.mark.parametrize("processor", ["other", "TestLLMService#1"])
+    async def test_forwarded_metrics_from_another_processor_are_dropped(
+        self,
+        observer: OpenInferenceObserver,
+        mock_llm_service: Mock,
+        processor: str,
+    ) -> None:
+        """Metrics naming a different processor are not recorded on this span."""
+        mock_llm_service.name = "dialogue"
+        await observer.on_push_frame(
+            create_frame_pushed(
+                source=None,
+                destination=mock_llm_service,
+                frame=LLMContextFrame(context=LLMContext()),
+                direction="down",
+            )
+        )
+
+        token_usage = LLMTokenUsage(prompt_tokens=10, completion_tokens=2, total_tokens=12)
+        metrics_frame = MetricsFrame(
+            data=[LLMUsageMetricsData(processor=processor, model="gpt-4", value=token_usage)]
+        )
+        await observer.on_push_frame(
+            create_frame_pushed(
+                source=mock_llm_service, destination=None, frame=metrics_frame, direction="down"
+            )
+        )
+
+        span = observer._active_spans[id(mock_llm_service)]["span"]
+        attributes = dict(span.attributes or {})
+        assert SpanAttributes.LLM_TOKEN_COUNT_PROMPT not in attributes
+        assert SpanAttributes.LLM_TOKEN_COUNT_COMPLETION not in attributes
+        assert SpanAttributes.LLM_TOKEN_COUNT_TOTAL not in attributes
+
 
 @pytest.mark.asyncio
 class TestSpanHierarchy:

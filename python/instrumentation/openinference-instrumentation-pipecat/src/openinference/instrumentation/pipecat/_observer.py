@@ -450,12 +450,22 @@ class OpenInferenceObserver(TurnTrackingObserver):
 
                 # Metrics
                 elif isinstance(frame, MetricsFrame):
-                    for key, value in frame_attrs.items():
-                        # ensure this metrics frame is in reference to this service
-                        if (
-                            "metrics.processor" == key
-                            and detect_service_type_from_class_string(value) != service_type
-                        ):
+                    # Ensure this metrics frame is in reference to this service.
+                    # Pipecat identifies the originating processor by its
+                    # configured name, which is the class name only by
+                    # default; a service given a custom name (e.g.
+                    # OpenAILLMService(name="dialogue")) reports that name,
+                    # so attribute by name when one is available and fall
+                    # back to inferring the service type from the processor
+                    # string otherwise. Metrics forwarded from another
+                    # processor carry that processor's name and are dropped.
+                    processor = frame_attrs.get("metrics.processor")
+                    if processor is not None:
+                        service_name = getattr(service, "name", None)
+                        if isinstance(service_name, str) and service_name:
+                            if processor != service_name:
+                                return
+                        elif detect_service_type_from_class_string(processor) != service_type:
                             return
 
                     for key, value in frame_attrs.items():
