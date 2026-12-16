@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.1.86](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-v0.1.85...python-openinference-instrumentation-v0.1.86) (2026-12-11)
+
+
+### Features
+
+* **instrumentation:** add genai_semconv_only to emit gen_ai.* in place of OpenInference attributes ([#4526](https://github.com/Arize-ai/openinference/issues/4526)) ([8626d1e](https://github.com/Arize-ai/openinference/commit/8626d1e86c5c1171e33c82831f850cf51c839bb1))
+
+
+### Bug Fixes
+
+* **instrumentation:** map llm.response.model_name to gen_ai.response.model and omit unknown finish reasons ([#4402](https://github.com/Arize-ai/openinference/issues/4402)) ([c63d879](https://github.com/Arize-ai/openinference/commit/c63d879d4fe84ec7199797fee76da002c57e905e))
+
+## [0.1.85](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-v0.1.84...python-openinference-instrumentation-v0.1.85) (2026-12-10)
+
+
+### Bug Fixes
+
+* bump openinference-semantic-conventions minimum to &gt;=0.1.48 ([#4512](https://github.com/Arize-ai/openinference/issues/4512)) ([59465ac](https://github.com/Arize-ai/openinference/commit/59465ac9ba9a67bcea97eed490985a8fd8912bad))
+* **instrumentation:** keep span kind and replayed attributes on full spans with opentelemetry-sdk 1.46 ([#4650](https://github.com/Arize-ai/openinference/issues/4650)) ([a814b46](https://github.com/Arize-ai/openinference/commit/a814b466ad7852dd5e08970a5418beaac19a0804))
+* **instrumentation:** replay context and LLM identity attributes on span end ([#4518](https://github.com/Arize-ai/openinference/issues/4518)) ([b460d0b](https://github.com/Arize-ai/openinference/commit/b460d0b3612caf0d188a4d816e5f4403fcecc3a6))
+* **instrumentation:** stringify non-JSON mapping keys in safe_json_dumps ([#4517](https://github.com/Arize-ai/openinference/issues/4517)) ([c97f02c](https://github.com/Arize-ai/openinference/commit/c97f02c4130b051d244c269f61fd05ace0b92182))
+
 ## [0.1.84](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-v0.1.83...python-openinference-instrumentation-v0.1.84) (2026-12-03)
 
 

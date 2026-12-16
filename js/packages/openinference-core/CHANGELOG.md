@@ -1,5 +1,11 @@
 # @arizeai/openinference-core
 
+## 2.9.3
+
+### Patch Changes
+
+- 2cf90a3: Trace config works in browser bundles, such as web apps and Electron renderer processes. Where there is no `process.env`, it no longer throws `process is not defined`; each option uses its default value.
+
 ## 2.9.2
 
 ### Patch Changes

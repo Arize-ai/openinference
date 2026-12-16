@@ -7,7 +7,9 @@ from typing import Any
 
 from opentelemetry import trace as trace_api
 from opentelemetry.instrumentation.dependencies import get_dependency_conflicts
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
+from opentelemetry.instrumentation.instrumentor import (  # type: ignore[attr-defined, unused-ignore]
+    BaseInstrumentor,
+)
 from wrapt import wrap_function_wrapper
 
 from openinference.instrumentation import OITracer, TraceConfig
@@ -23,10 +25,14 @@ _instruments = ("ag2 >= 0.14.0, < 1.0.0",)
 _instruments_any = (*_instruments, "autogen >= 0.5.0, < 1.0.0", "pyautogen >= 0.5.0, < 1.0.0")
 
 
-class AG2Instrumentor(BaseInstrumentor):  # type: ignore
+class AG2Instrumentor(BaseInstrumentor):  # type: ignore[misc, unused-ignore]
     """Traces the chat, reply, and tool execution methods of AG2's ``ConversableAgent``."""
 
     __slots__ = ("_original_methods", "_tracer")
+
+    def __init__(self) -> None:
+        # Gives the constructor a typed signature; BaseInstrumentor.__new__ is untyped.
+        super().__init__()
 
     def instrumentation_dependencies(self) -> Collection[str]:
         return _instruments

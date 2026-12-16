@@ -19,7 +19,7 @@ class TestInstrumentor:
 
     def test_uninstrument_ignores_instrumentation_it_does_not_own(self) -> None:
         original = ConversableAgent.generate_reply
-        ag2_instrumentor = AG2Instrumentor()
+        ag2_instrumentor = AG2Instrumentor()  # type: ignore[no-untyped-call, unused-ignore]
         ag2_instrumentor.instrument()
         try:
             AutogenInstrumentor().uninstrument()
@@ -31,7 +31,7 @@ class TestInstrumentor:
 
     def test_uninstrument_restores_methods_when_ag2_instrumented_first(self) -> None:
         original = ConversableAgent.generate_reply
-        ag2_instrumentor = AG2Instrumentor()
+        ag2_instrumentor = AG2Instrumentor()  # type: ignore[no-untyped-call, unused-ignore]
         ag2_instrumentor.instrument()  # e.g. auto-instrumentation loading the ag2 entry point
         try:
             facade = AutogenInstrumentor()
@@ -56,7 +56,8 @@ class TestInstrumentor:
             )
             assert agent.generate_reply(messages=[{"role": "user", "content": "hello"}]) == "done"
             assert instrumentor.is_instrumented_by_opentelemetry
-            assert AG2Instrumentor().is_instrumented_by_opentelemetry
+            ag2_instrumentor = AG2Instrumentor()  # type: ignore[no-untyped-call, unused-ignore]
+            assert ag2_instrumentor.is_instrumented_by_opentelemetry
             assert ConversableAgent.generate_reply is not original
         finally:
             instrumentor.uninstrument()

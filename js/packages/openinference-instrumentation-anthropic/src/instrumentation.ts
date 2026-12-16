@@ -178,6 +178,19 @@ function getExecContext(span: Span) {
  * @param traceConfig The OpenInference trace configuration. Can be used to mask or redact sensitive information on spans. @see {@link TraceConfigOptions}
  */
 export class AnthropicInstrumentation extends InstrumentationBase<typeof Anthropic> {
+  /**
+   * Whether the instrumentation is on. {@link AnthropicInstrumentation.enable} sets it to
+   * `true` and {@link AnthropicInstrumentation.disable} sets it to `false`.
+   *
+   * Do not give this field a default value. `InstrumentationBase` calls
+   * `enable()` from its constructor, which sets the field to `true`. A default
+   * such as `= false` is applied after that call and would reset the field, so
+   * `isEnabled()` would return `false` for a new, enabled instrumentor.
+   * Keep `declare` as well: without it, TypeScript can emit the field as
+   * `undefined`, which resets it in the same way. Until `enable()` runs, the
+   * field is `undefined` and `isEnabled()` returns `false`.
+   */
+  declare private openInferenceEnabled?: boolean;
   private oiTracer: OITracer;
   private tracerProvider?: TracerProvider;
   private traceConfig?: TraceConfigOptions;
@@ -232,6 +245,21 @@ export class AnthropicInstrumentation extends InstrumentationBase<typeof Anthrop
   }
 
   /**
+   * Turns the instrumentation on.
+   *
+   * In Node.js this runs `InstrumentationBase.enable()`, which patches the SDK
+   * when it is loaded with `require`. In browser bundles, such as web apps and
+   * Electron renderer processes, `InstrumentationBase` has no `enable()` and
+   * calls this method from its constructor; there this only records that the
+   * instrumentation is on. In a browser bundle, patch the SDK with
+   * {@link AnthropicInstrumentation.manuallyInstrument}.
+   */
+  enable(): void {
+    super.enable?.();
+    this.openInferenceEnabled = true;
+  }
+
+  /**
    * Manually instruments the Anthropic module. This is needed when the module is not loaded via require (commonjs)
    * @param {Anthropic} module
    */
@@ -241,10 +269,25 @@ export class AnthropicInstrumentation extends InstrumentationBase<typeof Anthrop
   }
 
   disable(): void {
-    super.disable();
+    // InstrumentationBase has no disable() in browser bundles.
+    super.disable?.();
+    this.openInferenceEnabled = false;
     for (const moduleExports of [...this.patchedModuleExports.values()]) {
       this.unpatch(moduleExports);
     }
+  }
+
+  /**
+   * Reports whether the instrumentation is on. It is on after construction,
+   * unless `instrumentationConfig.enabled` is `false`, and until
+   * {@link AnthropicInstrumentation.disable}. In browser bundles, `InstrumentationBase` has
+   * no `isEnabled()`, so the instrumentor tracks the state itself, the same
+   * way on every platform.
+   *
+   * @returns `true` between `enable()` and `disable()`.
+   */
+  isEnabled(): boolean {
+    return this.openInferenceEnabled === true;
   }
 
   get tracer(): Tracer {
@@ -744,6 +787,22 @@ function traceAnthropicAPIPromise<T>({
       };
     };
 
+    // SDK 1.x message threads (and `beta.messages.toolRunner()` on top of
+    // them) read a streaming reply through `_responseProps()` and parse it on
+    // a promise of their own, so the parse path above never runs for it.
+    // The span ends once the response headers are in. The body is read later,
+    // so the status is left unset rather than reported as OK.
+    const rawResponseProps: unknown = Reflect.get(wrappedPromise, "_responseProps");
+    if (typeof rawResponseProps === "function") {
+      Reflect.set(wrappedPromise, "_responseProps", async () => {
+        const props: unknown = await Reflect.apply(rawResponseProps, wrappedPromise, []);
+        if (isStreamingResponseProps(props)) {
+          endSpan();
+        }
+        return props;
+      });
+    }
+
     return context.bind(execContext, wrappedPromise);
   }
 
@@ -767,6 +826,15 @@ function isPatchOf<Method extends (...args: never[]) => unknown>(
   patched: unknown,
 ): patched is Method {
   return typeof patched === "function";
+}
+
+/** Whether the response props of an `APIPromise` belong to a streaming request. */
+function isStreamingResponseProps(props: unknown): boolean {
+  if (props == null || typeof props !== "object") {
+    return false;
+  }
+  const options: unknown = Reflect.get(props, "options");
+  return options != null && typeof options === "object" && Reflect.get(options, "stream") === true;
 }
 
 /**
@@ -1189,7 +1257,7 @@ function getAnthropicInputMessageListAttributes(
   return [
     ...toolMessages,
     getAnthropicInputMessageAttributes(
-      { ...message, content: remainingParts } as MessageParam,
+      { role: message.role, content: remainingParts },
       traceConfig,
     ),
   ];
@@ -1356,7 +1424,7 @@ function getAnthropicToolsJSONSchema(body: MessageRequestParams): Attributes {
 }
 
 function getAnthropicInputMessageAttributes(
-  message: MessageParam,
+  message: { role: MessageParam["role"]; content?: MessageParam["content"] | ContentBlockParam[] },
   traceConfig: TraceConfig,
 ): Attributes {
   const role = message.role;

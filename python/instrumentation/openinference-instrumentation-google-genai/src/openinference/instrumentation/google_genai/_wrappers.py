@@ -39,7 +39,7 @@ from openinference.instrumentation.google_genai._request_attributes_extractor im
 from openinference.instrumentation.google_genai._response_attributes_extractor import (
     _ResponseAttributesExtractor,
 )
-from openinference.instrumentation.google_genai._stream import _Stream
+from openinference.instrumentation.google_genai._stream import _AsyncStream, _SyncStream
 from openinference.instrumentation.google_genai._utils import _finish_tracing
 from openinference.instrumentation.google_genai._with_span import _WithSpan
 from openinference.instrumentation.google_genai.interactions_attributes import (
@@ -502,7 +502,7 @@ class _SyncGenerateContentStream(_WithTracer):
                 span.finish_tracing(status=status)
                 raise
             try:
-                return _Stream(
+                return _SyncStream(
                     stream=response,
                     with_span=span,
                     request_scope=request_scope,
@@ -618,7 +618,7 @@ class _AsyncGenerateContentStream(_WithTracer):
                 span.finish_tracing(status=status)
                 raise
             try:
-                return _Stream(
+                return _AsyncStream(
                     stream=response,
                     with_span=span,
                     request_scope=request_scope,

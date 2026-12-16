@@ -2865,6 +2865,8 @@ def _pop_workflow_span_attributes(
     assert attributes.pop("gen_ai.conversation.id") == session_id
     assert attributes.pop(SpanAttributes.SESSION_ID) == session_id
     assert attributes.pop(SpanAttributes.USER_ID) == "u"
+    # google-adk >= 2.16 also records the invocation id on workflow and node spans.
+    attributes.pop("gcp.vertex.agent.invocation_id", None)
     return attributes
 
 

@@ -1,5 +1,12 @@
 # @arizeai/openinference-vercel
 
+## 3.3.8
+
+### Patch Changes
+
+- Updated dependencies [2cf90a3]
+  - @arizeai/openinference-core@2.9.3
+
 ## 3.3.7
 
 ### Patch Changes

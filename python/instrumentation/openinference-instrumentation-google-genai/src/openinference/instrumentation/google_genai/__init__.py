@@ -1,7 +1,7 @@
 import logging
 from typing import Any, Collection
 
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
+from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.trace import get_tracer, get_tracer_provider
 from wrapt import wrap_function_wrapper
 
@@ -77,7 +77,7 @@ def _import_decisions_resources() -> Any:
     )
 
 
-class GoogleGenAIInstrumentor(BaseInstrumentor):  # type: ignore
+class GoogleGenAIInstrumentor(BaseInstrumentor):
     """
     An instrumentor for `google-genai`
     """
@@ -104,6 +104,11 @@ class GoogleGenAIInstrumentor(BaseInstrumentor):  # type: ignore
         "_original_live_methods",
         "_tracer",
     )
+
+    def __init__(self) -> None:
+        # BaseInstrumentor.__new__ is unannotated, so without a typed __init__ mypy treats
+        # GoogleGenAIInstrumentor() as an untyped call
+        super().__init__()
 
     def instrumentation_dependencies(self) -> Collection[str]:
         return _instruments

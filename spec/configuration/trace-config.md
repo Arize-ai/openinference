@@ -28,6 +28,7 @@ in code, as a `TraceConfig` object passed to an instrumentor.
 | `OPENINFERENCE_BASE64_IMAGE_MAX_LENGTH` | int | `32000` | Limits the characters of a base64 data URI recorded in an image `image.url` or a document `document.url`; longer values are uploaded or redacted |
 | `OPENINFERENCE_BLOB_UPLOADER` | str | unset | Names a blob uploader that receives oversized base64 images and documents. Experimental; see [Blob Upload](./blob-upload.md) |
 | `OPENINFERENCE_ENABLE_GENAI_SEMCONV` | bool | `false` | Also emits OTel `gen_ai.*` attributes. Experimental; see [GenAI Export](./genai-semconv.md) |
+| `OPENINFERENCE_GENAI_SEMCONV_ONLY` | bool | `false` | Emits OTel `gen_ai.*` attributes in place of OpenInference attributes. Python only. Experimental; see [GenAI Export](./genai-semconv.md#gen_ai-only-mode) |
 
 [Data Masking](./data-masking.md) describes exactly which attributes each setting hides and how the settings interact.
 
@@ -67,6 +68,7 @@ config = TraceConfig(
     hide_prompts=...,  # Hides LLM prompts (completions API)
     hide_choices=...,  # Hides LLM choices (completions API outputs)
     enable_genai_semconv=...,  # Also emits gen_ai.* attributes (experimental)
+    genai_semconv_only=...,  # Emits gen_ai.* in place of OpenInference attributes (experimental)
 )
 
 from openinference.instrumentation.openai import OpenAIInstrumentor
