@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 from types import SimpleNamespace
@@ -559,15 +560,14 @@ def test_completion_streaming_with_tool_calls(
 
 
 @pytest.mark.parametrize("fail_after_chunk", [False, True])
+@pytest.mark.parametrize("error_type", [RuntimeError, KeyboardInterrupt])
 def test_completion_sync_streaming_sets_error_status_on_mid_stream_failure(
     in_memory_span_exporter: InMemorySpanExporter,
     setup_litellm_instrumentation: Any,
     fail_after_chunk: bool,
+    error_type: type[BaseException],
 ) -> None:
     in_memory_span_exporter.clear()
-
-    class MidStreamError(Exception):
-        pass
 
     class FailingStreamWrapper:
         def __init__(self) -> None:
@@ -588,7 +588,7 @@ def test_completion_sync_streaming_sets_error_status_on_mid_stream_failure(
                         )
                     ]
                 )
-            raise MidStreamError("connection dropped")
+            raise error_type("connection dropped")
 
     original_func = LiteLLMInstrumentor.original_litellm_funcs["completion"]
     try:
@@ -605,7 +605,7 @@ def test_completion_sync_streaming_sets_error_status_on_mid_stream_failure(
                 stream=True,
             )
             received = []
-            with pytest.raises(MidStreamError, match="connection dropped"):
+            with pytest.raises(error_type, match="connection dropped"):
                 for chunk in response:
                     received.append(chunk)
                     assert not in_memory_span_exporter.get_finished_spans()
@@ -619,6 +619,8 @@ def test_completion_sync_streaming_sets_error_status_on_mid_stream_failure(
     assert span.name == "completion"
     assert span.status.status_code == StatusCode.ERROR
     assert span.status.description == "connection dropped"
+    if fail_after_chunk:
+        assert span.attributes and span.attributes[SpanAttributes.OUTPUT_VALUE] == "partial"
     exceptions = [e for e in span.events if e.name == "exception"]
     assert len(exceptions) == 1
     exception_attributes = exceptions[0].attributes
@@ -628,15 +630,14 @@ def test_completion_sync_streaming_sets_error_status_on_mid_stream_failure(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fail_after_chunk", [False, True])
+@pytest.mark.parametrize("error_type", [RuntimeError, asyncio.CancelledError])
 async def test_acompletion_streaming_sets_error_status_on_mid_stream_failure(
     in_memory_span_exporter: InMemorySpanExporter,
     setup_litellm_instrumentation: Any,
     fail_after_chunk: bool,
+    error_type: type[BaseException],
 ) -> None:
     in_memory_span_exporter.clear()
-
-    class MidStreamError(Exception):
-        pass
 
     class FailingAsyncStreamWrapper:
         def __init__(self) -> None:
@@ -657,7 +658,7 @@ async def test_acompletion_streaming_sets_error_status_on_mid_stream_failure(
                         )
                     ]
                 )
-            raise MidStreamError("connection dropped")
+            raise error_type("connection dropped")
 
     async def fake_acompletion(*args: Any, **kwargs: Any) -> Any:
         return FailingAsyncStreamWrapper()
@@ -675,7 +676,7 @@ async def test_acompletion_streaming_sets_error_status_on_mid_stream_failure(
                 stream=True,
             )
             received = []
-            with pytest.raises(MidStreamError, match="connection dropped"):
+            with pytest.raises(error_type, match="connection dropped"):
                 async for chunk in response:
                     received.append(chunk)
                     assert not in_memory_span_exporter.get_finished_spans()
@@ -689,6 +690,8 @@ async def test_acompletion_streaming_sets_error_status_on_mid_stream_failure(
     assert span.name == "acompletion"
     assert span.status.status_code == StatusCode.ERROR
     assert span.status.description == "connection dropped"
+    if fail_after_chunk:
+        assert span.attributes and span.attributes[SpanAttributes.OUTPUT_VALUE] == "partial"
     exceptions = [e for e in span.events if e.name == "exception"]
     assert len(exceptions) == 1
     exception_attributes = exceptions[0].attributes

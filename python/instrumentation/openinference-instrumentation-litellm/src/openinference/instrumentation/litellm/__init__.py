@@ -1241,7 +1241,10 @@ def _finalize_sync_streaming_span(span: trace_api.Span, stream: Any) -> Any:
                 usage_stats = usage_attrs
             yield token
         aggregated_output = _set_streaming_output_attributes(span, output_messages, usage_stats)
-    except Exception as e:
+    except GeneratorExit:
+        # Closing a stream early is not a provider failure.
+        raise
+    except BaseException as e:
         span.record_exception(e)
         span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, description=str(e)))
         raise
@@ -1298,7 +1301,9 @@ async def _finalize_streaming_span(span: trace_api.Span, stream: Any) -> Any:
                 usage_stats = usage_attrs
             yield token
         aggregated_output = _set_streaming_output_attributes(span, output_messages, usage_stats)
-    except Exception as e:
+    except GeneratorExit:
+        raise
+    except BaseException as e:
         span.record_exception(e)
         span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, description=str(e)))
         raise
