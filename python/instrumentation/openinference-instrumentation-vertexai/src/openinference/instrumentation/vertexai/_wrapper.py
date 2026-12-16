@@ -10,6 +10,7 @@ from typing import (
     Awaitable,
     Callable,
     ContextManager,
+    Dict,
     Iterable,
     Iterator,
     Mapping,
@@ -338,12 +339,19 @@ def _get_tool_attributes(tools: Iterable[Any]) -> Iterator[Tuple[str, AttributeV
     index = 0
     for tool in tools:
         try:
-            tool_dict = type(tool).to_dict(
-                tool,
-                use_integers_for_enums=False,
-                preserving_proto_field_name=False,
-                always_print_fields_with_no_presence=False,
-            )
+            to_dict_kwargs: Dict[str, Any] = {
+                "use_integers_for_enums": False,
+                "preserving_proto_field_name": False,
+            }
+            try:
+                tool_dict = type(tool).to_dict(
+                    tool, **to_dict_kwargs, always_print_fields_with_no_presence=False
+                )
+            except TypeError:
+                # proto-plus < 1.24 names this option including_default_value_fields
+                tool_dict = type(tool).to_dict(
+                    tool, **to_dict_kwargs, including_default_value_fields=False
+                )
             for schema in tool_dict.get("functionDeclarations") or [tool_dict]:
                 if "parameters" not in schema and "parametersJsonSchema" in schema:
                     schema["parameters"] = schema.pop("parametersJsonSchema")
