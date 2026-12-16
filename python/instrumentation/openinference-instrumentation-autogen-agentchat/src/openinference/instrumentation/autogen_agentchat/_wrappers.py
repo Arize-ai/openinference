@@ -210,11 +210,11 @@ class _AssistantAgentOnMessagesStreamWrapper(_WithTracer):
                 name=span_name,
                 attributes=attributes,
             )
-            span.set_status(trace_api.StatusCode.OK)
             token = context_api.attach(context_api.set_value(_SPAN_KEY, span))
             try:
                 async for event in generator:
                     yield event
+                span.set_status(trace_api.StatusCode.OK)
             except GeneratorExit:
                 raise
             except BaseException as exception:
@@ -263,11 +263,11 @@ class _BaseChatAgentOnMessagesStreamWrapper(_WithTracer):
                 name=span_name,
                 attributes=attributes,
             )
-            span.set_status(trace_api.StatusCode.OK)
             token = context_api.attach(context_api.set_value(_SPAN_KEY, span))
             try:
                 async for event in generator:
                     yield event
+                span.set_status(trace_api.StatusCode.OK)
             except GeneratorExit:
                 raise
             except BaseException as exception:
@@ -408,7 +408,6 @@ class _AssistantAgentExecuteToolCallWrapper(_WithTracer):
         ) as span:
             try:
                 tool_call_result, function_execution_result = await wrapped(*args, **kwargs)
-                span.set_status(trace_api.StatusCode.OK)
 
                 # Set output attributes
                 if hasattr(function_execution_result, "content"):
@@ -436,6 +435,8 @@ class _AssistantAgentExecuteToolCallWrapper(_WithTracer):
                     span.set_status(
                         trace_api.Status(trace_api.StatusCode.ERROR, "Tool execution failed")
                     )
+                else:
+                    span.set_status(trace_api.StatusCode.OK)
 
                 return tool_call_result, function_execution_result
 

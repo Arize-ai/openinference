@@ -49,7 +49,7 @@ class TestAssistantAgent:
         # Find and verify the tool execution span
         tool_span = next((s for s in spans if "get_weather" in s.name), None)
         assert tool_span is not None, "Expected to find tool execution span"
-        assert tool_span.status.is_ok
+        assert tool_span.status.status_code == trace_api.StatusCode.OK
 
         tool_attrs = dict(tool_span.attributes or {})
         assert tool_attrs.get("openinference.span.kind") == "TOOL"
@@ -149,3 +149,42 @@ class TestAssistantAgent:
         assert attributes.pop("llm.token_count.prompt") == 0
         assert attributes.pop("llm.token_count.total") == 0
         assert not attributes
+
+    @pytest.mark.asyncio
+    async def test_failed_agent(self, in_memory_span_exporter: InMemorySpanExporter) -> None:
+        from autogen_agentchat.agents import AssistantAgent
+        from autogen_ext.models.replay import ReplayChatCompletionClient
+
+        agent = AssistantAgent("agent", model_client=ReplayChatCompletionClient([]))
+        with pytest.raises(ValueError, match="No more mock responses"):
+            await agent.run(task="Hello")
+
+        spans = in_memory_span_exporter.get_finished_spans()
+        assert spans[-1].status.status_code == trace_api.StatusCode.ERROR
+
+    @pytest.mark.asyncio
+    async def test_failed_tool(self, in_memory_span_exporter: InMemorySpanExporter) -> None:
+        from autogen_agentchat.agents import AssistantAgent
+        from autogen_core import FunctionCall
+        from autogen_core.models import CreateResult, RequestUsage
+        from autogen_ext.models.replay import ReplayChatCompletionClient
+
+        def lookup() -> str:
+            raise RuntimeError("unavailable")
+
+        response = CreateResult(
+            finish_reason="function_calls",
+            content=[FunctionCall(id="1", name="lookup", arguments="{}")],
+            usage=RequestUsage(prompt_tokens=1, completion_tokens=1),
+            cached=False,
+        )
+        client = ReplayChatCompletionClient([response])
+        client.model_info["function_calling"] = True
+        agent = AssistantAgent("agent", model_client=client, tools=[lookup])
+        await agent.run(task="Look up the result")
+
+        spans = in_memory_span_exporter.get_finished_spans()
+        tool = next(
+            s for s in spans if (s.attributes or {}).get("openinference.span.kind") == "TOOL"
+        )
+        assert tool.status.status_code == trace_api.StatusCode.ERROR
