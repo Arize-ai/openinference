@@ -1,9 +1,8 @@
 import math
-from typing import Any
+from typing import Any, Dict
 
 import pytest
 from google.cloud import aiplatform_v1beta1 as v1beta1
-from google.protobuf.struct_pb2 import Struct
 from opentelemetry.sdk.trace import Tracer
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
@@ -11,10 +10,8 @@ from opentelemetry.trace import StatusCode
 from openinference.instrumentation.vertexai._wrapper import _Wrapper
 
 
-def _make_struct(key: str, value: float) -> Struct:
-    s = Struct()
-    s.fields[key].number_value = value
-    return s
+def _make_struct(key: str, value: float) -> Dict[str, float]:
+    return {key: value}
 
 
 def _make_request_with_non_finite(value: float) -> v1beta1.GenerateContentRequest:
