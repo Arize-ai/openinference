@@ -955,7 +955,7 @@ class SafeJSONEncoder(json.JSONEncoder):
             return repr(o)
 
 
-def _get_input_value(method: Callable[..., Any], *args: Any, **kwargs: Any) -> str:
+def _get_input_value(method: Callable[..., Any], /, *args: Any, **kwargs: Any) -> str:
     """
     Parses a method call's inputs into a JSON string. Ensures a consistent
     output regardless of whether the those inputs are passed as positional or
@@ -1265,7 +1265,7 @@ def _llm_token_counts(response: Any) -> Iterator[Tuple[str, Any]]:
             yield attribute, count
 
 
-def _bind_arguments(method: Callable[..., Any], *args: Any, **kwargs: Any) -> Dict[str, Any]:
+def _bind_arguments(method: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Dict[str, Any]:
     method_signature = signature(method)
     bound_args = method_signature.bind(*args, **kwargs)
     bound_args.apply_defaults()
