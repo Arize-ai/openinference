@@ -188,3 +188,49 @@ class TestAssistantAgent:
             s for s in spans if (s.attributes or {}).get("openinference.span.kind") == "TOOL"
         )
         assert tool.status.status_code == trace_api.StatusCode.ERROR
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["error", "complete", "close"])
+async def test_base_agent_status(
+    outcome: str, in_memory_span_exporter: InMemorySpanExporter
+) -> None:
+    from typing import Sequence
+
+    from autogen_agentchat.agents import BaseChatAgent
+    from autogen_agentchat.base import Response
+    from autogen_agentchat.messages import BaseChatMessage, TextMessage
+    from autogen_core import CancellationToken
+
+    class Agent(BaseChatAgent):
+        @property
+        def produced_message_types(self) -> Sequence[type[BaseChatMessage]]:
+            return [TextMessage]
+
+        async def on_messages(
+            self, messages: Sequence[BaseChatMessage], cancellation_token: CancellationToken
+        ) -> Response:
+            if outcome == "error":
+                raise RuntimeError("agent failed")
+            return Response(chat_message=TextMessage(content="done", source=self.name))
+
+        async def on_reset(self, cancellation_token: CancellationToken) -> None:
+            pass
+
+    agent = Agent("agent", "Test agent")
+    stream = agent.on_messages_stream([], CancellationToken())
+    if outcome == "error":
+        with pytest.raises(RuntimeError, match="agent failed"):
+            await stream.__anext__()
+        expected = trace_api.StatusCode.ERROR
+    else:
+        assert isinstance(await stream.__anext__(), Response)
+        if outcome == "close":
+            await stream.aclose()
+        else:
+            with pytest.raises(StopAsyncIteration):
+                await stream.__anext__()
+        expected = trace_api.StatusCode.OK
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    assert span.status.status_code == expected

@@ -211,11 +211,15 @@ class _AssistantAgentOnMessagesStreamWrapper(_WithTracer):
                 attributes=attributes,
             )
             token = context_api.attach(context_api.set_value(_SPAN_KEY, span))
+            received_response = False
             try:
                 async for event in generator:
+                    received_response = isinstance(event, Response)
                     yield event
                 span.set_status(trace_api.StatusCode.OK)
             except GeneratorExit:
+                if received_response:
+                    span.set_status(trace_api.StatusCode.OK)
                 raise
             except BaseException as exception:
                 span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
@@ -264,11 +268,15 @@ class _BaseChatAgentOnMessagesStreamWrapper(_WithTracer):
                 attributes=attributes,
             )
             token = context_api.attach(context_api.set_value(_SPAN_KEY, span))
+            received_response = False
             try:
                 async for event in generator:
+                    received_response = isinstance(event, Response)
                     yield event
                 span.set_status(trace_api.StatusCode.OK)
             except GeneratorExit:
+                if received_response:
+                    span.set_status(trace_api.StatusCode.OK)
                 raise
             except BaseException as exception:
                 span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
