@@ -1932,22 +1932,6 @@ def test_input_messages_include_tool_calls_and_tool_results(
     assert not attributes
 
 
-def _supports_rich_tool_results() -> bool:
-    # haystack-ai 2.18.0 only accepts a str as ToolCallResult.result.
-    try:
-        from haystack.dataclasses import ImageContent, TextContent  # noqa: F401
-
-        origin = ToolCall(tool_name="t", arguments={}, id="x")
-        ChatMessage.from_tool(tool_result=[TextContent(text="a")], origin=origin)  # type: ignore[arg-type,unused-ignore]
-    except Exception:
-        return False
-    return True
-
-
-@pytest.mark.skipif(
-    not _supports_rich_tool_results(),
-    reason="ToolCallResult.result does not accept a list of content parts in this haystack",
-)
 def test_input_messages_tool_result_with_content_parts_records_only_text(
     tracer_provider: TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
@@ -1982,10 +1966,41 @@ def test_input_messages_tool_result_with_content_parts_records_only_text(
         if span.name == "FakeChatGenerator.run"
     )
     attributes = dict(span.attributes or {})
-    assert attributes[f"{LLM_INPUT_MESSAGES}.2.{MESSAGE_CONTENT}"] == "see image\nand this"
-    assert attributes[f"{LLM_INPUT_MESSAGES}.2.{MESSAGE_TOOL_CALL_ID}"] == "call_1"
     assert not any(
         isinstance(value, str) and base64_image in value
         for key, value in attributes.items()
         if key.startswith(f"{LLM_INPUT_MESSAGES}.2.")
     )
+    prefix = LLM_INPUT_MESSAGES
+    assert attributes.pop(f"{prefix}.0.{MESSAGE_ROLE}") == "user"
+    assert attributes.pop(f"{prefix}.0.{MESSAGE_CONTENT}") == "take a screenshot"
+    assert attributes.pop(f"{prefix}.1.{MESSAGE_ROLE}") == "assistant"
+    tool_call_prefix = f"{prefix}.1.{MESSAGE_TOOL_CALLS}.0"
+    assert attributes.pop(f"{tool_call_prefix}.{TOOL_CALL_ID}") == "call_1"
+    assert attributes.pop(f"{tool_call_prefix}.{TOOL_CALL_FUNCTION_NAME}") == "screenshot"
+    assert isinstance(
+        arguments := attributes.pop(f"{tool_call_prefix}.{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}"),
+        str,
+    )
+    assert json.loads(arguments) == {}
+    # only the text parts of the result are recorded, never the image bytes
+    assert attributes.pop(f"{prefix}.2.{MESSAGE_ROLE}") == "tool"
+    assert attributes.pop(f"{prefix}.2.{MESSAGE_CONTENT}") == "see image\nand this"
+    assert attributes.pop(f"{prefix}.2.{MESSAGE_TOOL_CALL_ID}") == "call_1"
+    assert attributes.pop(OPENINFERENCE_SPAN_KIND) == "LLM"
+    assert attributes.pop(INPUT_MIME_TYPE) == JSON
+    assert isinstance(attributes.pop(INPUT_VALUE), str)
+    assert attributes.pop(OUTPUT_MIME_TYPE) == JSON
+    assert isinstance(attributes.pop(OUTPUT_VALUE), str)
+    assert attributes.pop(LLM_MODEL_NAME) == "fake-model"
+    assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
+    assert (
+        attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}") == "Let me check that for you."
+    )
+    out_prefix = f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_TOOL_CALLS}.0"
+    assert attributes.pop(f"{out_prefix}.{TOOL_CALL_ID}") == "call_1"
+    assert attributes.pop(f"{out_prefix}.{TOOL_CALL_FUNCTION_NAME}") == "get_weather"
+    assert isinstance(attributes.pop(f"{out_prefix}.{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}"), str)
+    assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.1.{MESSAGE_ROLE}") == "assistant"
+    assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.1.{MESSAGE_CONTENT}") == "streamed answer"
+    assert not attributes
