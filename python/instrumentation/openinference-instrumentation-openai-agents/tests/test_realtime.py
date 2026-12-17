@@ -220,33 +220,6 @@ def test_realtime_spans_inherit_session_context_from_session_creation(
         assert span.attributes[SpanAttributes.SESSION_ID] == "realtime-session-1"
 
 
-def test_realtime_spans_use_provider_session_id_when_context_has_none(
-    tracer_provider: trace_api.TracerProvider,
-    in_memory_span_exporter: InMemorySpanExporter,
-) -> None:
-    state = _state(tracer_provider)
-    _dispatch_raw(
-        state,
-        _raw_event(
-            {
-                "type": "session.created",
-                "session": {"id": "sess_provider_1"},
-            }
-        ),
-    )
-
-    state.on_speech_started("item-1")
-    state.on_user_transcript_completed("item-1", "Hello.")
-    state.on_response_created("response-1", None)
-    state.on_asst_transcript_done("response-1", "Hi.")
-    state.on_response_done("response-1", None, None)
-    state.on_session_close()
-
-    for span in in_memory_span_exporter.get_finished_spans():
-        assert span.attributes is not None
-        assert span.attributes[SpanAttributes.SESSION_ID] == "sess_provider_1"
-
-
 def test_realtime_context_session_id_takes_precedence_over_provider_session_id(
     tracer_provider: trace_api.TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
@@ -1866,7 +1839,8 @@ def test_attribute_keys_snapshot_on_full_turn(
     fully-populated turn (session config, model, audio + transcripts, tokens,
     TTFT). Any future regression that accidentally adds or drops an attribute
     will fail this test."""
-    state = _state(tracer_provider)
+    with using_session("conversation-1"):
+        state = _state(tracer_provider)
     _dispatch_raw(
         state,
         _raw_event(

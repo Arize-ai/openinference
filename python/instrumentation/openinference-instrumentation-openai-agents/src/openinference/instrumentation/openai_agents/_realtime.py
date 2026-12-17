@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional, Set
 from weakref import WeakKeyDictionary
 
 from opentelemetry import context as context_api
-from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY, get_value, set_value
+from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.trace import Span, Status, StatusCode, set_span_in_context
 
 from openinference.instrumentation import OITracer, TraceConfig, get_current_trace_config
@@ -52,7 +52,6 @@ _OPENINFERENCE_SPAN_KIND = SpanAttributes.OPENINFERENCE_SPAN_KIND
 _INPUT_VALUE = SpanAttributes.INPUT_VALUE
 _OUTPUT_VALUE = SpanAttributes.OUTPUT_VALUE
 _INPUT_MIME_TYPE = SpanAttributes.INPUT_MIME_TYPE
-_SESSION_ID = SpanAttributes.SESSION_ID
 _LLM_SYSTEM = SpanAttributes.LLM_SYSTEM
 _LLM_MODEL_NAME = SpanAttributes.LLM_MODEL_NAME
 _LLM_FINISH_REASON = SpanAttributes.LLM_FINISH_REASON
@@ -121,6 +120,19 @@ def pcm16_to_wav_data_uri(
         wf.writeframes(pcm_bytes)
     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
     return f"data:audio/wav;base64,{b64}"
+
+
+def _audio_buffer_cap() -> int:
+    """The most PCM16 bytes worth holding for one span's audio: enough to fill the base64
+    payload that truncate_audio_data_uri keeps (OPENINFERENCE_BASE64_AUDIO_MAX_LENGTH
+    chars), since anything after it is never exported."""
+    cap = max(0, _base64_audio_max_length()) * 3 // 4 + _SAMPLE_WIDTH_BYTES
+    return cap - cap % _SAMPLE_WIDTH_BYTES
+
+
+def _extend_capped(buf: bytearray, data: bytes) -> None:
+    if (room := _audio_buffer_cap() - len(buf)) > 0:
+        buf.extend(data[:room])
 
 
 def truncate_audio_data_uri(uri: str, max_length: int) -> str:
@@ -286,7 +298,6 @@ class _RealtimeSessionState:
         self._latest_turn: Optional[_TurnState] = None
         # Snapshot of the OTel context at session creation; used as parent for all turn spans
         self._session_ctx = context_api.get_current()
-        self._provider_session_id: Optional[str] = None
         # Rolling buffer of audio sent before speech_started fires; capped at 3 s so a
         # long silence before the first utterance doesn't accumulate indefinitely.
         self._prespeech_audio: bytearray = bytearray()
@@ -320,12 +331,14 @@ class _RealtimeSessionState:
 
     def on_send_audio(self, audio_bytes: bytes) -> None:
         """Called for every send_audio() call from the application."""
+        if _hide_input_audio(self._config):
+            return
         turn = self._latest_turn
         active_user = turn.active_user if turn and not turn.closed else None
         # Only route to active_user if it owns a speech window. Text-only USERs
         # must NOT accumulate audio — that audio belongs to a future speech_started.
         if active_user and not active_user.text_only and not active_user.user_audio_committed:
-            active_user.user_audio_buf.extend(audio_bytes)
+            _extend_capped(active_user.user_audio_buf, audio_bytes)
         else:
             # Before speech_started (or while a text USER is active): accumulate
             # in a capped rolling buffer.
@@ -345,7 +358,7 @@ class _RealtimeSessionState:
         user = _UserInputState(user_span=user_span, item_id=item_id)
         # Flush pre-speech buffer into the turn so the beginning of the utterance is captured.
         if self._prespeech_audio:
-            user.user_audio_buf.extend(self._prespeech_audio)
+            _extend_capped(user.user_audio_buf, self._prespeech_audio)
             self._prespeech_audio = bytearray()
         turn.users.append(user)
         turn.active_user = user
@@ -354,10 +367,14 @@ class _RealtimeSessionState:
         logger.debug("realtime: opened USER span (turn has %d users)", len(turn.users))
 
     def on_user_audio_append(self, audio_b64: str) -> None:
+        if _hide_input_audio(self._config):
+            return
         active_user = self._active_user
         if active_user and not active_user.text_only and audio_b64:
+            if len(active_user.user_audio_buf) >= _audio_buffer_cap():
+                return
             try:
-                active_user.user_audio_buf.extend(base64.b64decode(audio_b64))
+                _extend_capped(active_user.user_audio_buf, base64.b64decode(audio_b64))
             except Exception:
                 pass
 
@@ -412,10 +429,6 @@ class _RealtimeSessionState:
     # Response lifecycle
     # ------------------------------------------------------------------
 
-    def on_session_created(self, session_id: Optional[str]) -> None:
-        if session_id and not self._provider_session_id:
-            self._provider_session_id = session_id
-
     def on_session_config(self, session: Dict[str, Any]) -> None:
         cfg = _extract_session_config(session)
         if cfg:
@@ -462,7 +475,8 @@ class _RealtimeSessionState:
             return
         if response.first_audio_delta_ns is None:
             response.first_audio_delta_ns = time.monotonic_ns()
-        response.asst_audio_buf.extend(audio_bytes)
+        if not _hide_output_audio(self._config):
+            _extend_capped(response.asst_audio_buf, audio_bytes)
 
     def on_audio_interrupted(self) -> None:
         # The SDK fires RealtimeAudioInterrupted on every new user turn after any
@@ -729,10 +743,10 @@ class _RealtimeSessionState:
         return turn.responses.get(response_id) if turn else None
 
     def _start_span(self, name: str, context: Any, attributes: Dict[str, Any]) -> Span:
-        ctx = self._session_ctx
-        if self._provider_session_id and get_value(_SESSION_ID, ctx) is None:
-            ctx = set_value(_SESSION_ID, self._provider_session_id, ctx)
-        token = context_api.attach(ctx)
+        # Context attributes (session, user, metadata, tags) come from the context the
+        # session was created in. The id the endpoint sends in session.created is not used
+        # as session.id: the endpoint would choose which session its calls are filed under.
+        token = context_api.attach(self._session_ctx)
         try:
             return self._tracer.start_span(
                 name=name,
@@ -867,6 +881,8 @@ def _finalize_response(
     llm_span.set_status(status)
     llm_span.end()
     response.closed = True
+    # Release the audio buffer; the WAV is already on the span.
+    response.asst_audio_buf = bytearray()
 
 
 def _finalize_user(
@@ -1000,7 +1016,6 @@ def _dispatch_raw(state: _RealtimeSessionState, event: Any) -> None:
 
     elif etype == "session.created":
         session = raw.get("session") or {}
-        state.on_session_created(session.get("id"))
         state.on_session_config(session)
 
     elif etype == "session.updated":
