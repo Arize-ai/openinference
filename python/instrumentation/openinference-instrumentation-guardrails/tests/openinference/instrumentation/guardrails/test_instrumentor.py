@@ -1,5 +1,5 @@
 from importlib.metadata import version
-from typing import Any, Generator, Tuple, cast
+from typing import Any, Generator, List, Tuple, cast
 from unittest.mock import patch
 
 import guardrails
@@ -13,7 +13,7 @@ from guardrails.validator_base import (  # type: ignore[import-untyped]
     register_validator,
 )
 from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.util._importlib_metadata import entry_points
@@ -137,6 +137,50 @@ def test_guardrails_instrumentation(
             assert attributes["openinference.span.kind"] == "GUARDRAIL"
             assert "input.value" in attributes
             assert not span.status.is_ok, "guard_parse span status should not be OK"
+
+
+def test_callable_on_fail_handler_runs(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_guardrails_instrumentation: Any,
+) -> None:
+    """Guardrails describes a callable ``on_fail`` with a plain string, not an enum member."""
+    handled = []
+
+    def on_fail(value: Any, fail_result: FailResult) -> str:
+        handled.append(value)
+        return "fixed value"
+
+    outcome = Guard().use(TwoWords, on_fail=on_fail).validate("more than two")
+
+    assert handled == ["more than two"]
+    assert outcome.validated_output == "fixed value"
+    (span,) = _get_post_validation_spans(in_memory_span_exporter)
+    attributes = dict(span.attributes or {})
+    assert attributes["validator_name"] == "two-words"
+    assert attributes["validator_on_fail"] == "custom"
+    assert attributes["output.value"] == "fail"
+    assert span.status.is_ok
+
+
+def test_attribute_errors_do_not_fail_the_guard_call(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_guardrails_instrumentation: Any,
+) -> None:
+    # A list that mixes mappings with scalars cannot be flattened into span attributes.
+    metadata = {"tags": [{"name": "urgent"}, "billing"]}
+    with patch.object(TwoWords, "validate", return_value=PassResult(metadata=metadata)):
+        outcome = Guard().use(TwoWords, on_fail="exception").validate("two words")
+
+    assert outcome.validation_passed
+    (span,) = _get_post_validation_spans(in_memory_span_exporter)
+    assert dict(span.attributes or {})["output.value"] == "pass"
+    assert span.status.is_ok
+
+
+def _get_post_validation_spans(exporter: InMemorySpanExporter) -> List[ReadableSpan]:
+    return [
+        span for span in exporter.get_finished_spans() if span.name.endswith(".after_run_validator")
+    ]
 
 
 def test_guardrails_uninstrumentation(tracer_provider: TracerProvider) -> None:
