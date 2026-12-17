@@ -6,7 +6,7 @@ import {
   safelyJSONParse,
   safelyJSONStringify,
 } from "@arizeai/openinference-core";
-import { LLMProvider, SemanticConventions } from "@arizeai/openinference-semantic-conventions";
+import { LLMProvider } from "@arizeai/openinference-semantic-conventions";
 
 import type { StringKeyedObject } from "../types";
 import {
@@ -792,6 +792,7 @@ function setInvocationParameter({
 /**
  * Extract attributes from action group invocation input.
  * Extracts tool call, messages, tool attributes, and metadata for action group invocation.
+ * `tool.parameters` holds the action's parameters; the invocation details go in `metadata`.
  */
 function getAttributesFromActionGroupInvocationInput(actionInput: StringKeyedObject): Attributes {
   const name = getStringAttributeValueFromUnknown(actionInput?.function) ?? undefined;
@@ -843,8 +844,7 @@ function getAttributesFromActionGroupInvocationInput(actionInput: StringKeyedObj
   return {
     ...getLLMInputMessageAttributes(messages),
     ...toolAttributes,
-    [SemanticConventions.TOOL_PARAMETERS]:
-      safelyJSONStringify(llmInvocationParameters) ?? undefined,
+    metadata: safelyJSONStringify(llmInvocationParameters) ?? undefined,
   };
 }
 
