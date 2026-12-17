@@ -14,6 +14,7 @@ from typing import (
     Iterable,
     Iterator,
     Mapping,
+    Optional,
     Tuple,
 )
 
@@ -23,8 +24,14 @@ from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.trace import INVALID_SPAN
 from opentelemetry.util.types import AttributeValue
 
-from openinference.instrumentation import get_attributes_from_context, safe_json_dumps
+from openinference.instrumentation import (
+    TraceConfig,
+    get_attributes_from_context,
+    get_current_trace_config,
+    safe_json_dumps,
+)
 from openinference.instrumentation.mistralai._request_attributes_extractor import (
+    _redact_images_from_request_parameters,
     _RequestAttributesExtractor,
 )
 from openinference.instrumentation.mistralai._response_accumulator import _ChatCompletionAccumulator
@@ -58,6 +65,11 @@ class _WithTracer(ABC):
     def __init__(self, tracer: trace_api.Tracer, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._tracer = tracer
+
+    def _current_trace_config(self) -> Optional[TraceConfig]:
+        """The tracer's config with any active ``using_trace_config`` override applied."""
+        config = getattr(self._tracer, "_self_config", None)
+        return get_current_trace_config(config) if isinstance(config, TraceConfig) else None
 
     @contextmanager
     def _start_as_current_span(
@@ -109,6 +121,14 @@ class _WithMistralAI(ABC):
     ) -> Iterator[Tuple[str, AttributeValue]]:
         yield SpanAttributes.OPENINFERENCE_SPAN_KIND, self._get_span_kind()
         try:
+            if TYPE_CHECKING:
+                assert isinstance(self, _WithTracer)
+            if config := self._current_trace_config():
+                request_parameters = _redact_images_from_request_parameters(
+                    request_parameters,
+                    hide_input_images=bool(config.hide_input_images),
+                    base64_image_max_length=int(config.base64_image_max_length or 0),
+                )
             yield from _as_input_attributes(_io_value_and_type(request_parameters))
         except Exception:
             logger.exception(
