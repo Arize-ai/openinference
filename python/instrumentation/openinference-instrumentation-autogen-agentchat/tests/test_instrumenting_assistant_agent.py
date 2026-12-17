@@ -151,6 +151,29 @@ class TestAssistantAgent:
         assert not attributes
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("outcome", ["complete", "close"])
+    async def test_successful_agent_stream(
+        self, outcome: str, in_memory_span_exporter: InMemorySpanExporter
+    ) -> None:
+        from autogen_agentchat.agents import AssistantAgent
+        from autogen_agentchat.base import Response
+        from autogen_core import CancellationToken
+        from autogen_ext.models.replay import ReplayChatCompletionClient
+
+        agent = AssistantAgent("agent", model_client=ReplayChatCompletionClient(["done"]))
+        stream = agent.on_messages_stream([], CancellationToken())
+        assert isinstance(await stream.__anext__(), Response)
+        if outcome == "close":
+            await stream.aclose()
+        else:
+            with pytest.raises(StopAsyncIteration):
+                await stream.__anext__()
+
+        spans = in_memory_span_exporter.get_finished_spans()
+        assert spans[-1].name == "agent.on_messages_stream"
+        assert spans[-1].status.status_code == trace_api.StatusCode.OK
+
+    @pytest.mark.asyncio
     async def test_failed_agent(self, in_memory_span_exporter: InMemorySpanExporter) -> None:
         from autogen_agentchat.agents import AssistantAgent
         from autogen_ext.models.replay import ReplayChatCompletionClient
