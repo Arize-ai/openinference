@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.3.14](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.3.13...python-openinference-instrumentation-mistralai-v2.3.14) (2026-12-17)
+
+
+### Bug Fixes
+
+* **mistralai:** record tool call ids on input and output messages ([#4457](https://github.com/Arize-ai/openinference/issues/4457)) ([6fd74f0](https://github.com/Arize-ai/openinference/commit/6fd74f0ad72a459784487c4d5b101ed4d652a8ab))
+
 ## [2.3.13](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.3.12...python-openinference-instrumentation-mistralai-v2.3.13) (2026-12-17)
 
 

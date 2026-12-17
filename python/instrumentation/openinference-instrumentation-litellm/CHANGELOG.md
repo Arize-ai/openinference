@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.66](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.65...python-openinference-instrumentation-litellm-v0.1.66) (2026-12-17)
+
+
+### Bug Fixes
+
+* **litellm:** record interrupted chat streams as errors ([#4785](https://github.com/Arize-ai/openinference/issues/4785)) ([7711f0b](https://github.com/Arize-ai/openinference/commit/7711f0b97636e943f1b3d7d5fdb0b1f126be65e6))
+
 ## [0.1.65](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-litellm-v0.1.64...python-openinference-instrumentation-litellm-v0.1.65) (2026-12-17)
 
 
