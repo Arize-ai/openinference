@@ -37,6 +37,7 @@ from openinference.instrumentation import (
     Tool,
     TraceConfig,
     get_attributes_from_context,
+    get_current_trace_config,
     get_input_attributes,
     get_llm_attributes,
     get_llm_invocation_parameter_attributes,
@@ -52,10 +53,14 @@ from openinference.instrumentation.litellm._anthropic_messages_attributes import
     _get_attributes_from_anthropic_input_messages,
     _get_attributes_from_anthropic_output_message,
     _get_output_text_from_anthropic_response,
+    _redact_credentials,
+    _redact_images,
+    _redact_tool_credentials,
 )
 from openinference.instrumentation.litellm._responses_attributes import (
     _get_attributes_from_response_input,
     _get_attributes_from_response_output,
+    _redact_response_input_images,
 )
 from openinference.instrumentation.litellm.package import _instruments
 from openinference.instrumentation.litellm.version import __version__
@@ -375,7 +380,9 @@ def _suppress_extractor_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 
 @_suppress_extractor_errors
-def _instrument_func_type_responses(span: trace_api.Span, kwargs: Dict[str, Any]) -> None:
+def _instrument_func_type_responses(
+    span: trace_api.Span, kwargs: Dict[str, Any], config: TraceConfig
+) -> None:
     """
     Currently instruments the functions:
         litellm.responses()
@@ -391,11 +398,18 @@ def _instrument_func_type_responses(span: trace_api.Span, kwargs: Dict[str, Any]
         span.set_attributes(get_llm_provider_attributes(provider))
     if message_objs := _get_attributes_from_response_input(kwargs):
         span.set_attributes(get_llm_attributes(input_messages=message_objs))
-        span.set_attributes(get_input_attributes(kwargs.get("input")))
-    invocation_params = {k: v for k, v in kwargs.items() if k not in RESPONSES_KEYS_TO_REDACT}
+        input_value = kwargs.get("input")
+        if config.hide_inputs or config.hide_input_images:
+            input_value = _redact_response_input_images(input_value)
+        span.set_attributes(get_input_attributes(input_value))
+    invocation_params = _redact_credentials(
+        {k: v for k, v in kwargs.items() if k not in RESPONSES_KEYS_TO_REDACT}
+    )
     span.set_attributes(get_llm_invocation_parameter_attributes(invocation_params))
     span.set_attributes(
-        get_llm_tool_attributes([Tool(json_schema=tool) for tool in kwargs.get("tools", [])])
+        get_llm_tool_attributes(
+            [Tool(json_schema=_redact_tool_credentials(tool)) for tool in kwargs.get("tools", [])]
+        )
     )
 
 
@@ -439,7 +453,9 @@ def _instrument_func_type_completion(span: trace_api.Span, kwargs: Dict[str, Any
             )
             _set_span_attribute(span, SpanAttributes.INPUT_MIME_TYPE, "application/json")
 
-    invocation_params = {k: v for k, v in kwargs.items() if k not in KEYS_TO_REDACT}
+    invocation_params = _redact_credentials(
+        {k: v for k, v in kwargs.items() if k not in KEYS_TO_REDACT}
+    )
     _set_span_attribute(
         span, SpanAttributes.LLM_INVOCATION_PARAMETERS, safe_json_dumps(invocation_params)
     )
@@ -451,7 +467,7 @@ def _instrument_func_type_completion(span: trace_api.Span, kwargs: Dict[str, Any
                 _set_span_attribute(
                     span,
                     f"{SpanAttributes.LLM_TOOLS}.{idx}.{ToolAttributes.TOOL_JSON_SCHEMA}",
-                    safe_json_dumps(tool),
+                    safe_json_dumps(_redact_tool_credentials(tool)),
                 )
 
 
@@ -472,9 +488,9 @@ def _instrument_func_type_embedding(span: trace_api.Span, kwargs: Dict[str, Any]
     )
 
     # Extract invocation parameters (exclude sensitive keys and input)
-    invocation_params = {
-        k: v for k, v in kwargs.items() if k not in KEYS_TO_REDACT and k != "input"
-    }
+    invocation_params = _redact_credentials(
+        {k: v for k, v in kwargs.items() if k not in KEYS_TO_REDACT and k != "input"}
+    )
     if invocation_params:
         _set_span_attribute(
             span, SpanAttributes.EMBEDDING_INVOCATION_PARAMETERS, safe_json_dumps(invocation_params)
@@ -564,7 +580,9 @@ def _bind_anthropic_messages_arguments(
 
 
 @_suppress_extractor_errors
-def _instrument_func_type_anthropic_messages(span: trace_api.Span, kwargs: Dict[str, Any]) -> None:
+def _instrument_func_type_anthropic_messages(
+    span: trace_api.Span, kwargs: Dict[str, Any], config: TraceConfig
+) -> None:
     """
     Instruments:
         litellm.anthropic.create() / litellm.anthropic.messages.create()
@@ -584,18 +602,25 @@ def _instrument_func_type_anthropic_messages(span: trace_api.Span, kwargs: Dict[
 
     messages = kwargs.get("messages") or []
     system = kwargs.get("system")
-    for key, value in _get_attributes_from_anthropic_input_messages(messages, system):
+    hide_images = bool(config.hide_inputs or config.hide_input_images)
+    for key, value in _get_attributes_from_anthropic_input_messages(messages, system, hide_images):
         _set_span_attribute(span, key, value)
 
     input_payload: Dict[str, Any] = {"messages": list(messages)}
     if system:
         input_payload["system"] = system
-    _set_span_attribute(span, SpanAttributes.INPUT_VALUE, safe_json_dumps(input_payload))
+    _set_span_attribute(
+        span,
+        SpanAttributes.INPUT_VALUE,
+        safe_json_dumps(_redact_images(input_payload) if hide_images else input_payload),
+    )
     _set_span_attribute(
         span, SpanAttributes.INPUT_MIME_TYPE, OpenInferenceMimeTypeValues.JSON.value
     )
 
-    invocation_params = {k: v for k, v in kwargs.items() if k not in ANTHROPIC_KEYS_TO_REDACT}
+    invocation_params = _redact_credentials(
+        {k: v for k, v in kwargs.items() if k not in ANTHROPIC_KEYS_TO_REDACT}
+    )
     _set_span_attribute(
         span, SpanAttributes.LLM_INVOCATION_PARAMETERS, safe_json_dumps(invocation_params)
     )
@@ -606,7 +631,7 @@ def _instrument_func_type_anthropic_messages(span: trace_api.Span, kwargs: Dict[
                 _set_span_attribute(
                     span,
                     f"{SpanAttributes.LLM_TOOLS}.{idx}.{ToolAttributes.TOOL_JSON_SCHEMA}",
-                    safe_json_dumps(tool),
+                    safe_json_dumps(_redact_tool_credentials(tool)),
                 )
 
 
@@ -626,6 +651,7 @@ def _as_anthropic_messages_mapping(result: Any) -> Optional[Mapping[str, Any]]:
     return None
 
 
+@_suppress_extractor_errors
 def _finalize_anthropic_messages_span(span: trace_api.Span, result: Any) -> None:
     response = _as_anthropic_messages_mapping(result)
     if response is None:
@@ -688,17 +714,39 @@ def _finalize_anthropic_messages_span(span: trace_api.Span, result: Any) -> None
     _set_span_status(span, result)
 
 
+@_suppress_extractor_errors
+def _process_anthropic_messages_chunk(
+    accumulator: AnthropicMessagesStreamAccumulator, chunk: Any
+) -> None:
+    accumulator.process_chunk(chunk)
+
+
+@_suppress_extractor_errors
+def _finish_anthropic_messages_stream(
+    span: trace_api.Span, accumulator: AnthropicMessagesStreamAccumulator
+) -> None:
+    accumulator.finish()
+    _finalize_anthropic_messages_span(span, accumulator.to_response())
+
+
+# The span is current only while the wrapped stream advances, never across a `yield`: a
+# context attached across one stays in the consumer's context, and leaks into later requests
+# if the stream is finished or abandoned outside the scope it was first read in.
 def _finalize_sync_anthropic_messages_streaming_span(span: trace_api.Span, stream: Any) -> Any:
     accumulator = AnthropicMessagesStreamAccumulator()
     try:
-        with trace_api.use_span(
-            span, end_on_exit=False, record_exception=False, set_status_on_exception=False
-        ):
-            for chunk in stream:
-                accumulator.process_chunk(chunk)
-                yield chunk
-        accumulator.finish()
-        _finalize_anthropic_messages_span(span, accumulator.to_response())
+        iterator = iter(stream)
+        while True:
+            with trace_api.use_span(
+                span, end_on_exit=False, record_exception=False, set_status_on_exception=False
+            ):
+                try:
+                    chunk = next(iterator)
+                except StopIteration:
+                    break
+            _process_anthropic_messages_chunk(accumulator, chunk)
+            yield chunk
+        _finish_anthropic_messages_stream(span, accumulator)
     except Exception as e:
         span.record_exception(e)
         span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, description=str(e)))
@@ -712,14 +760,18 @@ async def _finalize_async_anthropic_messages_streaming_span(
 ) -> Any:
     accumulator = AnthropicMessagesStreamAccumulator()
     try:
-        with trace_api.use_span(
-            span, end_on_exit=False, record_exception=False, set_status_on_exception=False
-        ):
-            async for chunk in stream:
-                accumulator.process_chunk(chunk)
-                yield chunk
-        accumulator.finish()
-        _finalize_anthropic_messages_span(span, accumulator.to_response())
+        iterator = stream.__aiter__()
+        while True:
+            with trace_api.use_span(
+                span, end_on_exit=False, record_exception=False, set_status_on_exception=False
+            ):
+                try:
+                    chunk = await iterator.__anext__()
+                except StopAsyncIteration:
+                    break
+            _process_anthropic_messages_chunk(accumulator, chunk)
+            yield chunk
+        _finish_anthropic_messages_stream(span, accumulator)
     except Exception as e:
         span.record_exception(e)
         span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, description=str(e)))
@@ -1199,48 +1251,52 @@ def _set_streaming_output_attributes(
     return aggregated_output
 
 
+@_suppress_extractor_errors
+def _accumulate_streaming_chunk(output_messages: Dict[int, Dict[str, Any]], token: Any) -> Any:
+    """Adds a chunk to the output messages and returns its usage. A malformed chunk is logged
+    and skipped, so that it never stops the caller's stream."""
+    if token.choices:
+        for choice in token.choices:
+            idx = choice.index
+            entry = output_messages.get(idx)
+            if entry is None:
+                entry = output_messages[idx] = {"role": None, "content": ""}
+            if (finish_reason := getattr(choice, "finish_reason", None)) is not None:
+                entry["finish_reason"] = finish_reason
+            delta = choice.delta
+            if delta:
+                role = getattr(delta, "role", None)
+                content = getattr(delta, "content", None)
+                if role is not None and entry["role"] is None:
+                    entry["role"] = role
+                if content is not None:
+                    entry["content"] += content
+                if reasoning_content := getattr(delta, "reasoning_content", None):
+                    entry["reasoning_content"] = (
+                        entry.get("reasoning_content", "") + reasoning_content
+                    )
+                if thinking_blocks := getattr(delta, "thinking_blocks", None):
+                    _accumulate_thinking_blocks(
+                        thinking_blocks, entry.setdefault("thinking_blocks", [])
+                    )
+                if reasoning_items := getattr(delta, "reasoning_items", None):
+                    # Emitted once, as a full list, on the final response.completed
+                    # chunk (see litellm's litellm_responses_transformation), so this
+                    # is a replace, not an incremental accumulation like the above.
+                    entry["reasoning_items"] = reasoning_items
+                if tool_calls := getattr(delta, "tool_calls", None):
+                    _accumulate_tool_calls(tool_calls, entry.setdefault("tool_calls", {}))
+    return getattr(token, "usage", None)
+
+
 def _finalize_sync_streaming_span(span: trace_api.Span, stream: Any) -> Any:
     output_messages: Dict[int, Dict[str, Any]] = {}
     usage_stats = None
-    aggregated_output: Optional[str] = None
     try:
         for token in stream:
-            if token.choices:
-                for choice in token.choices:
-                    idx = choice.index
-                    entry = output_messages.get(idx)
-                    if entry is None:
-                        entry = output_messages[idx] = {"role": None, "content": ""}
-                    if (finish_reason := getattr(choice, "finish_reason", None)) is not None:
-                        entry["finish_reason"] = finish_reason
-                    delta = choice.delta
-                    if delta:
-                        role = getattr(delta, "role", None)
-                        content = getattr(delta, "content", None)
-                        if role is not None and entry["role"] is None:
-                            entry["role"] = role
-                        if content is not None:
-                            entry["content"] += content
-                        if reasoning_content := getattr(delta, "reasoning_content", None):
-                            entry["reasoning_content"] = (
-                                entry.get("reasoning_content", "") + reasoning_content
-                            )
-                        if thinking_blocks := getattr(delta, "thinking_blocks", None):
-                            _accumulate_thinking_blocks(
-                                thinking_blocks, entry.setdefault("thinking_blocks", [])
-                            )
-                        if reasoning_items := getattr(delta, "reasoning_items", None):
-                            # Emitted once, as a full list, on the final response.completed
-                            # chunk (see litellm's litellm_responses_transformation), so this
-                            # is a replace, not an incremental accumulation like the above.
-                            entry["reasoning_items"] = reasoning_items
-                        if tool_calls := getattr(delta, "tool_calls", None):
-                            _accumulate_tool_calls(tool_calls, entry.setdefault("tool_calls", {}))
-            usage_attrs = getattr(token, "usage", None)
-            if usage_attrs:
+            if usage_attrs := _accumulate_streaming_chunk(output_messages, token):
                 usage_stats = usage_attrs
             yield token
-        aggregated_output = _set_streaming_output_attributes(span, output_messages, usage_stats)
     except GeneratorExit:
         # Closing a stream early is not a provider failure.
         raise
@@ -1249,58 +1305,25 @@ def _finalize_sync_streaming_span(span: trace_api.Span, stream: Any) -> Any:
         span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, description=str(e)))
         raise
     else:
-        _set_span_status(span, aggregated_output)
+        span.set_status(trace_api.Status(trace_api.StatusCode.OK))
     finally:
-        if aggregated_output is None:
-            try:
-                _set_streaming_output_attributes(span, output_messages, usage_stats)
-            except Exception:
-                logger.exception("Failed to record partial streaming span output")
+        # Records the output even if the stream was interrupted, and never raises into the
+        # caller's stream.
+        try:
+            _set_streaming_output_attributes(span, output_messages, usage_stats)
+        except Exception:
+            logger.exception("Failed to record streaming span output")
         span.end()
 
 
 async def _finalize_streaming_span(span: trace_api.Span, stream: Any) -> Any:
     output_messages: Dict[int, Dict[str, Any]] = {}
     usage_stats = None
-    aggregated_output: Optional[str] = None
     try:
         async for token in stream:
-            if token.choices:
-                for choice in token.choices:
-                    idx = choice.index
-                    entry = output_messages.get(idx)
-                    if entry is None:
-                        entry = output_messages[idx] = {"role": None, "content": ""}
-                    if (finish_reason := getattr(choice, "finish_reason", None)) is not None:
-                        entry["finish_reason"] = finish_reason
-                    delta = choice.delta
-                    if delta:
-                        role = getattr(delta, "role", None)
-                        content = getattr(delta, "content", None)
-                        if role is not None and entry["role"] is None:
-                            entry["role"] = role
-                        if content is not None:
-                            entry["content"] += content
-                        if reasoning_content := getattr(delta, "reasoning_content", None):
-                            entry["reasoning_content"] = (
-                                entry.get("reasoning_content", "") + reasoning_content
-                            )
-                        if thinking_blocks := getattr(delta, "thinking_blocks", None):
-                            _accumulate_thinking_blocks(
-                                thinking_blocks, entry.setdefault("thinking_blocks", [])
-                            )
-                        if reasoning_items := getattr(delta, "reasoning_items", None):
-                            # Emitted once, as a full list, on the final response.completed
-                            # chunk (see litellm's litellm_responses_transformation), so this
-                            # is a replace, not an incremental accumulation like the above.
-                            entry["reasoning_items"] = reasoning_items
-                        if tool_calls := getattr(delta, "tool_calls", None):
-                            _accumulate_tool_calls(tool_calls, entry.setdefault("tool_calls", {}))
-            usage_attrs = getattr(token, "usage", None)
-            if usage_attrs:
+            if usage_attrs := _accumulate_streaming_chunk(output_messages, token):
                 usage_stats = usage_attrs
             yield token
-        aggregated_output = _set_streaming_output_attributes(span, output_messages, usage_stats)
     except GeneratorExit:
         raise
     except BaseException as e:
@@ -1308,13 +1331,14 @@ async def _finalize_streaming_span(span: trace_api.Span, stream: Any) -> Any:
         span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, description=str(e)))
         raise
     else:
-        _set_span_status(span, aggregated_output)
+        span.set_status(trace_api.Status(trace_api.StatusCode.OK))
     finally:
-        if aggregated_output is None:
-            try:
-                _set_streaming_output_attributes(span, output_messages, usage_stats)
-            except Exception:
-                logger.exception("Failed to record partial streaming span output")
+        # Records the output even if the stream was interrupted, and never raises into the
+        # caller's stream.
+        try:
+            _set_streaming_output_attributes(span, output_messages, usage_stats)
+        except Exception:
+            logger.exception("Failed to record streaming span output")
         span.end()
 
 
@@ -1396,6 +1420,7 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
             config = TraceConfig()
         else:
             assert isinstance(config, TraceConfig)
+        self._config = config
         self._tracer = OITracer(
             trace_api.get_tracer(__name__, __version__, tracer_provider),
             config=config,
@@ -1489,7 +1514,9 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
         span = self._tracer.start_span(
             name="messages.create", attributes=dict(get_attributes_from_context())
         )
-        _instrument_func_type_anthropic_messages(span, arguments)
+        _instrument_func_type_anthropic_messages(
+            span, arguments, get_current_trace_config(self._config)
+        )
         try:
             with trace_api.use_span(
                 span, end_on_exit=False, record_exception=False, set_status_on_exception=False
@@ -1517,7 +1544,9 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
         span = self._tracer.start_span(
             name="messages.create", attributes=dict(get_attributes_from_context())
         )
-        _instrument_func_type_anthropic_messages(span, arguments)
+        _instrument_func_type_anthropic_messages(
+            span, arguments, get_current_trace_config(self._config)
+        )
         try:
             with trace_api.use_span(
                 span, end_on_exit=False, record_exception=False, set_status_on_exception=False
@@ -1540,7 +1569,7 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
             span = self._tracer.start_span(
                 name="responses", attributes=dict(get_attributes_from_context())
             )
-            _instrument_func_type_responses(span, kwargs)
+            _instrument_func_type_responses(span, kwargs, get_current_trace_config(self._config))
 
             try:
                 with trace_api.use_span(
@@ -1561,7 +1590,9 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
             with self._tracer.start_as_current_span(
                 name="responses", attributes=dict(get_attributes_from_context())
             ) as span:
-                _instrument_func_type_responses(span, kwargs)
+                _instrument_func_type_responses(
+                    span, kwargs, get_current_trace_config(self._config)
+                )
                 with _responses_call():
                     result = self.original_litellm_funcs["responses"](*args, **kwargs)
                 _finalize_span(span, result)
@@ -1575,7 +1606,7 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
             span = self._tracer.start_span(
                 name="aresponses", attributes=dict(get_attributes_from_context())
             )
-            _instrument_func_type_responses(span, kwargs)
+            _instrument_func_type_responses(span, kwargs, get_current_trace_config(self._config))
             try:
                 with trace_api.use_span(
                     span, end_on_exit=False, record_exception=False, set_status_on_exception=False
@@ -1597,7 +1628,9 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
             with self._tracer.start_as_current_span(
                 name="aresponses", attributes=dict(get_attributes_from_context())
             ) as span:
-                _instrument_func_type_responses(span, kwargs)
+                _instrument_func_type_responses(
+                    span, kwargs, get_current_trace_config(self._config)
+                )
                 with _responses_call():
                     result = await self.original_litellm_funcs["aresponses"](*args, **kwargs)
                 _finalize_span(span, result)
@@ -1690,7 +1723,7 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
 
     async def _acompletion_with_retries_wrapper(self, *args: Any, **kwargs: Any) -> Any:
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
-            return self.original_litellm_funcs["acompletion_with_retries"](*args, **kwargs)
+            return await self.original_litellm_funcs["acompletion_with_retries"](*args, **kwargs)
         with self._tracer.start_as_current_span(
             name="acompletion_with_retries", attributes=dict(get_attributes_from_context())
         ) as span:
@@ -1712,7 +1745,7 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
 
     async def _aembedding_wrapper(self, *args: Any, **kwargs: Any) -> Any:
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
-            return self.original_litellm_funcs["aembedding"](*args, **kwargs)
+            return await self.original_litellm_funcs["aembedding"](*args, **kwargs)
         with self._tracer.start_as_current_span(
             name="CreateEmbeddings", attributes=dict(get_attributes_from_context())
         ) as span:
@@ -1734,7 +1767,7 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
 
     async def _aimage_generation_wrapper(self, *args: Any, **kwargs: Any) -> Any:
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
-            return self.original_litellm_funcs["aimage_generation"](*args, **kwargs)
+            return await self.original_litellm_funcs["aimage_generation"](*args, **kwargs)
         with self._tracer.start_as_current_span(
             name="aimage_generation", attributes=dict(get_attributes_from_context())
         ) as span:
