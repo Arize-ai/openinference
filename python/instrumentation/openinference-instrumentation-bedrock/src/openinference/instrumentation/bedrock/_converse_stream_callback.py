@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 import logging
 from typing import TYPE_CHECKING, Any, Dict, List, TypeVar, cast
@@ -86,7 +87,8 @@ class _ConverseStreamCallback:
                         reasoning.get("redactedContent", b"") + reasoning_delta["redactedContent"]
                     )
         if "contentBlockStart" in obj:
-            content.append(dict(obj["contentBlockStart"]["start"]))
+            # The event is also handed to the application, so accumulate into our own copy.
+            content.append(copy.deepcopy(dict(obj["contentBlockStart"]["start"])))
         if "contentBlockStop" in obj:
             index = obj["contentBlockStop"]["contentBlockIndex"]
             if (
