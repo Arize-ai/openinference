@@ -47,6 +47,7 @@ class LangChainInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignor
             assert isinstance(config, TraceConfig)
         import langchain_core
 
+        from openinference.instrumentation.langchain._context import _ContextPropagator
         from openinference.instrumentation.langchain._tracer import OpenInferenceTracer
 
         tracer = OITracer(
@@ -63,9 +64,15 @@ class LangChainInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignor
             "BaseCallbackManager.__init__",
             _BaseCallbackManagerInit(self._tracer),
         )
+        self._context_propagator: Optional[_ContextPropagator] = _ContextPropagator(self._tracer)
+        self._context_propagator.instrument()
 
     def _uninstrument(self, **kwargs: Any) -> None:
         import langchain_core
+
+        if propagator := getattr(self, "_context_propagator", None):
+            propagator.uninstrument()
+        self._context_propagator = None
 
         langchain_core.callbacks.BaseCallbackManager.__init__ = self._original_callback_manager_init  # type: ignore
         self._original_callback_manager_init = None  # type: ignore

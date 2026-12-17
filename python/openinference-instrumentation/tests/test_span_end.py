@@ -3,6 +3,7 @@
 from typing import Any, List
 
 import pytest
+from opentelemetry.sdk.trace import SpanLimits
 from opentelemetry.sdk.trace import TracerProvider as SDKTracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -50,6 +51,24 @@ def test_ending_a_dropped_span_does_not_raise(
     assert not in_memory_span_exporter.get_finished_spans()
 
 
+def test_ending_a_genai_semconv_only_span_whose_wrapped_span_already_ended_does_not_raise(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """The SDK freezes a span's attributes when it ends, so the OpenInference
+    attributes can no longer be removed once the wrapped span ended directly."""
+    tracer_provider = TracerProvider(config=TraceConfig(genai_semconv_only=True))
+    tracer_provider.add_span_processor(SimpleSpanProcessor(in_memory_span_exporter))
+    tracer = tracer_provider.get_tracer(__name__)
+
+    span = tracer.start_span(
+        "llm-span", openinference_span_kind="llm", attributes={"llm.model_name": "m"}
+    )
+    span.__wrapped__.end()  # type: ignore[attr-defined]
+    span.end()
+
+    assert len(in_memory_span_exporter.get_finished_spans()) == 1
+
+
 @pytest.fixture
 def default_limits_tracer(in_memory_span_exporter: InMemorySpanExporter) -> OITracer:
     # openinference's TracerProvider raises the attribute limit to 10000; the
@@ -82,9 +101,9 @@ def test_context_attributes_survive_when_span_exceeds_attribute_limit(
     default_limits_tracer: OITracer,
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
-    """The SDK evicts the oldest attributes once a span holds 128. Context
+    """Once a span holds 128 attributes the SDK drops attributes. Context
     attributes are applied at span start, so they must be replayed on end
-    like the span kind; the oldest per-message attributes go instead."""
+    like the span kind; per-message attributes go instead."""
     with using_attributes(
         session_id="s-1",
         user_id="u-1",
@@ -113,10 +132,10 @@ def test_context_attributes_survive_when_span_exceeds_attribute_limit(
     assert attributes.get(SpanAttributes.LLM_SYSTEM) == "openai"
     assert attributes.get(SpanAttributes.LLM_PROVIDER) == "openai"
     assert attributes.get(SpanAttributes.LLM_MODEL_NAME) == "gpt-4o"
-    # The 11 replayed attributes take 11 of the 128 slots; the rest hold the
-    # newest 117 message attributes, and the oldest ones are evicted.
-    message_keys = _message_keys()
-    assert [k for k in attributes if k in message_keys] == message_keys[-117:]
+    # The 11 replayed attributes take 11 of the 128 slots and message attributes
+    # hold the other 117. Which message attributes are dropped is SDK policy.
+    message_keys = set(_message_keys())
+    assert sum(k in message_keys for k in attributes) == 117
     assert len(attributes) == 128
 
 
@@ -134,8 +153,8 @@ def test_llm_identity_attributes_survive_when_span_exceeds_attribute_limit(
     assert attributes.get(SpanAttributes.LLM_SYSTEM) == "openai"
     assert attributes.get(SpanAttributes.LLM_PROVIDER) == "openai"
     assert attributes.get(SpanAttributes.LLM_MODEL_NAME) == "gpt-4o"
-    message_keys = _message_keys()
-    assert [k for k in attributes if k in message_keys] == message_keys[-124:]
+    message_keys = set(_message_keys())
+    assert sum(k in message_keys for k in attributes) == 124
     assert len(attributes) == 128
 
 
@@ -153,3 +172,56 @@ def test_replayed_sequence_is_snapshotted_when_set(
     (finished,) = in_memory_span_exporter.get_finished_spans()
     assert finished.dropped_attributes > 0
     assert (finished.attributes or {}).get(SpanAttributes.TAG_TAGS) == ("a",)
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        pytest.param(SpanAttributes.LLM_MODEL_NAME, "gpt-4o", id="llm-model-name"),
+        pytest.param(SpanAttributes.SESSION_ID, "s-1", id="context-session-id"),
+    ],
+)
+def test_replayed_attribute_set_after_span_is_full_survives(
+    in_memory_span_exporter: InMemorySpanExporter,
+    key: str,
+    value: str,
+) -> None:
+    """A replayed attribute first set once the span already holds the maximum
+    number of attributes must still be on the finished span. Which unprotected
+    attributes are dropped to make room is SDK policy, so it is not asserted."""
+    max_attributes = 4
+    provider = SDKTracerProvider(span_limits=SpanLimits(max_attributes=max_attributes))
+    provider.add_span_processor(SimpleSpanProcessor(in_memory_span_exporter))
+    tracer = OITracer(provider.get_tracer(__name__), config=TraceConfig())
+
+    with tracer.start_as_current_span("llm", openinference_span_kind="llm") as span:
+        for i in range(10):
+            span.set_attribute(f"filler.{i}", i)
+        span.set_attribute(key, value)
+
+    (finished,) = in_memory_span_exporter.get_finished_spans()
+    attributes = dict(finished.attributes or {})
+    assert attributes.get(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
+    assert attributes.get(key) == value
+    assert len(attributes) == max_attributes
+    assert finished.dropped_attributes > 0
+
+
+def test_ending_a_full_span_whose_wrapped_span_already_ended_does_not_raise(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """An ended SDK span's attributes are immutable, so end() must not try to
+    make room on it."""
+    provider = SDKTracerProvider(span_limits=SpanLimits(max_attributes=4))
+    provider.add_span_processor(SimpleSpanProcessor(in_memory_span_exporter))
+    tracer = OITracer(provider.get_tracer(__name__), config=TraceConfig())
+
+    span = tracer.start_span("llm", openinference_span_kind="llm")
+    for i in range(10):
+        span.set_attribute(f"filler.{i}", i)
+    span.set_attribute(SpanAttributes.LLM_MODEL_NAME, "gpt-4o")
+    getattr(span, "__wrapped__").end()  # end the SDK span behind the proxy
+    span.end()
+
+    (finished,) = in_memory_span_exporter.get_finished_spans()
+    assert len(finished.attributes or {}) == 4

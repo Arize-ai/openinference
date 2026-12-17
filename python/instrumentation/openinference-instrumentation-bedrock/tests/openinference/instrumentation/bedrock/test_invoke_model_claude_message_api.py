@@ -2,7 +2,7 @@ import base64
 import io
 import json
 from pathlib import Path
-from typing import Any, Dict, Tuple, cast
+from typing import Any, Dict, Optional, Tuple, cast
 from unittest.mock import MagicMock
 
 import aioboto3
@@ -107,6 +107,7 @@ def _pop_response_attributes(attributes: Dict[str, Any], stream: bool) -> None:
     assert attributes.pop("llm.finish_reason") == "end_turn"
     assert attributes.pop("llm.token_count.prompt") == 5
     assert attributes.pop("llm.token_count.completion") == 1
+    assert attributes.pop("llm.token_count.total") == 6
     assert attributes.pop("llm.output_messages.0.message.role") == "assistant"
     assert attributes.pop("llm.provider") == "aws"
     assert attributes.pop("llm.system") == "anthropic"
@@ -119,12 +120,45 @@ def _pop_response_attributes(attributes: Dict[str, Any], stream: bool) -> None:
     assert json.loads(str(attributes.pop("output.value")))["content"][0]["text"] == "hello"
 
 
+@pytest.mark.parametrize("stream", [False, True], ids=["invoke_model", "stream"])
+@pytest.mark.parametrize(
+    "cache_key, cache_attribute",
+    [
+        ("cache_creation_input_tokens", "llm.token_count.prompt_details.cache_write"),
+        ("cache_read_input_tokens", "llm.token_count.prompt_details.cache_read"),
+    ],
+    ids=["cache_write", "cache_read"],
+)
+def test_token_counts_include_prompt_cache(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    cache_key: str,
+    cache_attribute: str,
+    stream: bool,
+) -> None:
+    usage = {"input_tokens": 9, "output_tokens": 5, cache_key: 8001}
+    _invoke_with_system(tracer_provider, TraceConfig(), _SECRET, stream, usage)
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attributes = dict(span.attributes or {})
+    token_counts = {k: v for k, v in attributes.items() if k.startswith("llm.token_count.")}
+    assert token_counts == {
+        "llm.token_count.prompt": 8010,
+        "llm.token_count.completion": 5,
+        "llm.token_count.total": 8015,
+        cache_attribute: 8001,
+    }
+
+
 def _invoke_with_system(
     tracer_provider: TracerProvider,
     config: TraceConfig,
     system: Any,
     stream: bool,
+    usage: Optional[Dict[str, Any]] = None,
 ) -> None:
+    if usage is None:
+        usage = {"input_tokens": 5, "output_tokens": 1}
     tracer = cast(Tracer, OITracer(tracer_provider.get_tracer(__name__), config=config))
     kwargs = {
         "modelId": _CLAUDE_MODEL_ID,
@@ -149,7 +183,7 @@ def _invoke_with_system(
                     "content": [],
                     "stop_reason": None,
                     "stop_sequence": None,
-                    "usage": {"input_tokens": 5, "output_tokens": 1},
+                    "usage": usage,
                 },
             },
             {
@@ -166,7 +200,7 @@ def _invoke_with_system(
             {
                 "type": "message_delta",
                 "delta": {"stop_reason": "end_turn", "stop_sequence": None},
-                "usage": {"output_tokens": 1},
+                "usage": {"output_tokens": usage["output_tokens"]},
             },
             {"type": "message_stop"},
         )
@@ -188,7 +222,7 @@ def _invoke_with_system(
                 "content": [{"type": "text", "text": "hello"}],
                 "stop_reason": "end_turn",
                 "stop_sequence": None,
-                "usage": {"input_tokens": 5, "output_tokens": 1},
+                "usage": usage,
             }
         ).encode()
         client = MagicMock()
@@ -319,6 +353,7 @@ def test_stream_final_model_name(
     if has_response:
         assert attributes.pop("llm.output_messages.0.message.role") == "assistant"
         assert attributes.pop("llm.token_count.prompt") == 7
+        assert attributes.pop("llm.token_count.total") == 7
         assert attributes.pop("output.mime_type") == "application/json"
         assert json.loads(str(attributes.pop("output.value")))["model"] == "claude-3-haiku"
     assert not attributes
@@ -352,6 +387,7 @@ def _assert_invoke_model_span_attributes(
     assert attributes.pop("llm.system") == "anthropic"
     assert attributes.pop("llm.token_count.completion") == 246
     assert attributes.pop("llm.token_count.prompt") == 38
+    assert attributes.pop("llm.token_count.total") == 284
     assert attributes.pop("openinference.span.kind") == "LLM"
     assert attributes.pop("output.mime_type") == "application/json"
     assert attributes.pop("input.mime_type") == "application/json"
@@ -384,6 +420,7 @@ def _assert_invoke_model_with_image_span_attributes(attributes: Dict[str, Any]) 
     assert attributes.pop("llm.system") == "anthropic"
     assert attributes.pop("llm.token_count.completion") == 76
     assert attributes.pop("llm.token_count.prompt") == 480
+    assert attributes.pop("llm.token_count.total") == 556
     assert attributes.pop("openinference.span.kind") == "LLM"
     assert attributes.pop("output.mime_type") == "application/json"
     output = json.loads(str(attributes.pop("output.value")))

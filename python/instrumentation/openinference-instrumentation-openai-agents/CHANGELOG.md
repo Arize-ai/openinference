@@ -1,5 +1,36 @@
 # Changelog
 
+## [2.9.4](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-agents-v2.9.3...python-openinference-instrumentation-openai-agents-v2.9.4) (2026-12-17)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.86 ([#4672](https://github.com/Arize-ai/openinference/issues/4672)) ([03e8c4f](https://github.com/Arize-ai/openinference/commit/03e8c4f06a5769da1d0c989a32ba6d1a574aad7a))
+
+## [2.9.3](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-agents-v2.9.2...python-openinference-instrumentation-openai-agents-v2.9.3) (2026-12-15)
+
+
+### Bug Fixes
+
+* **openai_agents:** handle new openai 3.68 response item and message types ([#4775](https://github.com/Arize-ai/openinference/issues/4775)) ([cc38772](https://github.com/Arize-ai/openinference/commit/cc38772ce9460c1a006e7e7dd3983e62bfe42df9))
+
+## [2.9.2](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-agents-v2.9.1...python-openinference-instrumentation-openai-agents-v2.9.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.85 ([#4657](https://github.com/Arize-ai/openinference/issues/4657)) ([1ea1231](https://github.com/Arize-ai/openinference/commit/1ea1231bdb29fbbbf7e11c79a92e1d5c2bceec1c))
+
+## [2.9.1](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-agents-v2.9.0...python-openinference-instrumentation-openai-agents-v2.9.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.84 ([#4511](https://github.com/Arize-ai/openinference/issues/4511)) ([5537269](https://github.com/Arize-ai/openinference/commit/55372693447113b8db83834df23cfe21ed8cd01d))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.48 ([#4512](https://github.com/Arize-ai/openinference/issues/4512)) ([59465ac](https://github.com/Arize-ai/openinference/commit/59465ac9ba9a67bcea97eed490985a8fd8912bad))
+* **openai-agents:** keep mypy and attribute-limit handling working with OpenTelemetry 1.46 / 0.67b0 ([#4609](https://github.com/Arize-ai/openinference/issues/4609)) ([91c67e9](https://github.com/Arize-ai/openinference/commit/91c67e9cb300e68c38864a2defe85fbb38e77128))
+* **openai-agents:** set the root span to ERROR when the agent run fails ([#4527](https://github.com/Arize-ai/openinference/issues/4527)) ([3d79d5d](https://github.com/Arize-ai/openinference/commit/3d79d5d8f969e9bf44872acd94f3e6632f67e164))
+
 ## [2.9.0](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-agents-v2.8.7...python-openinference-instrumentation-openai-agents-v2.9.0) (2026-12-03)
 
 
