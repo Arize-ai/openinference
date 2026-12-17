@@ -11,7 +11,6 @@ Finding ANT-2026-8JCKL0OL, https://github.com/Arize-ai/openinference/issues/4759
 
 from typing import Dict
 
-import pytest
 from httpx import Response
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
@@ -67,6 +66,8 @@ def test_hide_inputs_redacts_prompt_span_output(
     attributes = dict(spans["ChatPromptTemplate"].attributes or {})
     assert attributes.get(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
     assert SpanAttributes.OUTPUT_MIME_TYPE not in attributes
+    # Outputs are not hidden: the parser still shows the reply it parses.
+    assert ANSWER in str(spans["StrOutputParser"].attributes)
 
 
 def test_hide_outputs_redacts_parser_span_input(
@@ -86,25 +87,5 @@ def test_hide_outputs_redacts_parser_span_input(
     attributes = dict(spans["StrOutputParser"].attributes or {})
     assert attributes.get(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
     assert SpanAttributes.INPUT_MIME_TYPE not in attributes
-
-
-@pytest.mark.parametrize("hide", ["inputs", "outputs"])
-def test_hide_one_direction_still_exports_the_other(
-    tracer_provider: trace_api.TracerProvider,
-    respx_mock: MockRouter,
-    in_memory_span_exporter: InMemorySpanExporter,
-    hide: str,
-) -> None:
-    """Control: the unhidden direction of the chain is still exported."""
-    LangChainInstrumentor().uninstrument()
-    LangChainInstrumentor().instrument(
-        tracer_provider=tracer_provider,
-        config=TraceConfig(hide_inputs=hide == "inputs", hide_outputs=hide == "outputs"),
-    )
-    _run_chain(respx_mock)
-
-    spans = _span_by_name(in_memory_span_exporter)
-    if hide == "inputs":
-        assert ANSWER in str(spans["StrOutputParser"].attributes)
-    else:
-        assert QUESTION in str(spans["ChatPromptTemplate"].attributes)
+    # Inputs are not hidden: the prompt template still shows the question it renders.
+    assert QUESTION in str(spans["ChatPromptTemplate"].attributes)
