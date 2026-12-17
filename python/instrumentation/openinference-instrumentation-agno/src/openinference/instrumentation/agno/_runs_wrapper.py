@@ -38,6 +38,7 @@ from openinference.instrumentation.agno.utils import (
     _bind_arguments,
     _flatten,
     _generate_node_id,
+    _return_on_error,
 )
 from openinference.semconv.trace import (
     MessageAttributes,
@@ -57,6 +58,7 @@ def _get_attr(obj: Any, key: str, default: Any = None) -> Any:
         return getattr(obj, key, default)
 
 
+@_return_on_error("")
 def _get_user_message_content(method: Callable[..., Any], *args: Any, **kwargs: Any) -> str:
     arguments = _bind_arguments(method, *args, **kwargs)
     arguments = _strip_method_args(arguments)
@@ -78,7 +80,7 @@ def _get_user_message_content(method: Callable[..., Any], *args: Any, **kwargs: 
             elif isinstance(run_response.input.input_content, dict):
                 import json
 
-                return json.dumps(run_response.input.input_content, indent=2, ensure_ascii=False)
+                return json.dumps(run_response.input.input_content, ensure_ascii=False)
             elif isinstance(run_response.input.input_content, Message):
                 return str(run_response.input.input_content.content)
 
@@ -92,6 +94,7 @@ def _get_user_message_content(method: Callable[..., Any], *args: Any, **kwargs: 
     return ""
 
 
+@_return_on_error("")
 def _extract_run_response_output(run_response: Union[RunOutput, TeamRunOutput]) -> str:
     if run_response and run_response.content:
         if isinstance(run_response.content, str):
@@ -104,6 +107,7 @@ def _extract_run_response_output(run_response: Union[RunOutput, TeamRunOutput]) 
     return ""
 
 
+@_return_on_error("")
 def _extract_completed_event_output(
     completed_event: Union[AgentRunCompletedEvent, TeamRunCompletedEvent],
 ) -> str:
@@ -230,7 +234,9 @@ def _tool_names(tools: Iterable[Any]) -> list[str]:
         elif isinstance(tool, Toolkit):
             names.extend(tool.functions.keys())
         elif callable(tool):
-            names.append(getattr(tool, "__name__", str(tool)))
+            # Never format the tool itself: a bound method's repr includes its owner's.
+            name = getattr(tool, "__name__", None)
+            names.append(name if isinstance(name, str) else type(tool).__name__)
         else:
             names.append(str(tool))
     return names
@@ -434,7 +440,8 @@ class _RunWrapper:
         kwargs: Mapping[str, Any],
     ) -> Any:
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
-            return wrapped(*args, **kwargs)
+            yield from wrapped(*args, **kwargs)
+            return
 
         # For module-level functions, the agent/team is the first argument
         agent_or_team = _get_agent_or_team(instance, args, kwargs)
@@ -617,7 +624,7 @@ class _RunWrapper:
         kwargs: Mapping[str, Any],
     ) -> Any:
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
-            async for response in await wrapped(*args, **kwargs):
+            async for response in wrapped(*args, **kwargs):  # type: ignore[attr-defined]
                 yield response
             return
 

@@ -21,6 +21,7 @@ from openinference.instrumentation.agno.utils import (
     _bind_arguments,
     _flatten,
     _generate_node_id,
+    _return_on_error,
 )
 from openinference.semconv.trace import (
     OpenInferenceMimeTypeValues,
@@ -29,6 +30,7 @@ from openinference.semconv.trace import (
 )
 
 
+@_return_on_error("")
 def _get_input_from_args(arguments: Mapping[str, Any]) -> str:
     """Extract input message from workflow/step arguments."""
     step_input = arguments.get("step_input")
@@ -43,7 +45,7 @@ def _get_input_from_args(arguments: Mapping[str, Any]) -> str:
                     elif isinstance(content, dict):
                         import json
 
-                        return json.dumps(content, indent=2, ensure_ascii=False, default=str)
+                        return json.dumps(content, ensure_ascii=False, default=str)
                     else:
                         return str(content)
             except Exception:
@@ -58,11 +60,11 @@ def _get_input_from_args(arguments: Mapping[str, Any]) -> str:
                 elif isinstance(input_value, list):
                     return "\n".join(str(item) for item in input_value)
                 elif hasattr(input_value, "model_dump_json"):
-                    return str(input_value.model_dump_json(indent=2, exclude_none=True))
+                    return str(input_value.model_dump_json(exclude_none=True))
                 elif isinstance(input_value, dict):
                     import json
 
-                    return json.dumps(input_value, indent=2, ensure_ascii=False, default=str)
+                    return json.dumps(input_value, ensure_ascii=False, default=str)
                 else:
                     return str(input_value)
 
@@ -75,11 +77,11 @@ def _get_input_from_args(arguments: Mapping[str, Any]) -> str:
             elif isinstance(input_value, list):
                 return "\n".join(str(item) for item in input_value)
             elif hasattr(input_value, "model_dump_json"):
-                return str(input_value.model_dump_json(indent=2, exclude_none=True))
+                return str(input_value.model_dump_json(exclude_none=True))
             elif isinstance(input_value, dict):
                 import json
 
-                return json.dumps(input_value, indent=2, ensure_ascii=False, default=str)
+                return json.dumps(input_value, ensure_ascii=False, default=str)
             else:
                 return str(input_value)
 
@@ -94,6 +96,7 @@ def _get_input_from_args(arguments: Mapping[str, Any]) -> str:
     return ""
 
 
+@_return_on_error(("", OpenInferenceMimeTypeValues.TEXT.value))
 def _extract_output(response: Any) -> tuple[str, str]:
     """Extract output from workflow/step response."""
     if response is None:
@@ -113,7 +116,9 @@ def _extract_output(response: Any) -> tuple[str, str]:
             return str(response.model_dump_json()), JSON
         except Exception:
             pass
-    return str(response), TEXT
+    # Without content, the response's repr would export everything the run holds,
+    # including the inputs that hide_inputs masks on input.value.
+    return "", TEXT
 
 
 def _workflow_attributes(instance: Any) -> Iterator[Tuple[str, AttributeValue]]:
@@ -565,7 +570,9 @@ class _WorkflowExecuteWrapper:
         )
 
     @staticmethod
-    def _apply_run_output_attributes(span: Any, instance: Any, run_output: Any) -> None:
+    def _apply_run_output_attributes(
+        span: Any, instance: Any, run_output: Any, context_attributes: Mapping[str, Any]
+    ) -> None:
         if run_output is None:
             return
         output, mime_type = _extract_output(run_output)
@@ -580,8 +587,10 @@ class _WorkflowExecuteWrapper:
         if run_id:
             span.set_attribute("agno.run.id", run_id)
 
+        # The run's user_id can come from the client (agno's /workflows/ws copies it from
+        # the message), so it must not replace the user.id the application set in context.
         user_id = getattr(run_output, "user_id", None)
-        if user_id:
+        if user_id and USER_ID not in context_attributes:
             span.set_attribute(USER_ID, user_id)
 
     async def aexecute(
@@ -604,6 +613,7 @@ class _WorkflowExecuteWrapper:
         node_id = _generate_node_id()
         arguments = _bind_arguments(wrapped, *args, **kwargs)
         workflow_run_response = arguments.get("workflow_run_response")
+        context_attributes = dict(get_attributes_from_context())
 
         span = self._tracer.start_span(
             span_name,
@@ -616,7 +626,7 @@ class _WorkflowExecuteWrapper:
                         INPUT_VALUE: _get_input_from_args(arguments),
                         **dict(_workflow_attributes(instance)),
                         **dict(_workflow_run_arguments(arguments)),
-                        **dict(get_attributes_from_context()),
+                        **context_attributes,
                     }
                 )
             ),
@@ -641,6 +651,7 @@ class _WorkflowExecuteWrapper:
                 span,
                 instance,
                 workflow_run_response if workflow_run_response is not None else response,
+                context_attributes,
             )
 
             return response
@@ -687,6 +698,7 @@ class _WorkflowExecuteWrapper:
         node_id = _generate_node_id()
         arguments = _bind_arguments(wrapped, *args, **kwargs)
         workflow_run_response = arguments.get("workflow_run_response")
+        context_attributes = dict(get_attributes_from_context())
 
         span = self._tracer.start_span(
             span_name,
@@ -699,7 +711,7 @@ class _WorkflowExecuteWrapper:
                         INPUT_VALUE: _get_input_from_args(arguments),
                         **dict(_workflow_attributes(instance)),
                         **dict(_workflow_run_arguments(arguments)),
-                        **dict(get_attributes_from_context()),
+                        **context_attributes,
                     }
                 )
             ),
@@ -725,7 +737,9 @@ class _WorkflowExecuteWrapper:
                 yield event
 
             span.set_status(trace_api.StatusCode.OK)
-            self._apply_run_output_attributes(span, instance, workflow_run_response)
+            self._apply_run_output_attributes(
+                span, instance, workflow_run_response, context_attributes
+            )
 
         except (StopIteration, StopAsyncIteration):
             raise
