@@ -48,9 +48,6 @@ WORKFLOW_LOGIN = "github-actions[bot]"
 # follow the issue-triage skill's "Never label when" list for good-agent-issue.
 NOT_READY_LABELS = {
     "needs information": "it is labeled `needs information`",
-    "size:L": "it is labeled `size:L`; split it into smaller issues first",
-    "size:XL": "it is labeled `size:XL`; split it into smaller issues first",
-    "size:XXL": "it is labeled `size:XXL`; split it into smaller issues first",
     "blocked": "it is labeled `blocked`",
     "cannot reproduce": "maintainers could not reproduce it",
     "security": "security fixes don't go through public factory PRs",
