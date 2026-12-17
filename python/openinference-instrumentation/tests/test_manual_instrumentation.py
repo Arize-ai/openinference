@@ -1,4 +1,5 @@
 import json
+import warnings
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
@@ -3166,6 +3167,20 @@ def test_reasoning_content_masking(
     assert attrs[opaque_keys[1]] == "redacted-thinking-data"
     assert attrs[opaque_keys[2]] == "enc-content-xyz"
     assert attrs[opaque_keys[3]] == "tool-call-thought-sig-789"
+
+
+def test_infer_tool_parameters_for_pydantic_model_emits_no_deprecation_warning() -> None:
+    class Location(pydantic.BaseModel):
+        city: str
+
+    def lookup(location: Location) -> str:
+        return location.city
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", pydantic.warnings.PydanticDeprecatedSince20)
+        schema = _infer_tool_parameters(callable=lookup, tool_name="lookup", tool_description=None)
+
+    assert schema["properties"]["location"] == Location.model_json_schema()
 
 
 def test_infer_tool_parameters() -> None:

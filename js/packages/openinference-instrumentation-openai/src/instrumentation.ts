@@ -269,6 +269,19 @@ function getServerAttributes(clientInstance: unknown): Attributes {
  * @param traceConfig The OpenInference trace configuration. Can be used to mask or redact sensitive information on spans. @see {@link TraceConfigOptions}
  */
 export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
+  /**
+   * Whether the instrumentation is on. {@link OpenAIInstrumentation.enable} sets it to
+   * `true` and {@link OpenAIInstrumentation.disable} sets it to `false`.
+   *
+   * Do not give this field a default value. `InstrumentationBase` calls
+   * `enable()` from its constructor, which sets the field to `true`. A default
+   * such as `= false` is applied after that call and would reset the field, so
+   * `isEnabled()` would return `false` for a new, enabled instrumentor.
+   * Keep `declare` as well: without it, TypeScript can emit the field as
+   * `undefined`, which resets it in the same way. Until `enable()` runs, the
+   * field is `undefined` and `isEnabled()` returns `false`.
+   */
+  declare private openInferenceEnabled?: boolean;
   private oiTracer: OITracer;
   private tracerProvider?: TracerProvider;
   private traceConfig?: TraceConfigOptions;
@@ -320,6 +333,21 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
   }
 
   /**
+   * Turns the instrumentation on.
+   *
+   * In Node.js this runs `InstrumentationBase.enable()`, which patches the SDK
+   * when it is loaded with `require`. In browser bundles, such as web apps and
+   * Electron renderer processes, `InstrumentationBase` has no `enable()` and
+   * calls this method from its constructor; there this only records that the
+   * instrumentation is on. In a browser bundle, patch the SDK with
+   * {@link OpenAIInstrumentation.manuallyInstrument}.
+   */
+  enable(): void {
+    super.enable?.();
+    this.openInferenceEnabled = true;
+  }
+
+  /**
    * Manually instruments the OpenAI module. This is needed when the module is not loaded via require (commonjs)
    * @param {openai} module
    */
@@ -329,10 +357,25 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
   }
 
   disable(): void {
-    super.disable();
+    // InstrumentationBase has no disable() in browser bundles.
+    super.disable?.();
+    this.openInferenceEnabled = false;
     for (const moduleExports of [...this.patchedModuleExports.values()]) {
       this.unpatch(moduleExports);
     }
+  }
+
+  /**
+   * Reports whether the instrumentation is on. It is on after construction,
+   * unless `instrumentationConfig.enabled` is `false`, and until
+   * {@link OpenAIInstrumentation.disable}. In browser bundles, `InstrumentationBase` has
+   * no `isEnabled()`, so the instrumentor tracks the state itself, the same
+   * way on every platform.
+   *
+   * @returns `true` between `enable()` and `disable()`.
+   */
+  isEnabled(): boolean {
+    return this.openInferenceEnabled === true;
   }
 
   get tracer(): Tracer {
@@ -768,20 +811,25 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
        *
        * @param params.span - The Images span
        * @param params.uploads - The request's uploads
+       * @param params.preserveIndices - Reserve a slot for unreadable uploads, so a mask
+       *   keeps its position after an unreadable source image
        * @returns A getter for whichever upload attributes have been read so far
        */
       const captureUploadAttributes = ({
         span,
         uploads,
+        preserveIndices = false,
       }: {
         span: Span;
         uploads: ReadonlyArray<unknown>;
+        preserveIndices?: boolean;
       }): (() => Attributes) => {
         let uploadAttributes: Attributes = {};
         if (span.isRecording()) {
           void getInputImageAttributes({
             uploads,
             traceConfigOptions: instrumentation.traceConfig,
+            preserveIndices,
           })
             .then((attributes) => {
               uploadAttributes = attributes;
@@ -851,6 +899,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
             const getUploadAttributes = captureUploadAttributes({
               span,
               uploads: mask === undefined ? [image] : [image, mask],
+              preserveIndices: true,
             });
             const execContext = getExecContext(span);
             const recordError = (error: unknown) => {

@@ -52,9 +52,9 @@ def instrument(
     tracer_provider: trace_api.TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> Generator[None, None, None]:
-    HTTPXClientInstrumentor().instrument(tracer_provider=tracer_provider)
-    OpenAIInstrumentor().instrument(tracer_provider=tracer_provider)
+    HTTPXClientInstrumentor().instrument(tracer_provider=tracer_provider)  # type: ignore[no-untyped-call]
+    OpenAIInstrumentor().instrument(tracer_provider=tracer_provider)  # type: ignore[no-untyped-call]
     yield
-    OpenAIInstrumentor().uninstrument()
-    HTTPXClientInstrumentor().uninstrument()
+    OpenAIInstrumentor().uninstrument()  # type: ignore[no-untyped-call]
+    HTTPXClientInstrumentor().uninstrument()  # type: ignore[no-untyped-call]
     in_memory_span_exporter.clear()

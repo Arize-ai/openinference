@@ -50,6 +50,7 @@ from openinference.semconv.trace import (
     OpenInferenceMimeTypeValues,
     OpenInferenceSpanKindValues,
     SpanAttributes,
+    ToolAttributes,
     ToolCallAttributes,
 )
 
@@ -88,7 +89,7 @@ def remove_all_vcr_response_headers(response: Dict[str, Any]) -> Dict[str, Any]:
 
 class TestInstrumentor:
     def test_entrypoint_for_opentelemetry_instrument(self) -> None:
-        (instrumentor_entrypoint,) = entry_points(
+        (instrumentor_entrypoint,) = entry_points(  # type: ignore[no-untyped-call,unused-ignore]
             group="opentelemetry_instrumentor", name="mistralai"
         )
         instrumentor = instrumentor_entrypoint.load()()
@@ -282,25 +283,25 @@ def test_synchronous_chat_completions_with_tool_call_response_emits_expected_spa
         )
     )
 
-    def mistral_chat() -> ChatCompletionResponse:
-        tool = {
-            "type": "function",
-            "function": {
-                "name": "get_weather",
-                "description": "finds the weather for a given city",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "city": {
-                            "type": "string",
-                            "description": "The city to find the weather for, e.g. 'London'",
-                        }
-                    },
-                    "required": ["city"],
+    tool = {
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "description": "finds the weather for a given city",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "city": {
+                        "type": "string",
+                        "description": "The city to find the weather for, e.g. 'London'",
+                    }
                 },
+                "required": ["city"],
             },
-        }
+        },
+    }
 
+    def mistral_chat() -> ChatCompletionResponse:
         return mistral_sync_client.chat.complete(
             model="mistral-large-latest",
             tool_choice="any",
@@ -361,6 +362,9 @@ def test_synchronous_chat_completions_with_tool_call_response_emits_expected_spa
         invocation_parameters[key] == explicit_invocation_parameters[key]
         for key in explicit_invocation_parameters
     )
+    assert "tools" not in invocation_parameters
+    assert isinstance(tool_schema := attributes.pop(f"{LLM_TOOLS}.0.{TOOL_JSON_SCHEMA}"), str)
+    assert json.loads(tool_schema) == tool
 
     assert attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "user"
     assert (
@@ -1247,6 +1251,9 @@ def test_synchronous_streaming_chat_completions_with_tool_call_response_emits_ex
         invocation_parameters[key] == explicit_invocation_parameters[key]
         for key in explicit_invocation_parameters
     )
+    assert "tools" not in invocation_parameters
+    assert isinstance(tool_schema := attributes.pop(f"{LLM_TOOLS}.0.{TOOL_JSON_SCHEMA}"), str)
+    assert json.loads(tool_schema) == tool
 
     assert attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "user"
     assert (
@@ -1746,6 +1753,105 @@ def test_sdk_model_request_parameters_are_recorded_as_json(
     ]
 
 
+def test_unset_request_parameters_are_not_recorded(
+    mistral_sync_client: Mistral,
+    in_memory_span_exporter: InMemorySpanExporter,
+    respx_mock: Any,
+) -> None:
+    respx.post("https://api.mistral.ai/v1/chat/completions").mock(
+        return_value=Response(
+            200,
+            json={
+                "id": "test_id",
+                "object": "chat.completion",
+                "created": 1711044439,
+                "model": "mistral-large-latest",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "hi"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 5, "total_tokens": 10, "completion_tokens": 5},
+            },
+        )
+    )
+
+    mistral_sync_client.chat.complete(
+        model="mistral-large-latest",
+        messages=[{"content": "hello", "role": "user"}],
+        temperature=0.1,
+    )
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(cast(Mapping[str, AttributeValue], spans[0].attributes))
+    invocation_parameters = json.loads(cast(str, attributes[LLM_INVOCATION_PARAMETERS]))
+    assert invocation_parameters == {
+        "model": "mistral-large-latest",
+        "temperature": 0.1,
+        "stream": False,
+    }
+    input_value = json.loads(cast(str, attributes[INPUT_VALUE]))
+    assert input_value == {
+        "model": "mistral-large-latest",
+        "messages": [{"content": "hello", "role": "user"}],
+        "temperature": 0.1,
+        "stream": False,
+    }
+
+
+def test_explicit_none_request_parameters_match_the_request_body(
+    mistral_sync_client: Mistral,
+    in_memory_span_exporter: InMemorySpanExporter,
+    respx_mock: Any,
+) -> None:
+    route = respx.post("https://api.mistral.ai/v1/chat/completions").mock(
+        return_value=Response(
+            200,
+            json={
+                "id": "test_id",
+                "object": "chat.completion",
+                "created": 1711044439,
+                "model": "mistral-large-latest",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "hi"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 5, "total_tokens": 10, "completion_tokens": 5},
+            },
+        )
+    )
+
+    mistral_sync_client.chat.complete(
+        model="mistral-large-latest",
+        messages=[{"content": "hello", "role": "user"}],
+        max_tokens=None,
+        safe_prompt=None,
+    )
+
+    request_body = json.loads(route.calls.last.request.content)
+    assert request_body == {
+        "model": "mistral-large-latest",
+        "messages": [{"content": "hello", "role": "user"}],
+        "max_tokens": None,
+        "stream": False,
+    }
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(cast(Mapping[str, AttributeValue], spans[0].attributes))
+    assert json.loads(cast(str, attributes[INPUT_VALUE])) == request_body
+    assert json.loads(cast(str, attributes[LLM_INVOCATION_PARAMETERS])) == {
+        "model": "mistral-large-latest",
+        "max_tokens": None,
+        "stream": False,
+    }
+
+
 def _check_context_attributes(
     attributes: Dict[str, Any],
     session_id: str,
@@ -1872,6 +1978,8 @@ LLM_TOKEN_COUNT_COMPLETION = SpanAttributes.LLM_TOKEN_COUNT_COMPLETION
 LLM_INPUT_MESSAGES = SpanAttributes.LLM_INPUT_MESSAGES
 LLM_OUTPUT_MESSAGES = SpanAttributes.LLM_OUTPUT_MESSAGES
 LLM_PROMPTS = SpanAttributes.LLM_PROMPTS
+LLM_TOOLS = SpanAttributes.LLM_TOOLS
+TOOL_JSON_SCHEMA = ToolAttributes.TOOL_JSON_SCHEMA
 MESSAGE_ROLE = MessageAttributes.MESSAGE_ROLE
 MESSAGE_CONTENT = MessageAttributes.MESSAGE_CONTENT
 MESSAGE_FUNCTION_CALL_NAME = MessageAttributes.MESSAGE_FUNCTION_CALL_NAME

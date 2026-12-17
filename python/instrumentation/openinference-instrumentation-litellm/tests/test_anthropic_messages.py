@@ -198,6 +198,42 @@ def test_create_does_not_record_proxy_server_request(
     }
 
 
+def test_create_does_not_record_credential_arguments(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+) -> None:
+    in_memory_span_exporter.clear()
+    messages = [{"role": "user", "content": "Hello"}]
+    original = LiteLLMInstrumentor.original_anthropic_funcs["create"]
+
+    def mock_create(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+        return _mock_anthropic_response("Beijing")
+
+    LiteLLMInstrumentor.original_anthropic_funcs["create"] = mock_create
+    try:
+        litellm_anthropic.messages.create(
+            model=MODEL,
+            messages=messages,
+            max_tokens=64,
+            aws_access_key_id="AKIAEXAMPLE",
+            aws_secret_access_key="aws-secret",
+            aws_session_token="aws-session",
+            azure_ad_token="ad-token",
+            vertex_credentials='{"private_key": "pk"}',
+            extra_headers={"Authorization": "Bearer header-secret"},
+        )
+    finally:
+        LiteLLMInstrumentor.original_anthropic_funcs["create"] = original
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(cast(Mapping[str, AttributeValue], spans[0].attributes))
+    assert json.loads(str(attributes[SpanAttributes.LLM_INVOCATION_PARAMETERS])) == {
+        "model": MODEL,
+        "max_tokens": 64,
+    }
+
+
 @pytest.mark.parametrize(
     "call_path",
     ["anthropic.create", "anthropic.messages.create"],

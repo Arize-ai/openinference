@@ -54,6 +54,7 @@ class TestAssistantAgent:
         tool_attrs = dict(tool_span.attributes or {})
         assert tool_attrs.get("openinference.span.kind") == "TOOL"
         assert tool_attrs.get("tool.name") == "get_weather"
+        assert tool_attrs.get("tool.id") == "call_MgGVx3hRe0DbWL6BURPysHqs"
         assert tool_attrs.get("tool.description") == "Get the weather for a given city."
         assert "New York" in tool_attrs.get("input.value", "")
         assert "73 degrees and Sunny" in tool_attrs.get("output.value", "")

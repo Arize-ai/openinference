@@ -52,6 +52,6 @@ def tracer_provider(in_memory_span_exporter: InMemorySpanExporter) -> TracerProv
 
 @pytest.fixture(autouse=True)
 def instrument(tracer_provider: TracerProvider) -> Iterator[None]:
-    TogetherInstrumentor().instrument(tracer_provider=tracer_provider)
+    TogetherInstrumentor().instrument(tracer_provider=tracer_provider)  # type: ignore[no-untyped-call, unused-ignore]
     yield
-    TogetherInstrumentor().uninstrument()
+    TogetherInstrumentor().uninstrument()  # type: ignore[no-untyped-call, unused-ignore]
