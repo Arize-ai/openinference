@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.3.13](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.3.12...python-openinference-instrumentation-mistralai-v2.3.13) (2026-12-17)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.86 ([#4672](https://github.com/Arize-ai/openinference/issues/4672)) ([03e8c4f](https://github.com/Arize-ai/openinference/commit/03e8c4f06a5769da1d0c989a32ba6d1a574aad7a))
+* **mistralai:** record tool definitions as llm.tools ([#4455](https://github.com/Arize-ai/openinference/issues/4455)) ([7ec4fa3](https://github.com/Arize-ai/openinference/commit/7ec4fa3ec97d3a6b9a46e3cab073ce7e4865e36b))
+
 ## [2.3.12](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-mistralai-v2.3.11...python-openinference-instrumentation-mistralai-v2.3.12) (2026-12-11)
 
 

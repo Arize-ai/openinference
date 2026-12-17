@@ -457,9 +457,10 @@ def test_callback_llm(
         assert oai_span.context.trace_id == llm_span.context.trace_id
         oai_attributes = dict(oai_span.attributes or {})
         assert oai_attributes.pop(OPENINFERENCE_SPAN_KIND, None) == LLM.value
+        if status_code == 200:
+            assert oai_attributes.pop(LLM_FINISH_REASON, None) == "stop"
         if not is_stream and status_code == 200:
             assert oai_attributes.pop(LLM_MODEL_NAME, None) == model_name
-            assert oai_attributes.pop(LLM_FINISH_REASON, None) == "stop"
         else:
             assert oai_attributes.pop(LLM_MODEL_NAME, None) == "gpt-3.5-turbo"
         assert oai_attributes.pop(LLM_INVOCATION_PARAMETERS, None) is not None
@@ -1206,6 +1207,7 @@ def chat_completion_mock_stream() -> Tuple[List[bytes], List[Dict[str, Any]]]:
             b'data: {"choices": [{"delta": {"content": "A"}, "index": 0}]}\n\n',
             b'data: {"choices": [{"delta": {"content": "B"}, "index": 0}]}\n\n',
             b'data: {"choices": [{"delta": {"content": "C"}, "index": 0}]}\n\n',
+            b'data: {"choices": [{"delta": {}, "index": 0, "finish_reason": "stop"}]}\n\n',
             b"data: [DONE]\n",
         ],
         [{"role": "assistant", "content": "ABC"}],
