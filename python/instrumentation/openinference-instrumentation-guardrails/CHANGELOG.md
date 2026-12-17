@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.40](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-guardrails-v0.1.39...python-openinference-instrumentation-guardrails-v0.1.40) (2026-12-17)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.86 ([#4672](https://github.com/Arize-ai/openinference/issues/4672)) ([03e8c4f](https://github.com/Arize-ai/openinference/commit/03e8c4f06a5769da1d0c989a32ba6d1a574aad7a))
+
 ## [0.1.39](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-guardrails-v0.1.38...python-openinference-instrumentation-guardrails-v0.1.39) (2026-12-11)
 
 
