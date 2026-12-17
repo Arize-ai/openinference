@@ -55,7 +55,7 @@ class SmolagentsInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-igno
             config=config,
         )
 
-        run_wrapper = _RunWrapper(tracer=self._tracer)  # type: ignore[arg-type]
+        run_wrapper = _RunWrapper(tracer=self._tracer, config=config)  # type: ignore[arg-type]
         self._original_run_method = getattr(MultiStepAgent, "run", None)
         wrap_function_wrapper(
             "smolagents",
