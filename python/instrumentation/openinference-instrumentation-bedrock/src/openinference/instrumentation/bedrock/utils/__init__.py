@@ -59,7 +59,6 @@ class _AsyncIterator:
         self._iterator = iterable
         # Keeps the stream wrapper alive while this iterator is in use.
         self._stream = stream
-        # Like the sync _Iterator, keep telemetry errors out of the application's loop.
         self._callback: Callable[[Any], Any] = _no_err(callback)
         self._context_manager_factory = context_manager_factory
         self._finished = False

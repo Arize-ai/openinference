@@ -29,7 +29,6 @@ from openinference.instrumentation.bedrock._attribute_extractor import Attribute
 from openinference.instrumentation.bedrock.utils import _StreamClosed
 
 logger = logging.getLogger(__name__)
-logger.addHandler(logging.NullHandler())
 
 _AnyT = TypeVar("_AnyT")  # Type variable for generic return type
 
@@ -73,7 +72,6 @@ def _retrieve_wrapper(tracer: Tracer) -> Callable[[BaseClient], Callable[..., An
                     except Exception:
                         logger.exception("Failed to set retrieve request attributes on span")
                     response = await wrapped_client._unwrapped_retrieve(*args, **kwargs)
-                    # The service has answered: telemetry must not raise into the caller now.
                     try:
                         span.set_attributes(dict(get_attributes_from_context()))
                         span.set_attributes(
@@ -104,7 +102,6 @@ def _retrieve_wrapper(tracer: Tracer) -> Callable[[BaseClient], Callable[..., An
                     except Exception:
                         logger.exception("Failed to set retrieve request attributes on span")
                     response = wrapped_client._unwrapped_retrieve(*args, **kwargs)
-                    # The service has answered: telemetry must not raise into the caller now.
                     try:
                         span.set_attributes(dict(get_attributes_from_context()))
                         span.set_attributes(
@@ -166,7 +163,6 @@ def _retrieve_and_generate_wrapper(tracer: Tracer) -> Callable[[BaseClient], Cal
                     response = await wrapped_client._unwrapped_retrieve_and_generate(
                         *args, **kwargs
                     )
-                    # The service has answered: telemetry must not raise into the caller now.
                     try:
                         span.set_attributes(dict(get_attributes_from_context()))
                         span.set_attributes(
@@ -201,7 +197,6 @@ def _retrieve_and_generate_wrapper(tracer: Tracer) -> Callable[[BaseClient], Cal
                             "Failed to set retrieve_and_generate request attributes on span"
                         )
                     response = wrapped_client._unwrapped_retrieve_and_generate(*args, **kwargs)
-                    # The service has answered: telemetry must not raise into the caller now.
                     try:
                         span.set_attributes(dict(get_attributes_from_context()))
                         span.set_attributes(
@@ -253,7 +248,6 @@ class _RagEventStream:
         self._span = span
         self._request_parameters = request
         self.tracer = tracer
-        # Joined once when the stream ends, so a delta never copies the text before it.
         self.output_chunks: List[str] = []
         self.citations: List[Dict[str, Any]] = []
         self.start_index = 0

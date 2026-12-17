@@ -120,7 +120,6 @@ class _ResponseAccumulator:
             idx: Index for the accumulator, useful when handling multiple responses
         """
         self._span = span
-        # Joined once when the stream ends, so a chunk never copies the text before it.
         self._final_response_chunks: List[str] = []
         self._request_parameters = request
         self.tracer = tracer

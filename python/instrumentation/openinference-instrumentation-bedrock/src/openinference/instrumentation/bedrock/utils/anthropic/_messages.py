@@ -81,7 +81,6 @@ class _AnthropicMessagesCallback:
     ) -> None:
         self._span = span
         self._snapshot: Optional[Message] = None
-        # Streamed text and tool input per content block index, joined once at the end.
         self._fragments: Dict[int, List[str]] = {}
         self._request_attributes = dict(_attributes_from_request(request))
 

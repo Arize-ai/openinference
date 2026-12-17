@@ -45,6 +45,7 @@ from functools import wraps
 from importlib import import_module
 from inspect import signature
 from typing import (
+    IO,
     Any,
     AsyncIterator,
     Callable,
@@ -157,31 +158,46 @@ class InstrumentedClient(BaseClient):  # type: ignore
 
 class BufferedStreamingBody(StreamingBody):  # type: ignore
     """
-    botocore StreamingBody over a response body that was already read in full.
+    Sync streaming body that buffers the full response on first read(), so we can
+    parse it for span attributes and then reset() to allow the caller to read again.
 
-    Used by the sync invoke_model wrapper: the original body is read once with its own
-    read(), which translates transport errors and checks Content-Length, and the caller
-    gets this body over the same bytes. As a real StreamingBody it keeps the whole
-    interface: read(n), iteration, iter_lines(), readlines(), readinto(), tell(),
-    close() and `with`.
+    Used by the sync invoke_model wrapper: read once for attribution, reset(), then
+    return the same body to the caller. Expects botocore's StreamingBody interface
+    (_raw_stream, _content_length).
+
+    The first read() goes through botocore's StreamingBody.read(), which translates
+    transport errors and checks Content-Length. The body then continues over the
+    buffered bytes, so every StreamingBody method (read(n), iteration, iter_lines(),
+    readlines(), readinto(), tell(), close(), `with`) sees the whole response. If that
+    first read fails, every later read raises the same error.
     """
 
+    _raw_stream: IO[bytes]
 
-class _FailedRawStream(io.RawIOBase):
-    """Raw stream of a response body whose read failed: every read raises that error."""
+    def __init__(self, raw_stream: IO[bytes], content_length: int) -> None:
+        super().__init__(raw_stream, content_length)
+        self._buffer: Optional[io.IOBase] = None
+        self._read_error: Optional[Exception] = None
 
-    def __init__(self, error: Exception) -> None:
-        super().__init__()
-        self._error = error
+    def read(self, amt: Optional[int] = None) -> bytes:
+        if self._buffer is None:
+            if self._read_error is not None:
+                raise self._read_error
+            try:
+                data = super().read()
+            except Exception as e:
+                self._read_error = e
+                raise
+            self._buffer = self._raw_stream = io.BytesIO(data)
+            self._amount_read = 0
+        output: bytes = super().read(amt)
+        return output
 
-    def readable(self) -> bool:
-        return True
-
-    def read(self, size: Optional[int] = -1) -> bytes:
-        raise self._error
-
-    def readinto(self, b: Any) -> int:
-        raise self._error
+    def reset(self) -> None:
+        """Rewind the buffer so the body can be read again by the caller."""
+        if self._buffer is not None:
+            self._buffer.seek(0)
+            self._amount_read = 0
 
 
 class _LazyAsyncInvokeModelBody:
@@ -477,8 +493,8 @@ def _async_client_creation_wrapper(tracer: Tracer, module_version: str) -> Any:
 
 def _model_invocation_wrapper(tracer: Tracer) -> Callable[[InstrumentedClient], Callable[..., Any]]:
     """
-    Wraps sync invoke_model: one span per call; the body is read once for attribution
-    and the caller gets a BufferedStreamingBody over the same bytes.
+    Wraps sync invoke_model: one span per call; body is buffered, read once for
+    attribution, then reset so the caller can read it again.
     """
 
     def _invocation_wrapper(wrapped_client: InstrumentedClient) -> Callable[..., Any]:
@@ -511,21 +527,16 @@ def _model_invocation_wrapper(tracer: Tracer) -> Callable[[InstrumentedClient], 
 
                 body = response.get("body")
                 if body is not None:
-                    # Read with the body's own read(), which translates transport errors and
-                    # checks Content-Length. A failed read is the call's failure: the span
-                    # records it, and the caller's read() raises the same error.
+                    # Botocore response body has _raw_stream and _content_length.
+                    response["body"] = BufferedStreamingBody(body._raw_stream, body._content_length)
                     try:
-                        body_bytes = body.read()
+                        body_bytes = response["body"].read()
                     except Exception as e:
+                        # The caller's read() raises the same error.
                         span.record_exception(e)
                         span.set_status(Status(StatusCode.ERROR, f"{type(e).__name__}: {e}"))
-                        response["body"] = BufferedStreamingBody(
-                            _FailedRawStream(e), getattr(body, "_content_length", None)
-                        )
                         return response  # type: ignore
-                    response["body"] = BufferedStreamingBody(
-                        io.BytesIO(body_bytes), len(body_bytes)
-                    )
+                    response["body"].reset()
                     try:
                         response_body = json.loads(body_bytes)
                         if is_claude_message_api:

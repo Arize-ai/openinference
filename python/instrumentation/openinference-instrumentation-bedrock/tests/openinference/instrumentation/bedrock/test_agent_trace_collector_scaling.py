@@ -4,16 +4,21 @@ The streams are real AWS event streams served from a ``before-send`` hook, so th
 botocore ``EventStream`` behaves exactly as it does against Bedrock.
 """
 
+import functools
 import json
 import struct
+import sys
+import time
 import zlib
-from typing import Any, Dict, Iterator, List
+from types import FrameType
+from typing import Any, Callable, Dict, Iterator, List
 
 import boto3
 import pytest
 from botocore.awsrequest import AWSResponse
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from openinference.instrumentation.bedrock._trace_collector import TraceCollector
 from openinference.semconv.trace import SpanAttributes
 
 _CLIENT_KWARGS = {
@@ -106,8 +111,47 @@ class _Raw:
     release_conn = close
 
 
-def _invoke_agent(depth: int) -> None:
-    frames = _nested_agent_stream(depth)
+_INNERMOST_INPUT = json.dumps({"messages": [{"role": "user", "content": "innermost question"}]})
+
+
+def _nested_routing_stream(depth: int) -> List[bytes]:
+    """
+    Routing classifier traces with new trace ids nest under each other. None of them
+    carries a timestamp, and only the innermost carries the user's input, so finding a
+    span's input or times means searching the subtree below it.
+    """
+    frames = [
+        _trace_event(
+            {
+                "routingClassifierTrace": {
+                    "modelInvocationOutput": {
+                        "traceId": _trace_id(i, "0"),
+                        "rawResponse": {"content": f"routing step {i}"},
+                    }
+                }
+            }
+        )
+        for i in range(depth)
+    ]
+    frames.append(
+        _trace_event(
+            {
+                "routingClassifierTrace": {
+                    "modelInvocationInput": {
+                        "traceId": _trace_id(depth, "0"),
+                        "type": "ROUTING_CLASSIFIER",
+                        "text": _INNERMOST_INPUT,
+                    }
+                }
+            }
+        )
+    )
+    frames.append(_frame("chunk", {"bytes": "ZG9uZQ=="}))
+    return frames
+
+
+def _invoke_agent(depth: int, stream: Callable[[int], List[bytes]] = _nested_agent_stream) -> None:
+    frames = stream(depth)
 
     def before_send(request: Any, **_: Any) -> AWSResponse:
         headers = {"content-type": "application/vnd.amazon.eventstream"}
@@ -158,3 +202,94 @@ def test_innermost_output_is_decoded_once_per_span_not_once_per_nesting_level(
     # the output is parsed from the innermost rawResponse a fixed number of times,
     # however deep the collaborators are nested
     assert len(raw_response_decodes) == shallow_decodes
+
+
+def test_innermost_input_is_decoded_a_fixed_number_of_times_however_deep_the_nesting(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    decodes: List[str] = []
+    real_loads = json.loads
+
+    def counting_loads(s: Any, *args: Any, **kwargs: Any) -> Any:
+        if s == _INNERMOST_INPUT:
+            decodes.append(s)
+        return real_loads(s, *args, **kwargs)
+
+    monkeypatch.setattr(json, "loads", counting_loads)
+    _invoke_agent(1, _nested_routing_stream)
+    shallow_decodes = len(decodes)
+    decodes.clear()
+
+    depth = 30
+    _invoke_agent(depth, _nested_routing_stream)
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    inputs = [(s.attributes or {}).get(SpanAttributes.INPUT_VALUE) for s in spans]
+    # every nested routing span reports the innermost user input
+    assert inputs.count("innermost question") >= depth
+    assert len(decodes) == shallow_decodes
+
+
+def _count_calls(function_name: str, fn: Callable[[], None]) -> int:
+    """Counts the Python calls of functions with the given name while fn runs."""
+    calls = 0
+
+    def profile(frame: FrameType, event: str, arg: Any) -> None:
+        nonlocal calls
+        if event == "call" and frame.f_code.co_name == function_name:
+            calls += 1
+
+    sys.setprofile(profile)
+    try:
+        fn()
+    finally:
+        sys.setprofile(None)
+    return calls
+
+
+def test_span_times_are_searched_in_work_linear_in_the_nesting_depth() -> None:
+    # Each trace node's metadata is read a fixed number of times when the search for its
+    # ancestors' start and end times reuses it, so the count grows linearly with depth:
+    # its second difference over evenly spaced depths is zero.
+    counts = [
+        _count_calls(
+            "get_metadata_attributes",
+            functools.partial(_invoke_agent, depth, _nested_routing_stream),
+        )
+        for depth in (10, 20, 30)
+    ]
+    assert counts[2] - 2 * counts[1] + counts[0] == 0, counts
+
+
+def _orchestration_trace(trace_index: int) -> Dict[str, Any]:
+    return {
+        "trace": {
+            "trace": {
+                "orchestrationTrace": {
+                    "rationale": {"traceId": _trace_id(trace_index, "0"), "text": "thinking"}
+                }
+            }
+        }
+    }
+
+
+def _collect_seconds(events: List[Dict[str, Any]]) -> float:
+    collector = TraceCollector()
+    start = time.perf_counter()
+    for event in events:
+        collector.collect(event)  # type: ignore[arg-type]
+    return time.perf_counter() - start
+
+
+def test_trace_id_lookup_does_not_depend_on_how_many_ids_came_before() -> None:
+    # A stream of many distinct trace ids followed by repeats of one id. A repeat of the
+    # newest id must cost no more than a repeat of the oldest; a lookup that scans every
+    # id seen so far makes the first many times slower than the second.
+    distinct = [_orchestration_trace(i) for i in range(1, 3_001)]
+    repeats = 20_000
+    newest_repeated = distinct + [_orchestration_trace(3_000)] * repeats
+    oldest_repeated = distinct + [_orchestration_trace(1)] * repeats
+    newest = min(_collect_seconds(newest_repeated) for _ in range(3))
+    oldest = min(_collect_seconds(oldest_repeated) for _ in range(3))
+    assert newest < 3 * oldest, (newest, oldest)

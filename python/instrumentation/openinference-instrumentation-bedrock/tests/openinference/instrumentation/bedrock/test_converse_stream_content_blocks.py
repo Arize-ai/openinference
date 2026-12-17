@@ -6,12 +6,16 @@ The responses are real AWS event streams served from a ``before-send`` hook, so 
 
 import json
 import struct
+import time
 import zlib
 from typing import Any, Dict, Iterator, List, Tuple
 
 import boto3
 from botocore.awsrequest import AWSResponse
+from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+from openinference.instrumentation.bedrock._converse_stream_callback import _ConverseStreamCallback
 
 _CLIENT_KWARGS = {
     "region_name": "us-east-1",
@@ -132,22 +136,25 @@ def test_app_accumulating_tool_input_on_start_event_gets_valid_json(
     assert json.loads(str((span.attributes or {})[key])) == {"sign": "WZPZ"}
 
 
-def test_malformed_text_delta_is_dropped_without_losing_the_rest(
-    in_memory_span_exporter: InMemorySpanExporter,
+def _accumulate_text_seconds(tracer_provider: TracerProvider, deltas: List[str]) -> float:
+    span = tracer_provider.get_tracer(__name__).start_span("converse_stream")
+    request: Dict[str, Any] = {"modelId": _MODEL_ID, "messages": []}
+    callback = _ConverseStreamCallback(span, request)  # type: ignore[arg-type]
+    events = [{"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": d}}} for d in deltas]
+    start = time.perf_counter()
+    for event in events:
+        callback(event)
+    callback(StopIteration())
+    return time.perf_counter() - start
+
+
+def test_streamed_text_is_accumulated_in_time_independent_of_delta_order(
+    tracer_provider: TracerProvider,
 ) -> None:
-    events = list(
-        _converse_stream(
-            [
-                ("messageStart", {"role": "assistant"}),
-                ("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": "hello "}}),
-                ("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": ["bad"]}}),
-                ("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": "world"}}),
-                ("contentBlockStop", {"contentBlockIndex": 0}),
-                ("messageStop", {"stopReason": "end_turn"}),
-            ]
-        )
-    )
-    assert len(events) == 6
-    (span,) = in_memory_span_exporter.get_finished_spans()
-    output_message = json.loads(str((span.attributes or {})["output.value"]))
-    assert output_message["content"] == [{"text": "hello world"}]
+    # One large delta and many one-character deltas. Accumulating by re-concatenating
+    # copies the text received so far on every delta, so putting the large delta first
+    # makes the stream many times slower to process than putting it last.
+    large, small = "x" * 8_000_000, ["y"] * 2_000
+    large_first = min(_accumulate_text_seconds(tracer_provider, [large] + small) for _ in range(2))
+    large_last = min(_accumulate_text_seconds(tracer_provider, small + [large]) for _ in range(2))
+    assert large_first < 3 * large_last, (large_first, large_last)

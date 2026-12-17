@@ -153,8 +153,6 @@ class _NovaStreamCallback:
             delta = delta_event.get("delta") or {}
             if isinstance(index, int):
                 block = self._content_block(index)
-                # Fragments are joined once in _finalize_output, so a delta never
-                # copies the text received before it.
                 if isinstance(text := delta.get("text"), str) and text:
                     block.setdefault("text", []).append(text)
                 elif isinstance(tool_use_delta := delta.get("toolUse"), dict):
@@ -304,8 +302,6 @@ class _OpenAIStreamCallback:
         delta = choice.get("delta") or {}
         if role := delta.get("role"):
             state["role"] = role
-        # Fragments are joined once in _output_messages, so a delta never copies the
-        # text received before it.
         if isinstance(content := delta.get("content"), str):
             state["content"].append(content)
         if isinstance(refusal := delta.get("refusal"), str):
@@ -943,7 +939,6 @@ def _apply_guardrail_wrapper(tracer: Tracer) -> Callable[[Any], Callable[..., An
         def _try_set_response_attributes(
             span: Span, kwargs: Mapping[str, Any], response: Any
         ) -> None:
-            # The service has answered: telemetry must not raise into the caller now.
             try:
                 _set_response_attributes(span, kwargs, response)
             except Exception:
