@@ -92,12 +92,18 @@ class _RequestAttributesExtractor:
             if isinstance(model := request_parameters.get("model"), str) and model:
                 yield SpanAttributes.LLM_MODEL_NAME, model
             try:
-                yield SpanAttributes.LLM_INVOCATION_PARAMETERS, safe_json_dumps(request_parameters)
+                yield (
+                    SpanAttributes.LLM_INVOCATION_PARAMETERS,
+                    safe_json_dumps(_without_content(request_parameters)),
+                )
             except Exception:
                 logger.exception("Failed to serialize request options")
         else:
             try:
-                yield SpanAttributes.LLM_INVOCATION_PARAMETERS, safe_json_dumps(request_parameters)
+                yield (
+                    SpanAttributes.LLM_INVOCATION_PARAMETERS,
+                    safe_json_dumps(_without_content(request_parameters)),
+                )
             except Exception:
                 logger.exception("Failed to serialize request options")
 
@@ -112,6 +118,8 @@ class _RequestAttributesExtractor:
         invocation_params = dict(params)
         invocation_params.pop("messages", None)
         invocation_params.pop("functions", None)
+        # A predicted output is a document the caller supplies, i.e. input.
+        invocation_params.pop("prediction", None)
         if isinstance((tools := invocation_params.pop("tools", None)), Iterable):
             for i, tool in enumerate(tools):
                 yield f"llm.tools.{i}.tool.json_schema", safe_json_dumps(tool)
@@ -242,6 +250,8 @@ def _get_attributes_from_completion_create_param(
         return
     invocation_params = dict(params)
     invocation_params.pop("prompt", None)
+    # The text that follows the completion is input like the prompt.
+    invocation_params.pop("suffix", None)
     yield SpanAttributes.LLM_INVOCATION_PARAMETERS, safe_json_dumps(invocation_params)
 
     model_prompt = params.get("prompt")
@@ -310,6 +320,30 @@ def _get_attributes_from_decision_create_param(
     if isinstance(model := params.get("model"), str) and model:
         yield SpanAttributes.DECISION_REQUEST_MODEL_NAME, model
         yield SpanAttributes.DECISION_MODEL_NAME, model
+
+
+# Request fields that carry the caller's content rather than settings, e.g. the prompt of an image
+# generation, the input of a moderation or speech request, the query of a vector store search, the
+# items of a conversation and the messages, content and instructions of the Assistants API. They
+# are input, recorded in `input.value`, so they are kept out of `llm.invocation_parameters`
+# for the requests that no branch above models. This is best effort: only top-level fields are
+# dropped, so content nested in a setting (e.g. a Realtime `session.instructions`) or in a field
+# not listed here stays; `hide_llm_invocation_parameters` drops the whole attribute.
+_CONTENT_FIELDS = (
+    "input",
+    "instructions",
+    "additional_instructions",
+    "messages",
+    "additional_messages",
+    "prompt",
+    "query",
+    "items",
+    "content",
+)
+
+
+def _without_content(params: Mapping[str, Any]) -> Mapping[str, Any]:
+    return {key: value for key, value in params.items() if key not in _CONTENT_FIELDS}
 
 
 T = TypeVar("T", bound=type)
