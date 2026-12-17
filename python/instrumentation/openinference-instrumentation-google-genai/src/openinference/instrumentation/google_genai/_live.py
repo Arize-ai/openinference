@@ -16,6 +16,7 @@ import logging
 import re
 import time
 import weakref
+from collections import deque
 from contextvars import ContextVar
 from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequence
 
@@ -70,6 +71,11 @@ TOOL = OpenInferenceSpanKindValues.TOOL.value
 _NON_INVOCATION_CONFIG_FIELDS = frozenset(
     ("system_instruction", "tools", "http_options", "session_resumption")
 )
+
+# Messages of an interaction recorded as the input of each of its generations
+_MAX_RECORDED_HISTORY = 64
+# Unanswered NON_BLOCKING calls kept open after their interaction; the oldest is ended
+_MAX_BACKGROUND_TOOLS = 100
 
 _sessions: "weakref.WeakKeyDictionary[Any, _LiveSessionTracer]" = weakref.WeakKeyDictionary()
 
@@ -161,25 +167,78 @@ def _without_media(content: Any) -> Any:
 # Keys and indexes of a JSON path such as $.days[0].city or $['city']
 _JSON_PATH_TOKEN = re.compile(r"\[(\d+)\]|\[['\"]([^'\"]+)['\"]\]|([^.\[\]$]+)")
 
+# Limits on what one streamed partial argument can build; a path beyond them is not recorded.
+_MAX_JSON_PATH_DEPTH = 64
+_MAX_LIST_PADDING = 100
 
-def _set_partial_arg(container: Any, keys: Sequence[Any], value: Any) -> None:
-    key, *rest = keys
-    if isinstance(container, list) and isinstance(key, int):
-        container.extend([None] * (key + 1 - len(container)))
-        current = container[key]
-    elif isinstance(container, dict) and isinstance(key, str):
-        current = container.get(key)
-    else:
-        return  # the path does not fit what was streamed so far
-    if rest:
-        if not isinstance(current, (dict, list)):
-            current = [] if isinstance(rest[0], int) else {}
-            container[key] = current
-        _set_partial_arg(current, rest, value)
-    elif isinstance(value, str) and isinstance(current, str):
-        container[key] = current + value  # strings arrive in pieces
-    else:
-        container[key] = value
+
+class _StringPieces:
+    """A string argument streamed in pieces, joined once the arguments are recorded."""
+
+    __slots__ = ("parts",)
+
+    def __init__(self, first: str) -> None:
+        self.parts = [first]
+
+
+class _StreamedArgs(dict):  # type: ignore[type-arg]
+    """Arguments of a streamed call, built in place from its partial arguments."""
+
+    __slots__ = ("pieces",)
+
+    def __init__(self, args: Mapping[str, Any]) -> None:
+        super().__init__(args)
+        # where a _StringPieces is held, as (container, key)
+        self.pieces: list[tuple[Any, Any]] = []
+
+    def join_pieces(self) -> "_StreamedArgs":
+        for container, key in self.pieces:
+            if isinstance(value := container[key], _StringPieces):
+                container[key] = "".join(value.parts)
+        self.pieces.clear()
+        return self
+
+
+def _recordable_args(args: Any) -> Any:
+    return args.join_pieces() if isinstance(args, _StreamedArgs) else args
+
+
+def _json_path_keys(path: str) -> Optional[list[Any]]:
+    keys: list[Any] = []
+    for match in _JSON_PATH_TOKEN.finditer(path):
+        index, quoted, name = match.groups()
+        # an index this long is far past any list that padding is allowed to reach
+        if len(keys) == _MAX_JSON_PATH_DEPTH or (index and len(index) > 9):
+            return None
+        keys.append(int(index) if index else (quoted or name))
+    return keys
+
+
+def _set_partial_arg(args: _StreamedArgs, keys: Sequence[Any], value: Any) -> None:
+    container: Any = args
+    for position, key in enumerate(keys):
+        if isinstance(container, list) and isinstance(key, int):
+            if key - len(container) > _MAX_LIST_PADDING:
+                return
+            container.extend([None] * (key + 1 - len(container)))
+            current = container[key]
+        elif isinstance(container, dict) and isinstance(key, str):
+            current = container.get(key)
+        else:
+            return  # the path does not fit what was streamed so far
+        if position + 1 < len(keys):
+            if not isinstance(current, (dict, list)):
+                current = [] if isinstance(keys[position + 1], int) else {}
+                container[key] = current
+            container = current
+        elif isinstance(value, str) and isinstance(current, (str, _StringPieces)):
+            # strings arrive in pieces
+            if isinstance(current, str):
+                current = container[key] = _StringPieces(current)
+                args.pieces.append((container, key))
+            current.parts.append(value)
+        else:
+            container[key] = value
 
 
 def _merge_function_call(stored: Any, frame: Any) -> Any:
@@ -187,12 +246,10 @@ def _merge_function_call(stored: Any, frame: Any) -> Any:
     # values or as complete arguments on a later frame.
     args = frame.args if frame.args is not None else getattr(stored, "args", None)
     if partial_args := getattr(frame, "partial_args", None):
-        args = copy.deepcopy(args) if args else {}
+        if not isinstance(args, _StreamedArgs):
+            # the arguments received so far belong to the application's messages
+            args = _StreamedArgs(copy.deepcopy(args) if args else {})
         for partial in partial_args:
-            keys = [
-                int(index) if index else (quoted or name)
-                for index, quoted, name in _JSON_PATH_TOKEN.findall(partial.json_path or "")
-            ]
             value: Any = None
             if partial.string_value is not None:
                 value = partial.string_value
@@ -202,7 +259,7 @@ def _merge_function_call(stored: Any, frame: Any) -> Any:
                 value = partial.bool_value
             elif partial.null_value is None:
                 continue  # no value, only the end of this path
-            if keys:
+            if keys := _json_path_keys(partial.json_path or ""):
                 _set_partial_arg(args, keys, value)
     return frame.model_copy(
         update={
@@ -244,6 +301,7 @@ class _Generation:
         "thoughts",
         "transcript",
         "function_calls",
+        "call_ids",
         "usage",
         "reason",
         "completed_at",
@@ -257,6 +315,8 @@ class _Generation:
         self.thoughts: list[str] = []
         self.transcript: list[str] = []
         self.function_calls: list[Any] = []
+        # index in function_calls of the last call with each ID
+        self.call_ids: dict[str, int] = {}
         self.usage: Any = None
         self.reason: Optional[str] = None
         # When the model finished. turn_complete can come later, once audio has played.
@@ -264,6 +324,21 @@ class _Generation:
 
     def visible_text(self) -> str:
         return "".join(self.texts) or "".join(self.transcript)
+
+    def add_call(self, call: Any) -> None:
+        if call.id:
+            self.call_ids[call.id] = len(self.function_calls)
+        self.function_calls.append(call)
+
+    def streamed_call_index(self, frame: Any) -> Optional[int]:
+        # IDs are optional; without one, a frame continues the call being streamed.
+        if frame.id:
+            return self.call_ids.get(frame.id)
+        for index in range(len(self.function_calls) - 1, -1, -1):
+            call = self.function_calls[index]
+            if call.will_continue and (not frame.name or call.name == frame.name):
+                return index
+        return None
 
     def content(self) -> Any:
         from google.genai import types
@@ -273,7 +348,9 @@ class _Generation:
             parts.append(types.Part(text=thoughts, thought=True))
         if text := self.visible_text():
             parts.append(types.Part(text=text))
-        parts.extend(types.Part(function_call=call) for call in self.function_calls)
+        for call in self.function_calls:
+            _recordable_args(call.args)
+            parts.append(types.Part(function_call=call))
         return types.Content(role="model", parts=parts)
 
 
@@ -297,7 +374,7 @@ class _EndedGeneration:
 
 
 class _ToolCall:
-    __slots__ = ("id", "name", "span", "answered", "error")
+    __slots__ = ("id", "name", "span", "answered", "error", "args")
 
     def __init__(self, id_: Optional[str], name: Optional[str], span: _WithSpan) -> None:
         self.id = id_
@@ -307,22 +384,73 @@ class _ToolCall:
         self.answered = False
         # what the function reported as its failure, if it did
         self.error: Any = None
+        # arguments streamed after the span started, recorded when it ends
+        self.args: Any = None
+
+    def finish(self, status: Optional[trace_api.Status] = None) -> None:
+        attributes: dict[str, AttributeValue] = {}
+        if self.args is not None and not self.span.is_finished:
+            attributes[SpanAttributes.INPUT_VALUE] = safe_json_dumps(_recordable_args(self.args))
+            attributes[SpanAttributes.INPUT_MIME_TYPE] = OpenInferenceMimeTypeValues.JSON.value
+        self.span.finish_tracing(status=status, attributes=attributes)
 
 
-def _find_tool(
-    tools: Iterable[_ToolCall],
-    id_: Optional[str],
-    name: Optional[str],
-    include_answered: bool = False,
-) -> Optional[_ToolCall]:
-    # IDs are optional (Vertex AI does not require them); without one, match the
-    # oldest open call with the same name.
-    for tool in tools:
-        if tool.answered and not include_answered:
-            continue
-        if (tool.id == id_) if id_ else (bool(name) and tool.name == name):
-            return tool
-    return None
+class _ToolCalls:
+    """Tool calls in the order they were made, indexed by ID and by name."""
+
+    __slots__ = ("_all", "_by_id", "_by_name")
+
+    def __init__(self) -> None:
+        # dicts are used as ordered sets
+        self._all: dict[_ToolCall, None] = {}
+        self._by_id: dict[str, dict[_ToolCall, None]] = {}
+        self._by_name: dict[str, dict[_ToolCall, None]] = {}
+
+    def __iter__(self) -> Iterator[_ToolCall]:
+        return iter(self._all)
+
+    def __len__(self) -> int:
+        return len(self._all)
+
+    def __contains__(self, tool: _ToolCall) -> bool:
+        return tool in self._all
+
+    def append(self, tool: _ToolCall) -> None:
+        self._all[tool] = None
+        if tool.id:
+            self._by_id.setdefault(tool.id, {})[tool] = None
+        if tool.name:
+            self._by_name.setdefault(tool.name, {})[tool] = None
+
+    def remove(self, tool: _ToolCall) -> None:
+        if self._all.pop(tool, False) is False:
+            return
+        for index, key in ((self._by_id, tool.id), (self._by_name, tool.name)):
+            if key and (tools := index.get(key)) is not None:
+                tools.pop(tool, None)
+                if not tools:
+                    del index[key]
+
+    def pop_oldest(self) -> _ToolCall:
+        tool = next(iter(self._all))
+        self.remove(tool)
+        return tool
+
+    def clear(self) -> None:
+        self._all.clear()
+        self._by_id.clear()
+        self._by_name.clear()
+
+    def find(
+        self, id_: Optional[str], name: Optional[str], include_answered: bool = False
+    ) -> Optional[_ToolCall]:
+        # IDs are optional (Vertex AI does not require them); without one, match the
+        # oldest open call with the same name.
+        tools = self._by_id.get(id_) if id_ else self._by_name.get(name) if name else None
+        for tool in tools or ():
+            if include_answered or not tool.answered:
+                return tool
+        return None
 
 
 def _is_silent(response: Any) -> bool:
@@ -361,18 +489,16 @@ class _Interaction:
         self.context = context
         # when audio or video input began; the first generation starts from it as well
         self.input_started_at = input_started_at
-        self.history: list[Any] = []
+        # only the latest messages are recorded on each generation
+        self.history: deque[Any] = deque(maxlen=_MAX_RECORDED_HISTORY)
         self.user_texts: list[str] = []
         self.input_transcript: list[str] = []
         self.generation: Optional[_Generation] = None
         self.ended_generation: Optional[_EndedGeneration] = None
-        self.tools: list[_ToolCall] = []
+        self.tools = _ToolCalls()
         self.last_output = ""
         # usage that arrived while no generation was open; it goes on the next one
         self.pending_usage: Any = None
-
-    def find_tool(self, id_: Optional[str], name: Optional[str]) -> Optional[_ToolCall]:
-        return _find_tool(self.tools, id_, name)
 
     def flush_input_transcript(self) -> None:
         if not (text := "".join(self.input_transcript)):
@@ -416,7 +542,7 @@ class _LiveSessionTracer:
         self._interaction: Optional[_Interaction] = None
         # names of NON_BLOCKING functions, which keep running after the interaction ends
         self._non_blocking: set[str] = set()
-        self._background_tools: list[_ToolCall] = []
+        self._background_tools = _ToolCalls()
         # set by a client message that only answers calls left over from an earlier
         # interaction, so a failure to send it does not fail the current interaction
         self.detached_send = False
@@ -506,18 +632,15 @@ class _LiveSessionTracer:
         self, id_: Optional[str], name: Optional[str], include_answered: bool = False
     ) -> Optional[_ToolCall]:
         if self._interaction is not None and (
-            tool := _find_tool(self._interaction.tools, id_, name, include_answered)
+            tool := self._interaction.tools.find(id_, name, include_answered)
         ):
             return tool
-        return _find_tool(self._background_tools, id_, name, include_answered)
+        return self._background_tools.find(id_, name, include_answered)
 
     def _remove_tool(self, tool: _ToolCall) -> None:
-        for tools in (
-            self._interaction.tools if self._interaction is not None else [],
-            self._background_tools,
-        ):
-            if tool in tools:
-                tools.remove(tool)
+        if self._interaction is not None:
+            self._interaction.tools.remove(tool)
+        self._background_tools.remove(tool)
 
     # ----- span helpers -----
 
@@ -635,7 +758,9 @@ class _LiveSessionTracer:
             )
             index += 1
         for content in contents:
-            for message in self._request_extractor._iter_messages_from_content(content):
+            for message in self._request_extractor._iter_messages_from_content(
+                content, self._trace_config
+            ):
                 for key, value in message:
                     yield f"{SpanAttributes.LLM_INPUT_MESSAGES}.{index}.{key}", value
                 index += 1
@@ -671,21 +796,8 @@ class _LiveSessionTracer:
         try:
             interaction.flush_input_transcript()
             content = generation.content()
-            # nothing to record when the user spoke and no transcription is enabled
-            if interaction.history:
-                attributes[SpanAttributes.INPUT_VALUE] = self._input_value(interaction.history)
-                attributes[SpanAttributes.INPUT_MIME_TYPE] = OpenInferenceMimeTypeValues.JSON.value
-            attributes.update(
-                self._input_message_attributes(generation.system_contents, interaction.history)
-            )
-            if content.parts:
-                attributes[SpanAttributes.OUTPUT_VALUE] = content.model_dump_json(exclude_none=True)
-                attributes[SpanAttributes.OUTPUT_MIME_TYPE] = OpenInferenceMimeTypeValues.JSON.value
-                attributes.update(self._output_message_attributes(generation, content))
-            if generation.reason:
-                attributes[SpanAttributes.LLM_FINISH_REASON] = generation.reason
-            if generation.usage is not None:
-                attributes.update(_usage_attributes(generation.usage))
+            if not generation.span.is_finished:
+                attributes = self._generation_attributes(generation, content, interaction.history)
         except Exception:
             logger.exception("Failed to get Live generation attributes")
         if content is not None and content.parts:
@@ -702,6 +814,25 @@ class _LiveSessionTracer:
             generation.span.finish_tracing(
                 status=status, attributes=attributes, end_time=generation.completed_at
             )
+
+    def _generation_attributes(
+        self, generation: _Generation, content: Any, history: Sequence[Any]
+    ) -> dict[str, AttributeValue]:
+        attributes: dict[str, AttributeValue] = {}
+        # nothing to record when the user spoke and no transcription is enabled
+        if history:
+            attributes[SpanAttributes.INPUT_VALUE] = self._input_value(history)
+            attributes[SpanAttributes.INPUT_MIME_TYPE] = OpenInferenceMimeTypeValues.JSON.value
+        attributes.update(self._input_message_attributes(generation.system_contents, history))
+        if content.parts:
+            attributes[SpanAttributes.OUTPUT_VALUE] = content.model_dump_json(exclude_none=True)
+            attributes[SpanAttributes.OUTPUT_MIME_TYPE] = OpenInferenceMimeTypeValues.JSON.value
+            attributes.update(self._output_message_attributes(generation, content))
+        if generation.reason:
+            attributes[SpanAttributes.LLM_FINISH_REASON] = generation.reason
+        if generation.usage is not None:
+            attributes.update(_usage_attributes(generation.usage))
+        return attributes
 
     def _finish_ended_generation(self, interaction: _Interaction, usage: Any = None) -> None:
         if (ended := interaction.ended_generation) is None:
@@ -727,17 +858,19 @@ class _LiveSessionTracer:
         self._finish_ended_generation(interaction)
         for tool in interaction.tools:
             if exception is not None:
-                tool.span.finish_tracing(status=status)
+                tool.finish(status)
             elif status is not None and not tool.answered and tool.name in self._non_blocking:
                 # a NON_BLOCKING function keeps running after the model finished its turn
                 self._background_tools.append(tool)
+                if len(self._background_tools) > _MAX_BACKGROUND_TOOLS:
+                    self._background_tools.pop_oldest().finish()
             elif tool.answered and status is not None:
                 # the server finished the interaction, so the response got through even
                 # though its send() has not returned yet
-                tool.span.finish_tracing(status=self._answered_status(tool))
+                tool.finish(self._answered_status(tool))
             else:
                 # no response yet (cancelled, or the session closed)
-                tool.span.finish_tracing()
+                tool.finish()
         interaction.tools.clear()
         self._interaction = None
         interaction.flush_input_transcript()
@@ -907,12 +1040,12 @@ class _LiveSessionTracer:
                 # the interaction may have ended (and ended the span) in the meantime
                 self._remove_tool(tool)
                 if exception is None:
-                    tool.span.finish_tracing(status=self._answered_status(tool))
+                    tool.finish(self._answered_status(tool))
                 elif isinstance(exception, asyncio.CancelledError):
-                    tool.span.finish_tracing()
+                    tool.finish()
                 else:
                     tool.span.record_exception(exception)
-                    tool.span.finish_tracing(status=_error_status(exception))
+                    tool.finish(_error_status(exception))
 
         return end_tool_spans
 
@@ -1006,7 +1139,7 @@ class _LiveSessionTracer:
                 if tool := self._find_tool(id_, None, include_answered=True):
                     self._remove_tool(tool)
                     tool.span.add_event("cancelled")
-                    tool.span.finish_tracing()
+                    tool.finish()
         if usage and (interaction := self._interaction) is not None:
             # Usage normally arrives with turn_complete. After a tool call it belongs to
             # the generation that made the call, even if the client has already answered,
@@ -1047,25 +1180,15 @@ class _LiveSessionTracer:
             if self._interaction is not None and (open_generation := self._interaction.generation):
                 open_generation.completed_at = open_generation.completed_at or time.time_ns()
 
-    @staticmethod
-    def _streamed_call_index(calls: Sequence[Any], frame: Any) -> Optional[int]:
-        # IDs are optional; without one, a frame continues the call being streamed.
-        for index in range(len(calls) - 1, -1, -1):
-            call = calls[index]
-            if frame.id:
-                if call.id == frame.id:
-                    return index
-            elif call.will_continue and (not frame.name or call.name == frame.name):
-                return index
-        return None
-
     def _on_tool_call(self, function_calls: Sequence[Any]) -> None:
         new_calls = []
         continued_calls = []
         open_generation = self._interaction.generation if self._interaction is not None else None
         calls = open_generation.function_calls if open_generation is not None else []
         for frame in function_calls:
-            index = self._streamed_call_index(calls, frame)
+            index = (
+                open_generation.streamed_call_index(frame) if open_generation is not None else None
+            )
             stored = calls[index] if index is not None else None
             call = _merge_function_call(stored, frame)
             tool = (
@@ -1080,18 +1203,14 @@ class _LiveSessionTracer:
                 calls[index] = call
                 continued_calls.append(call)
             if call.args is not None:
-                tool.span.set_attributes(
-                    {
-                        SpanAttributes.INPUT_VALUE: safe_json_dumps(call.args),
-                        SpanAttributes.INPUT_MIME_TYPE: OpenInferenceMimeTypeValues.JSON.value,
-                    }
-                )
+                tool.args = call.args
         if not new_calls and not continued_calls:
             return
         generation = self._ensure_generation()
         if new_calls:
             self._finish_ended_generation(self._ensure_interaction())
-            generation.function_calls.extend(new_calls)
+            for call in new_calls:
+                generation.add_call(call)
         # A blocking call ends the generation; the model continues in a new one once
         # the client sends the tool response. With only NON_BLOCKING calls the model
         # keeps generating. A call still being streamed keeps the generation open too.
@@ -1109,7 +1228,9 @@ class _LiveSessionTracer:
             if call.id:
                 attributes[SpanAttributes.TOOL_ID] = call.id
             if call.args is not None:
-                attributes[SpanAttributes.INPUT_VALUE] = safe_json_dumps(call.args)
+                attributes[SpanAttributes.INPUT_VALUE] = safe_json_dumps(
+                    _recordable_args(call.args)
+                )
                 attributes[SpanAttributes.INPUT_MIME_TYPE] = OpenInferenceMimeTypeValues.JSON.value
             interaction.tools.append(
                 _ToolCall(
@@ -1153,9 +1274,9 @@ class _LiveSessionTracer:
         for tool in self._background_tools:
             if exception is not None:
                 tool.span.record_exception(exception)
-                tool.span.finish_tracing(status=_error_status(exception))
+                tool.finish(_error_status(exception))
             else:
-                tool.span.finish_tracing()
+                tool.finish()
         self._background_tools.clear()
 
 

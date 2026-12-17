@@ -17,6 +17,7 @@ from openinference.instrumentation.google_genai._utils import (
     _get_attributes_from_inline_data,
     _get_token_count_attributes_from_usage_metadata,
     _io_value_and_type,
+    _mask_automatic_function_calling_history,
     _ValueAndType,
 )
 from openinference.semconv.trace import (
@@ -74,13 +75,16 @@ class _ResponseAttributesExtractor:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     response_tree = response.model_dump(mode="json", exclude_unset=True)
+                history_changed = _mask_automatic_function_calling_history(
+                    response_tree, self._config
+                )
                 redacted, changed = redact_images_from_output_value(
                     response_tree,
                     base64_image_max_length=int(self._config.base64_image_max_length or 0),
                 )
-                # Only re-serialize when an image was redacted so that output.value
+                # Only re-serialize when something was masked so that output.value
                 # otherwise stays byte-identical to the SDK's own JSON serialization.
-                if changed:
+                if changed or history_changed:
                     return _ValueAndType(
                         safe_json_dumps(redacted), OpenInferenceMimeTypeValues.JSON
                     )
