@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.38](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openllmetry-v0.1.37...python-openinference-instrumentation-openllmetry-v0.1.38) (2026-12-17)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.86 ([#4672](https://github.com/Arize-ai/openinference/issues/4672)) ([03e8c4f](https://github.com/Arize-ai/openinference/commit/03e8c4f06a5769da1d0c989a32ba6d1a574aad7a))
+* **openllmetry:** record tool_call_id on tool messages ([#4459](https://github.com/Arize-ai/openinference/issues/4459)) ([62ad3a9](https://github.com/Arize-ai/openinference/commit/62ad3a9b9e8fd81816ebef0dbab5d5de945824ae))
+
 ## [0.1.37](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openllmetry-v0.1.36...python-openinference-instrumentation-openllmetry-v0.1.37) (2026-12-11)
 
 
