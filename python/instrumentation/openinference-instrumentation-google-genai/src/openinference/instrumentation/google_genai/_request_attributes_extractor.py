@@ -17,7 +17,10 @@ from google.genai.types import (
 )
 from opentelemetry.util.types import AttributeValue
 
-from openinference.instrumentation import safe_json_dumps
+from openinference.instrumentation import TraceConfig, safe_json_dumps
+from openinference.instrumentation.google_genai._image_utils import (
+    redact_images_from_request_parameters,
+)
 from openinference.instrumentation.google_genai._utils import (
     _get_attributes_from_file_data,
     _get_attributes_from_inline_data,
@@ -48,6 +51,7 @@ class _RequestAttributesExtractor:
     def get_attributes_from_request(
         self,
         request_parameters: Mapping[str, Any],
+        trace_config: Optional[TraceConfig] = None,
     ) -> Iterator[tuple[str, AttributeValue]]:
         yield SpanAttributes.OPENINFERENCE_SPAN_KIND, OpenInferenceSpanKindValues.LLM.value
         yield SpanAttributes.LLM_PROVIDER, OpenInferenceLLMProviderValues.GOOGLE.value
@@ -92,7 +96,9 @@ class _RequestAttributesExtractor:
         if input_contents := request_parameters.get("contents"):
             try:
                 for content in t_contents(_tuples_to_lists(input_contents)):
-                    for message_attributes in self._iter_messages_from_content(content):
+                    for message_attributes in self._iter_messages_from_content(
+                        content, trace_config
+                    ):
                         for attr, value in message_attributes:
                             yield (
                                 f"{SpanAttributes.LLM_INPUT_MESSAGES}.{input_messages_index}.{attr}",
@@ -110,7 +116,7 @@ class _RequestAttributesExtractor:
         )
 
     def _iter_messages_from_content(
-        self, content: Content
+        self, content: Content, trace_config: Optional[TraceConfig] = None
     ) -> Iterator[Iterator[tuple[str, AttributeValue]]]:
         parts = list(content.parts or [])
         function_response_parts = [part for part in parts if part.function_response is not None]
@@ -123,7 +129,10 @@ class _RequestAttributesExtractor:
         if other_parts:
             yield self._get_attributes_from_message(content.role, other_parts)
         for part in function_response_parts:
-            yield self._get_attributes_from_function_response_part(part.function_response)  # type: ignore[arg-type]
+            yield self._get_attributes_from_function_response_part(
+                part.function_response,  # type: ignore[arg-type]
+                trace_config,
+            )
 
     def _get_attributes_from_message(
         self, role: Optional[str], parts: list[Part]
@@ -139,12 +148,18 @@ class _RequestAttributesExtractor:
             yield from self._flatten_parts(parts)
 
     def _get_attributes_from_function_response_part(
-        self, function_response: FunctionResponse
+        self, function_response: FunctionResponse, trace_config: Optional[TraceConfig] = None
     ) -> Iterator[tuple[str, AttributeValue]]:
         yield (MessageAttributes.MESSAGE_ROLE, "tool")
         if name := function_response.name:
             yield (MessageAttributes.MESSAGE_NAME, name)
         if response := function_response.response:
+            if trace_config is not None:
+                response = redact_images_from_request_parameters(
+                    response,
+                    hide_input_images=bool(trace_config.hide_input_images),
+                    base64_image_max_length=int(trace_config.base64_image_max_length or 0),
+                )
             yield (MessageAttributes.MESSAGE_CONTENT, safe_json_dumps(response))
         if id_ := function_response.id:
             yield (MessageAttributes.MESSAGE_TOOL_CALL_ID, id_)
