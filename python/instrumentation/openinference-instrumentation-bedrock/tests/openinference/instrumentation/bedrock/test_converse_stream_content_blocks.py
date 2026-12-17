@@ -6,7 +6,6 @@ The responses are real AWS event streams served from a ``before-send`` hook, so 
 
 import json
 import struct
-import time
 import zlib
 from typing import Any, Dict, Iterator, List, Tuple
 
@@ -136,25 +135,36 @@ def test_app_accumulating_tool_input_on_start_event_gets_valid_json(
     assert json.loads(str((span.attributes or {})[key])) == {"sign": "WZPZ"}
 
 
-def _accumulate_text_seconds(tracer_provider: TracerProvider, deltas: List[str]) -> float:
+class _CopyCountingText(str):
+    """
+    A text delta that counts the characters copied when text received earlier is
+    concatenated onto it: `earlier + delta` calls this __radd__, as str subclasses
+    take precedence for reflected operators.
+    """
+
+    copied = 0
+
+    def __radd__(self, other: str) -> str:
+        _CopyCountingText.copied += len(other)
+        return str(other) + str(self)
+
+
+def test_streamed_text_is_not_recopied_on_every_delta(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    # Re-concatenating the text received so far on every delta copies it once per delta,
+    # which is quadratic in the length of the answer.
+    deltas = [_CopyCountingText("x" * 1_000) for _ in range(200)]
     span = tracer_provider.get_tracer(__name__).start_span("converse_stream")
     request: Dict[str, Any] = {"modelId": _MODEL_ID, "messages": []}
     callback = _ConverseStreamCallback(span, request)  # type: ignore[arg-type]
-    events = [{"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": d}}} for d in deltas]
-    start = time.perf_counter()
-    for event in events:
-        callback(event)
+    _CopyCountingText.copied = 0
+    for delta in deltas:
+        callback({"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": delta}}})
     callback(StopIteration())
-    return time.perf_counter() - start
-
-
-def test_streamed_text_is_accumulated_in_time_independent_of_delta_order(
-    tracer_provider: TracerProvider,
-) -> None:
-    # One large delta and many one-character deltas. Accumulating by re-concatenating
-    # copies the text received so far on every delta, so putting the large delta first
-    # makes the stream many times slower to process than putting it last.
-    large, small = "x" * 8_000_000, ["y"] * 2_000
-    large_first = min(_accumulate_text_seconds(tracer_provider, [large] + small) for _ in range(2))
-    large_last = min(_accumulate_text_seconds(tracer_provider, small + [large]) for _ in range(2))
-    assert large_first < 3 * large_last, (large_first, large_last)
+    total = sum(len(delta) for delta in deltas)
+    assert _CopyCountingText.copied <= total, (_CopyCountingText.copied, total)
+    (finished,) = in_memory_span_exporter.get_finished_spans()
+    output_message = json.loads(str((finished.attributes or {})["output.value"]))
+    assert output_message["content"] == [{"text": "x" * total}]

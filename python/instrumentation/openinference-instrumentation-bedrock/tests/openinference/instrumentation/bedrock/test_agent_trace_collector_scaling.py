@@ -274,22 +274,24 @@ def _orchestration_trace(trace_index: int) -> Dict[str, Any]:
     }
 
 
-def _collect_seconds(events: List[Dict[str, Any]]) -> float:
+def _repeats_seconds(distinct: List[Dict[str, Any]], repeated: Dict[str, Any]) -> float:
+    """Seconds the collector spends on 20,000 repeats of one trace after the distinct ones."""
     collector = TraceCollector()
-    start = time.perf_counter()
-    for event in events:
+    for event in distinct:
         collector.collect(event)  # type: ignore[arg-type]
+    start = time.perf_counter()
+    for _ in range(20_000):
+        collector.collect(repeated)  # type: ignore[arg-type]
     return time.perf_counter() - start
 
 
 def test_trace_id_lookup_does_not_depend_on_how_many_ids_came_before() -> None:
-    # A stream of many distinct trace ids followed by repeats of one id. A repeat of the
-    # newest id must cost no more than a repeat of the oldest; a lookup that scans every
-    # id seen so far makes the first many times slower than the second.
-    distinct = [_orchestration_trace(i) for i in range(1, 3_001)]
-    repeats = 20_000
-    newest_repeated = distinct + [_orchestration_trace(3_000)] * repeats
-    oldest_repeated = distinct + [_orchestration_trace(1)] * repeats
-    newest = min(_collect_seconds(newest_repeated) for _ in range(3))
-    oldest = min(_collect_seconds(oldest_repeated) for _ in range(3))
-    assert newest < 3 * oldest, (newest, oldest)
+    # After many distinct trace ids, a repeat of the newest id must cost about as much as
+    # a repeat of the oldest. A lookup that scans every id seen so far makes each repeat
+    # of the newest id scan all 5,000 ids, tens of times slower than the oldest, whose
+    # scan stops at once. Both take the same per-event path otherwise; the bound leaves
+    # a wide margin for timing noise.
+    distinct = [_orchestration_trace(i) for i in range(1, 5_001)]
+    newest = min(_repeats_seconds(distinct, _orchestration_trace(5_000)) for _ in range(3))
+    oldest = min(_repeats_seconds(distinct, _orchestration_trace(1)) for _ in range(3))
+    assert newest < 5 * oldest, (newest, oldest)
