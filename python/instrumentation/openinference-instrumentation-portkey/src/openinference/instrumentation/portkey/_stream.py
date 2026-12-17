@@ -1,7 +1,18 @@
+import inspect
 import logging
 from collections import defaultdict
 from types import SimpleNamespace
-from typing import Any, AsyncIterator, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import (
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Dict,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Tuple,
+)
 
 from opentelemetry import trace as trace_api
 from opentelemetry.util.types import AttributeValue
@@ -221,15 +232,29 @@ class _Stream(ObjectProxy):  # type: ignore[misc,type-arg,unused-ignore]
     def close(self) -> Any:
         # Looked up first, so a stream without ``close`` (the 1.x async generator)
         # raises AttributeError, as it would unwrapped, and the span stays open.
-        # ``openai.AsyncStream.close`` is a coroutine, so the wrapped close is
-        # handed back to the caller to await.
+        # ``openai.AsyncStream.close`` is a coroutine, so the span is finished
+        # once the caller has awaited the close.
         close = self.__wrapped__.close
         try:
-            return close()
-        finally:
-            # Closed before exhaustion: leave the span status UNSET to
-            # distinguish a truncated stream from a completed one.
-            self._finish(None)
+            result = close()
+        except BaseException as exception:
+            self._finish_error(exception)
+            raise
+        if inspect.isawaitable(result):
+            return self._await_close(result)
+        # Closed before exhaustion: leave the span status UNSET to
+        # distinguish a truncated stream from a completed one.
+        self._finish(None)
+        return result
+
+    async def _await_close(self, result: Awaitable[Any]) -> Any:
+        try:
+            value = await result
+        except BaseException as exception:
+            self._finish_error(exception)
+            raise
+        self._finish(None)
+        return value
 
     async def aclose(self) -> None:
         # portkey_ai 1.x streams async through an async generator, which closes with
@@ -237,7 +262,10 @@ class _Stream(ObjectProxy):  # type: ignore[misc,type-arg,unused-ignore]
         aclose = self.__wrapped__.aclose
         try:
             await aclose()
-        finally:
+        except BaseException as exception:
+            self._finish_error(exception)
+            raise
+        else:
             self._finish(None)
 
     def __del__(self) -> None:
