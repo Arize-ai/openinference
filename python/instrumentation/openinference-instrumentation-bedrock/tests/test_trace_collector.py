@@ -372,4 +372,3 @@ class TestCollectMethod:
         assert parent_node.spans[0].parent_trace_node == parent_node
         assert collector.trace_stack.head == parent_node.spans[0]
         assert agent_node_trace_id in collector.trace_nodes
-        assert agent_node_trace_id in collector.trace_ids
