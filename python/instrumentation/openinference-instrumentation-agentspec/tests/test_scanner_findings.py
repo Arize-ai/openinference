@@ -412,15 +412,10 @@ def _make_chat_id(number: int) -> str:
 
 
 def _export_agent_span_in_trace(
-    exporter: InMemorySpanExporter, agent: Agent, trace_id: str, span_id: Optional[str] = None
+    exporter: InMemorySpanExporter, trace_id: str, span: AgentExecutionSpan
 ) -> ReadableSpan:
     exporter.clear()
     processor = _make_processor(exporter)
-    span = (
-        AgentExecutionSpan(agent=agent)
-        if span_id is None
-        else AgentExecutionSpan(agent=agent, id=span_id)
-    )
     with AgentSpecTrace(id=trace_id, span_processors=[processor], shutdown_on_exit=False):
         with span:
             pass
@@ -431,8 +426,18 @@ def _export_agent_span_in_trace(
 def test_same_non_uuid_trace_id_gives_the_same_otel_trace_id(
     in_memory_span_exporter: InMemorySpanExporter, agent: Agent
 ) -> None:
-    first = _export_agent_span_in_trace(in_memory_span_exporter, agent, _make_chat_id(42))
-    second = _export_agent_span_in_trace(in_memory_span_exporter, agent, _make_chat_id(42))
+    # Two equal ids held by distinct string objects, both alive for the whole test,
+    # as when the same conversation id is read twice from two requests
+    first_trace_id = _make_chat_id(42)
+    second_trace_id = _make_chat_id(42)
+    assert first_trace_id == second_trace_id and first_trace_id is not second_trace_id
+
+    first = _export_agent_span_in_trace(
+        in_memory_span_exporter, first_trace_id, AgentExecutionSpan(agent=agent)
+    )
+    second = _export_agent_span_in_trace(
+        in_memory_span_exporter, second_trace_id, AgentExecutionSpan(agent=agent)
+    )
 
     assert first.context.trace_id == second.context.trace_id
 
@@ -441,18 +446,20 @@ def test_same_non_uuid_span_id_gives_the_same_otel_span_id(
     in_memory_span_exporter: InMemorySpanExporter, agent: Agent
 ) -> None:
     trace_id = _make_chat_id(1)
-    first = _export_agent_span_in_trace(
-        in_memory_span_exporter, agent, trace_id, span_id=_make_chat_id(7)
-    )
-    second = _export_agent_span_in_trace(
-        in_memory_span_exporter, agent, trace_id, span_id=_make_chat_id(7)
-    )
+    # Both spans, and so both of their equal ids, stay alive for the whole test
+    first_span = AgentExecutionSpan(agent=agent, id=_make_chat_id(7))
+    second_span = AgentExecutionSpan(agent=agent, id=_make_chat_id(7))
+    assert first_span.id == second_span.id and first_span.id is not second_span.id
+
+    first = _export_agent_span_in_trace(in_memory_span_exporter, trace_id, first_span)
+    second = _export_agent_span_in_trace(in_memory_span_exporter, trace_id, second_span)
 
     assert first.context.span_id == second.context.span_id
 
 
 def test_different_non_uuid_ids_give_different_otel_ids() -> None:
-    # Each id is a temporary that is freed right after the conversion
-    converted = [_try_id_to_int_conversion(_make_chat_id(number)) for number in range(10)]
+    # Each id is a temporary that is freed right after the conversion,
+    # as when each request opens a Trace with its own conversation id
+    converted = [_try_id_to_int_conversion(_make_chat_id(number)) for number in range(200)]
 
     assert len(set(converted)) == len(converted)
