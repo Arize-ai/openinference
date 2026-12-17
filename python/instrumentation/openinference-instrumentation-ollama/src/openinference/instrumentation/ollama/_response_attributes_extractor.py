@@ -1,3 +1,4 @@
+import base64
 import logging
 from typing import Any, Iterable, Iterator, Tuple
 
@@ -20,7 +21,7 @@ class _ResponseAttributesExtractor:
     def get_attributes(self, response: Any) -> Iterator[Tuple[str, AttributeValue]]:
         # ``ChatResponse`` is a pydantic model; serialize the whole thing as the
         # output value, matching the JSON output of the other instrumentors.
-        yield from get_output_attributes(response).items()
+        yield from get_output_attributes(_output_value(response)).items()
 
     def get_extra_attributes(
         self,
@@ -81,3 +82,36 @@ class _ResponseAttributesExtractor:
             yield SpanAttributes.LLM_TOKEN_COUNT_COMPLETION, completion_tokens
         if prompt_tokens is not None and completion_tokens is not None:
             yield SpanAttributes.LLM_TOKEN_COUNT_TOTAL, prompt_tokens + completion_tokens
+
+
+def _output_value(response: Any) -> Any:
+    """Return what to record as ``output.value`` for ``response``.
+
+    ``ollama.Image`` serializes a string that names an existing file by reading
+    that file and base64-encoding it. Dumping a ``ChatResponse`` whose message
+    carries ``images`` from the server would therefore copy local files into the
+    span. Dump the response without the images and add them back as raw values,
+    so the file system is never touched.
+    """
+    message = getattr(response, "message", None)
+    images = getattr(message, "images", None)
+    if not images or not hasattr(response, "model_dump"):
+        return response
+    try:
+        value = response.model_dump(mode="json", exclude={"message": {"images"}})
+    except Exception:
+        logger.exception("Failed to serialize response of type %s", type(response))
+        return None
+    if isinstance(value.get("message"), dict):
+        value["message"]["images"] = [_raw_image_value(image) for image in images]
+    return value
+
+
+def _raw_image_value(image: Any) -> Any:
+    raw = getattr(image, "value", image)
+    if isinstance(raw, bytes):
+        return base64.b64encode(raw).decode()
+    if isinstance(raw, str):
+        return raw
+    # A ``Path`` (or anything else) would be read from disk; record only its name.
+    return str(raw)
