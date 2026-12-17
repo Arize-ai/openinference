@@ -194,7 +194,7 @@ class _RunnerRunAsync(_WithTracer):
                             try:
                                 span.set_attribute(
                                     SpanAttributes.OUTPUT_VALUE,
-                                    event.model_dump_json(exclude_none=True),
+                                    _event_output_json(event),
                                 )
                                 span.set_attribute(
                                     SpanAttributes.OUTPUT_MIME_TYPE,
@@ -260,7 +260,7 @@ class _BaseAgentRunAsync(_WithTracer):
                             try:
                                 span.set_attribute(
                                     SpanAttributes.OUTPUT_VALUE,
-                                    event.model_dump_json(exclude_none=True),
+                                    _event_output_json(event),
                                 )
                                 span.set_attribute(
                                     SpanAttributes.OUTPUT_MIME_TYPE,
@@ -279,7 +279,7 @@ class _BaseAgentRunAsync(_WithTracer):
                         try:
                             span.set_attribute(
                                 SpanAttributes.OUTPUT_VALUE,
-                                last_escalation_event.model_dump_json(exclude_none=True),
+                                _event_output_json(last_escalation_event),
                             )
                             span.set_attribute(
                                 SpanAttributes.OUTPUT_MIME_TYPE,
@@ -883,6 +883,15 @@ def bind_args_kwargs(func: Any, *args: Any, **kwargs: Any) -> OrderedDict[str, A
     bound = sig.bind(*args, **kwargs)
     bound.apply_defaults()
     return bound.arguments
+
+
+def _event_output_json(event: Event) -> str:
+    # ADK stores credentials in session state (e.g. OAuth tokens), so leave the state
+    # changes and auth requests out of the event recorded as output.value.
+    return event.model_dump_json(
+        exclude_none=True,
+        exclude={"actions": {"state_delta", "requested_auth_configs"}},
+    )
 
 
 def _event_has_content(event: Event) -> bool:
