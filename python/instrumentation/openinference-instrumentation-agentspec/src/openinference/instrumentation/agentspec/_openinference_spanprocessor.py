@@ -1,6 +1,7 @@
 from typing import Any, Dict, Optional
 
 from opentelemetry.sdk.trace import Resource as OtelSdkResource  # type: ignore
+from opentelemetry.sdk.trace import SpanLimits as OtelSdkSpanLimits
 from opentelemetry.sdk.trace.export import BatchSpanProcessor as OtelSdkBatchSpanProcessor
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor as OtelSdkSimpleSpanProcessor
 from opentelemetry.sdk.trace.export import SpanExporter as OtelSdkSpanExporter
@@ -16,7 +17,9 @@ from pyagentspec.tracing.spans import LlmGenerationSpan as AgentSpecLlmGeneratio
 from pyagentspec.tracing.spans import Span as AgentSpecSpan
 from pyagentspec.tracing.spans import ToolExecutionSpan as AgentSpecToolExecutionSpan
 
+from openinference.instrumentation import get_attributes_from_context
 from openinference.instrumentation.agentspec._opentelemetry_spanprocessor import (
+    _dump_agentspec_model,
     _OtelSpanProcessor,
     _try_json_serialization,
 )
@@ -58,9 +61,7 @@ def _to_open_inference_format_tracing_info(
 ) -> Dict[str, Any]:
     # See https://arize-ai.github.io/openinference/spec/ for naming conventions
     trace = span._trace
-    tracing_info: Dict[str, Any] = span.model_dump(
-        mask_sensitive_information=mask_sensitive_information
-    )
+    tracing_info: Dict[str, Any] = _dump_agentspec_model(span, mask_sensitive_information)
     if trace:
         tracing_info[SpanAttributes.SESSION_ID] = trace.id
     # The default value we use for span kind is CHAIN. We will overwrite if we find a better fit.
@@ -72,15 +73,21 @@ def _to_open_inference_format_tracing_info(
         tracing_info[SpanAttributes.AGENT_NAME] = span.agent.name
         # Agent inputs and outputs are set at the end
     elif isinstance(span, AgentSpecLlmGenerationSpan):
-        llm_info = tracing_info.pop("llm_config")
+        tracing_info.pop("llm_config", None)
+        llm_config = span.llm_config
         tracing_info[SpanAttributes.OPENINFERENCE_SPAN_KIND] = OpenInferenceSpanKindValues.LLM.value
         tracing_info[SpanAttributes.LLM_MODEL_NAME] = (
-            llm_info.get("model_id") or llm_info.get("name") or "unknown"
+            getattr(llm_config, "model_id", None) or llm_config.name or "unknown"
         )
+        default_generation_parameters = llm_config.default_generation_parameters
         tracing_info[SpanAttributes.LLM_INVOCATION_PARAMETERS] = _try_json_serialization(
             {
                 k: v
-                for k, v in (llm_info.get("default_generation_parameters") or {}).items()
+                for k, v in (
+                    default_generation_parameters.model_dump()
+                    if default_generation_parameters is not None
+                    else {}
+                ).items()
                 if v is not None
             }
         )
@@ -147,9 +154,9 @@ def _to_open_inference_format_tracing_info(
         tracing_info[SpanAttributes.OPENINFERENCE_SPAN_KIND] = (
             OpenInferenceSpanKindValues.TOOL.value
         )
-        tool_info = tracing_info.pop("tool")
-        tracing_info[SpanAttributes.TOOL_NAME] = tool_info["name"]
-        tracing_info[SpanAttributes.TOOL_DESCRIPTION] = tool_info["description"]
+        tracing_info.pop("tool", None)
+        tracing_info[SpanAttributes.TOOL_NAME] = span.tool.name
+        tracing_info[SpanAttributes.TOOL_DESCRIPTION] = span.tool.description
         tracing_info[ToolAttributes.TOOL_JSON_SCHEMA] = _try_json_serialization(
             _get_tool_json_schema(span.tool)
         )
@@ -202,6 +209,7 @@ class OpenInferenceSpanProcessor(_OtelSpanProcessor):
         span_exporter: Optional[OtelSdkSpanExporter] = None,
         use_batch_span_processor: bool = True,
         mask_sensitive_information: bool = True,
+        span_limits: Optional[OtelSdkSpanLimits] = None,
     ):
         """
         AgentSpec OpenInference SpanProcessor.
@@ -226,6 +234,9 @@ class OpenInferenceSpanProcessor(_OtelSpanProcessor):
             This parameter is ignored if an ``otel_span_processor`` is provided.
         mask_sensitive_information
             Whether to mask potentially sensitive information from the span and its events
+        span_limits:
+            The OpenTelemetry SpanLimits to apply to spans and events.
+            If None, the limits are read from the environment.
         """
         self.use_batch_span_processor = use_batch_span_processor
         super().__init__(
@@ -234,7 +245,12 @@ class OpenInferenceSpanProcessor(_OtelSpanProcessor):
             resource=resource,
             mask_sensitive_information=mask_sensitive_information,
             span_model_dump_func=_to_open_inference_format_tracing_info,
+            span_limits=span_limits,
         )
+
+    def _get_context_attributes(self) -> Dict[str, Any]:
+        # Session id, user id, metadata, tags, etc. set with `using_attributes` and the like
+        return dict(get_attributes_from_context())
 
     def _create_otel_span_processor(
         self, span_exporter: OtelSdkSpanExporter
