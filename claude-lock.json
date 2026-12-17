@@ -30,9 +30,9 @@
     "./agents/issue-triager.md": {
       "kind": "agent",
       "id": "agent_01Ug3BkYoVZZvdoVPXVJLAqc",
-      "version": "2",
-      "hash": "88e3031d4375a6345360a5d137508306",
-      "remote_hash": "a864918804e7df46344d01f4e0dfd0ca"
+      "version": "3",
+      "hash": "967cd0c9210fdad2cdfca79f13ff1fef",
+      "remote_hash": "a98123ced1f0a53623261526fcac85f8"
     },
     "./agents/js-reviewer.md": {
       "kind": "agent",
