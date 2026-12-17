@@ -1419,7 +1419,7 @@ def test_synchronous_stream_closed_early_ends_span(
     )
     next(stream)
     next(stream)
-    stream.close()  # type: ignore[attr-defined]
+    cast(Any, stream).close()
 
     spans = in_memory_span_exporter.get_finished_spans()
     assert len(spans) == 1
@@ -1452,7 +1452,7 @@ def test_synchronous_stream_close_raises_records_error(
         raising=False,
     )
     with pytest.raises(ReadError, match="connection reset while closing"):
-        stream.close()  # type: ignore[attr-defined]
+        cast(Any, stream).close()
 
     spans = in_memory_span_exporter.get_finished_spans()
     assert len(spans) == 1
