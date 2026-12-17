@@ -1,6 +1,6 @@
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from datetime import datetime
 from enum import Enum
 from json import JSONEncoder
@@ -9,6 +9,7 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Dict,
+    Iterable,
     Iterator,
     List,
     Literal,
@@ -520,15 +521,61 @@ class IOValueJSONEncoder(JSONEncoder):
     def default(self, obj: Any) -> Any:
         try:
             if _is_dataclass_instance(obj):
-                # asdict() can return mappings with keys json.dumps rejects.
-                return _normalize_mapping_keys(asdict(obj))
+                try:
+                    # asdict() can return mappings with keys json.dumps rejects.
+                    return _normalize_mapping_keys(asdict(obj))
+                except Exception:
+                    # asdict() fails on fields it cannot deepcopy, such as generators.
+                    # Unlike str(), which LlamaIndex's StreamingResponse overrides to
+                    # read its stream, the dataclass repr does not consume them.
+                    return repr(obj)
             if pydantic is not None and isinstance(obj, pydantic.BaseModel):
+                if _holds_iterator(obj):
+                    # model_dump() would read held iterators and streams to the end.
+                    return repr(obj)
                 return obj.model_dump(mode="json")
             if isinstance(obj, datetime):
                 return obj.isoformat()
             return super().default(obj)
         except Exception:
             return str(obj)
+
+
+def _holds_iterator(obj: Any) -> bool:
+    """
+    True if `obj` holds an iterator, such as a generator or a file object, in its
+    fields or in nested containers, pydantic models or dataclasses.
+    """
+    stack: List[Any] = [obj]
+    seen = set()
+
+    def push(values: Iterable[Any]) -> None:
+        values = values if isinstance(values, (list, tuple)) else list(values)
+        # Checking the types first keeps large lists of numbers, such as embeddings,
+        # from being walked one element at a time.
+        if not set(map(type, values)) <= _SCALAR_TYPES:
+            stack.extend(values)
+
+    while stack:
+        value = stack.pop()
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        if isinstance(value, Iterator):
+            return True
+        if isinstance(value, Mapping):
+            push(value.values())
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            push(value)
+        elif pydantic is not None and isinstance(value, pydantic.BaseModel):
+            push(vars(value).values())
+            push((getattr(value, "__pydantic_extra__", None) or {}).values())
+        elif _is_dataclass_instance(value):
+            push(getattr(value, f.name) for f in fields(value))
+    return False
+
+
+_SCALAR_TYPES = frozenset((str, bytes, int, float, bool, type(None)))
 
 
 def _json_serialize(obj: Any, **kwargs: Any) -> str:

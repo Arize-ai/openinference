@@ -2,7 +2,6 @@ import asyncio
 import collections
 import inspect
 import sys
-import warnings
 from contextlib import contextmanager
 from datetime import datetime
 from secrets import randbits
@@ -14,6 +13,7 @@ from typing import (  # type: ignore[attr-defined]
     Callable,
     Coroutine,
     Dict,
+    FrozenSet,
     Generator,
     Iterator,
     Literal,
@@ -59,11 +59,14 @@ from ._attributes import (
 from ._capture import _capture_span_context
 from ._spans import OpenInferenceSpan
 from .config import (
+    _HIDE_FIELDS,
     TraceConfig,
+    _with_hidden_fields,
     get_current_trace_config,
     mask_without_externalization,
 )
 from .context_attributes import get_attributes_from_context
+from .logging import logger
 
 if TYPE_CHECKING:
     from ._types import OpenInferenceSpanKind
@@ -109,6 +112,13 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
         super().__init__(wrapped)
         self._self_config = config
         self._self_id_generator = _IdGenerator()
+        # Unset only by openinference.instrumentation.TracerProvider built without a config.
+        self._self_config_is_explicit = True
+        self._self_fields_hidden_by_wrapped = _get_fields_hidden_by_wrapped_tracers(wrapped)
+
+    def _get_trace_config(self) -> TraceConfig:
+        config = get_current_trace_config(self._self_config)
+        return _with_hidden_fields(config, self._self_fields_hidden_by_wrapped)
 
     @property
     def id_generator(self) -> IdGenerator:
@@ -166,7 +176,7 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
     ) -> OpenInferenceSpan:
         otel_span: Span
         # Resolve once at span start; the span keeps this config until it ends.
-        config = get_current_trace_config(self._self_config)
+        config = self._get_trace_config()
         # Apply masking to attributes before passing to sampler to ensure
         # samplers don't see sensitive data that should be masked
         user_attributes = dict(attributes) if attributes else {}
@@ -809,6 +819,27 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
         return select_wrapper
 
 
+def _get_fields_hidden_by_wrapped_tracers(tracer: Any) -> FrozenSet[str]:
+    """
+    Returns the hide_* fields set by the OITracers that `tracer` is or wraps, such as the
+    one openinference.instrumentation.TracerProvider(config=...) hands out. An OITracer
+    starts spans through the SDK tracer directly, so the configs of the OITracers it wraps
+    would otherwise never mask them.
+    """
+    hidden: set[str] = set()
+    while isinstance(tracer, OITracer):
+        if tracer._self_config_is_explicit:
+            hidden.update(name for name in _HIDE_FIELDS if getattr(tracer._self_config, name))
+        tracer = tracer.__wrapped__
+    return frozenset(hidden)
+
+
+def _log_callback_error(source: str, error: Exception, *, hide_error_text: bool) -> None:
+    # The message often quotes the value the callback failed on.
+    detail = type(error).__name__ if hide_error_text else error
+    logger.warning(f"Failed to get attributes from {source}: {detail}")
+
+
 class _ChainContext:
     def __init__(self, span: "OpenInferenceSpan") -> None:
         self._span = span
@@ -857,9 +888,11 @@ class _ModelCallContext:
         self,
         span: "OpenInferenceSpan",
         process_output: Optional[Callable[[Any], "Mapping[str, AttributeValue]"]],
+        hide_error_text: bool,
     ) -> None:
         self._span = span
         self._process_output = process_output
+        self._hide_error_text = hide_error_text
 
     def process_output(self, output: Any) -> None:
         attributes: "Mapping[str, AttributeValue]" = getattr(self._span, "attributes", {}) or {}
@@ -869,7 +902,7 @@ class _ModelCallContext:
                 try:
                     attributes = self._process_output(output)
                 except Exception as error:
-                    warnings.warn(f"Failed to get attributes from outputs: {error}")
+                    _log_callback_error("outputs", error, hide_error_text=self._hide_error_text)
                 else:
                     self._span.set_attributes(attributes)
             else:
@@ -894,11 +927,13 @@ def _model_call_context(
     bound_args.apply_defaults()
     arguments = bound_args.arguments
     input_attributes: "Mapping[str, AttributeValue]" = {}
+    config = tracer._get_trace_config()
+    hide_error_text = bool(config.hide_inputs or config.hide_outputs)
     if callable(process_input):
         try:
             input_attributes = process_input(*args, **kwargs)
         except Exception as error:
-            warnings.warn(f"Failed to get attributes from inputs: {error}")
+            _log_callback_error("inputs", error, hide_error_text=hide_error_text)
     else:
         input_attributes = get_input_attributes(arguments)
     with tracer.start_as_current_span(
@@ -909,6 +944,7 @@ def _model_call_context(
         context = _ModelCallContext(
             span=span,
             process_output=process_output,
+            hide_error_text=hide_error_text,
         )
         yield context
         span.set_status(Status(StatusCode.OK))
