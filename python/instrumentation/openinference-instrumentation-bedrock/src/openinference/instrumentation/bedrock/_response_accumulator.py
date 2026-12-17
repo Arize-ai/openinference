@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, TypeVar, Union, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple, TypeVar, Union, cast
 
 from opentelemetry import trace as trace_api
 from opentelemetry.trace import Span, Status, StatusCode, Tracer
 
 from openinference.instrumentation import (
+    get_attributes_from_context,
     get_input_attributes,
     get_output_attributes,
     get_span_kind_attributes,
@@ -54,6 +55,18 @@ if TYPE_CHECKING:
 _AnyT = TypeVar("_AnyT")  # Type variable for generic return type
 
 logger = logging.getLogger(__name__)
+
+
+def _get_context_metadata() -> Dict[str, Any]:
+    """The metadata set with using_metadata() or using_attributes(), if any."""
+    for key, value in get_attributes_from_context():
+        if key == METADATA and isinstance(value, str):
+            try:
+                metadata = json.loads(value)
+            except ValueError:
+                return {}
+            return metadata if isinstance(metadata, dict) else {}
+    return {}
 
 
 class _Attributes:
@@ -107,7 +120,7 @@ class _ResponseAccumulator:
             idx: Index for the accumulator, useful when handling multiple responses
         """
         self._span = span
-        self._final_response: str = ""
+        self._final_response_chunks: List[str] = []
         self._request_parameters = request
         self.tracer = tracer
         self._is_finished: bool = False
@@ -115,6 +128,12 @@ class _ResponseAccumulator:
 
         # Track model invocation inputs for matching with outputs
         self.model_inputs: Dict[str, Dict[str, Any]] = {}
+
+        # What each trace node's subtree yields, so nested nodes are searched once each
+        # rather than once per ancestor.
+        self._input_attributes_cache: Dict[TraceNode, Optional[Dict[str, Any]]] = {}
+        self._output_attributes_cache: Dict[TraceNode, Dict[str, Any]] = {}
+        self._span_time_cache: Dict[Tuple[TraceNode, str, bool], Optional[int]] = {}
 
     def __call__(self, obj: _AnyT) -> _AnyT:
         """
@@ -142,15 +161,14 @@ class _ResponseAccumulator:
                 if "chunk" in stream_event:
                     chunk = stream_event["chunk"]
                     if "bytes" in chunk:
-                        output_text = chunk["bytes"].decode("utf-8")
-                        self._final_response += output_text
-                        self._span.set_attributes(get_output_attributes(self._final_response))
+                        self._final_response_chunks.append(chunk["bytes"].decode("utf-8"))
                 elif "trace" in stream_event:
                     self.trace_collector.collect(stream_event)
             except Exception:
                 logger.warning("Failed to process agent response event", exc_info=True)
         elif isinstance(obj, (StopIteration, StopAsyncIteration)):
             try:
+                self._set_output_attributes()
                 self._process_traces()
                 self._finish_tracing(closed=isinstance(obj, _StreamClosed))
             except Exception:
@@ -158,12 +176,17 @@ class _ResponseAccumulator:
                 self._span.end()
         elif isinstance(obj, BaseException):
             try:
+                self._set_output_attributes()
                 self._process_traces()
                 self._handle_exception(obj)
             except Exception:
                 logger.warning("Failed to handle agent exception", exc_info=True)
                 self._span.end()
         return obj
+
+    def _set_output_attributes(self) -> None:
+        if self._final_response_chunks:
+            self._span.set_attributes(get_output_attributes("".join(self._final_response_chunks)))
 
     def _process_traces(self) -> None:
         """
@@ -225,9 +248,10 @@ class _ResponseAccumulator:
                 metadata.update(attributes.output_attributes.pop("metadata"))
             span.set_attributes(attributes.output_attributes)
 
-        # Add collected metadata as a JSON string
+        # Add collected metadata as a JSON string, keeping the metadata that start_span
+        # took from the context. The application's entries win on a shared key.
         if metadata:
-            span.set_attributes({"metadata": json.dumps(metadata)})
+            span.set_attribute(METADATA, json.dumps({**metadata, **_get_context_metadata()}))
 
         return span
 
@@ -262,6 +286,18 @@ class _ResponseAccumulator:
         if not isinstance(trace_span, TraceNode):
             return None
 
+        cache_key = (trace_span, time_key, reverse)
+        if cache_key not in self._span_time_cache:
+            self._span_time_cache[cache_key] = self._find_span_time(trace_span, time_key, reverse)
+        return self._span_time_cache[cache_key]
+
+    def _find_span_time(
+        self,
+        trace_span: TraceNode,
+        time_key: str,
+        reverse: bool,
+    ) -> Optional[int]:
+        """Search a trace node's subtree for a timestamp; see _fetch_span_time."""
         spans = trace_span.spans[::-1] if reverse else trace_span.spans
 
         for span in spans:
@@ -343,7 +379,7 @@ class _ResponseAccumulator:
 
             # Recursively check nested nodes
             if isinstance(span, TraceNode):
-                if time_value := self._fetch_span_time(attributes, span, time_key, reverse):
+                if time_value := self._fetch_span_time(_Attributes(), span, time_key, reverse):
                     return int(time_value)
 
         return None
@@ -388,10 +424,19 @@ class _ResponseAccumulator:
             attributes (_Attributes): The attributes object to update
             trace_span (TraceSpan): The trace span to extract attributes from
         """
-        input_attributes = dict()
         if not isinstance(trace_span, TraceNode):
             return
+        if input_attributes := self._get_input_attributes(trace_span):
+            attributes.request_attributes = {**input_attributes, **attributes.request_attributes}
 
+    def _get_input_attributes(self, trace_span: TraceNode) -> Optional[Dict[str, Any]]:
+        """Memoized _find_input_attributes."""
+        if trace_span not in self._input_attributes_cache:
+            self._input_attributes_cache[trace_span] = self._find_input_attributes(trace_span)
+        return self._input_attributes_cache[trace_span]
+
+    def _find_input_attributes(self, trace_span: TraceNode) -> Optional[Dict[str, Any]]:
+        """Search a trace node's subtree for the input attributes of its span."""
         # First check the node's own chunks (for agent-collaborator nodes)
         for trace_data in trace_span.chunks:
             if "orchestrationTrace" in trace_data:
@@ -409,10 +454,7 @@ class _ResponseAccumulator:
                             )
                         )
                     if attrs:
-                        input_attributes.update(attrs)
-                        input_attributes.update(attributes.request_attributes)
-                        attributes.request_attributes = input_attributes
-                        return
+                        return dict(attrs)
             elif "routingClassifierTrace" in trace_data:
                 routing_data = trace_data["routingClassifierTrace"]
                 if (
@@ -424,10 +466,7 @@ class _ResponseAccumulator:
                         invocation_input
                     )
                     if attrs:
-                        input_attributes.update(attrs)
-                        input_attributes.update(attributes.request_attributes)
-                        attributes.request_attributes = input_attributes
-                        return
+                        return dict(attrs)
 
         # Then check spans
         for span in trace_span.spans:
@@ -441,10 +480,7 @@ class _ResponseAccumulator:
                             if message.get("role") == "user" and (
                                 input_value := message.get("content")
                             ):
-                                input_attributes.update(get_input_attributes(input_value))
-                                input_attributes.update(attributes.request_attributes)
-                                attributes.request_attributes = input_attributes
-                                return
+                                return dict(get_input_attributes(input_value))
                     if "invocationInput" in orch_data:
                         attrs = (
                             AttributeExtractor.get_parent_input_attributes_from_invocation_input(
@@ -452,10 +488,7 @@ class _ResponseAccumulator:
                             )
                         )
                         if attrs:
-                            input_attributes.update(attrs)
-                            input_attributes.update(attributes.request_attributes)
-                            attributes.request_attributes = input_attributes
-                            return
+                            return dict(attrs)
                 elif "preProcessingTrace" in trace_data:
                     pre_data = trace_data["preProcessingTrace"]
                     if "modelInvocationInput" in pre_data:
@@ -465,10 +498,7 @@ class _ResponseAccumulator:
                             if message.get("role") == "user" and (
                                 input_value := message.get("content")
                             ):
-                                input_attributes.update(get_input_attributes(input_value))
-                                input_attributes.update(attributes.request_attributes)
-                                attributes.request_attributes = input_attributes
-                                return
+                                return dict(get_input_attributes(input_value))
                 elif "postProcessingTrace" in trace_data:
                     post_data = trace_data["postProcessingTrace"]
                     if "modelInvocationInput" in post_data:
@@ -478,10 +508,7 @@ class _ResponseAccumulator:
                             if message.get("role") == "user" and (
                                 input_value := message.get("content")
                             ):
-                                input_attributes.update(get_input_attributes(input_value))
-                                input_attributes.update(attributes.request_attributes)
-                                attributes.request_attributes = input_attributes
-                                return
+                                return dict(get_input_attributes(input_value))
                 elif "routingClassifierTrace" in trace_data:
                     routing_data = trace_data["routingClassifierTrace"]
                     if "modelInvocationInput" in routing_data:
@@ -491,14 +518,12 @@ class _ResponseAccumulator:
                             if message.get("role") == "user" and (
                                 input_value := message.get("content")
                             ):
-                                input_attributes.update(get_input_attributes(input_value))
-                                input_attributes.update(attributes.request_attributes)
-                                attributes.request_attributes = input_attributes
-                                return
+                                return dict(get_input_attributes(input_value))
 
             # Recursively check nested nodes
             if isinstance(span, TraceNode):
-                return self._set_parent_span_input_attributes(attributes, span)
+                return self._get_input_attributes(span)
+        return None
 
     def _set_parent_span_output_attributes(
         self, attributes: _Attributes, trace_span: Union[TraceSpan, TraceNode]
@@ -512,7 +537,17 @@ class _ResponseAccumulator:
         """
         if not isinstance(trace_span, TraceNode):
             return
+        attributes.request_attributes.update(self._get_output_attributes(trace_span))
 
+    def _get_output_attributes(self, trace_span: TraceNode) -> Dict[str, Any]:
+        """Memoized _find_output_attributes."""
+        if (output_attributes := self._output_attributes_cache.get(trace_span)) is None:
+            output_attributes = self._find_output_attributes(trace_span)
+            self._output_attributes_cache[trace_span] = output_attributes
+        return output_attributes
+
+    def _find_output_attributes(self, trace_span: TraceNode) -> Dict[str, Any]:
+        """Search a trace node's subtree for the output attributes of its span."""
         # First check the node's own chunks (for agent-collaborator nodes)
         for trace_data in trace_span.chunks[::-1]:
             if "orchestrationTrace" in trace_data:
@@ -520,29 +555,23 @@ class _ResponseAccumulator:
                 if "observation" in orch_data:
                     observation = orch_data["observation"]
                     if trace_span.node_type == "agent-collaborator":
-                        attrs = AttributeExtractor.get_attributes_from_observation(observation)
-                        if attrs:
-                            attributes.request_attributes.update(attrs)
-                        return
+                        return dict(AttributeExtractor.get_attributes_from_observation(observation))
                     elif "finalResponse" in observation:
                         final_response = observation["finalResponse"]
                         if "text" in final_response and (text := final_response["text"]):
-                            attributes.request_attributes.update(get_output_attributes(text))
-                        return
+                            return dict(get_output_attributes(text))
+                        return {}
             elif "routingClassifierTrace" in trace_data:
                 routing_data = trace_data["routingClassifierTrace"]
                 if "observation" in routing_data:
                     observation = routing_data["observation"]
                     if trace_span.node_type == "agent-collaborator":
-                        attrs = AttributeExtractor.get_attributes_from_observation(observation)
-                        if attrs:
-                            attributes.request_attributes.update(attrs)
-                        return
+                        return dict(AttributeExtractor.get_attributes_from_observation(observation))
                     elif "finalResponse" in observation:
                         final_response = observation["finalResponse"]
                         if "text" in final_response and (text := final_response["text"]):
-                            attributes.request_attributes.update(get_output_attributes(text))
-                        return
+                            return dict(get_output_attributes(text))
+                        return {}
 
         # Then check spans
         for span in trace_span.spans[::-1]:
@@ -556,9 +585,7 @@ class _ResponseAccumulator:
                             if "rationale" in pre_parsed and (
                                 output_text := pre_parsed["rationale"]
                             ):
-                                return attributes.request_attributes.update(
-                                    get_output_attributes(output_text)
-                                )
+                                return dict(get_output_attributes(output_text))
                 elif "postProcessingTrace" in trace_data:
                     post_data = trace_data["postProcessingTrace"]
                     if "modelInvocationOutput" in post_data:
@@ -566,9 +593,7 @@ class _ResponseAccumulator:
                         if "parsedResponse" in post_output:
                             post_parsed = post_output["parsedResponse"]
                             if "text" in post_parsed and (output_text := post_parsed["text"]):
-                                return attributes.request_attributes.update(
-                                    get_output_attributes(output_text)
-                                )
+                                return dict(get_output_attributes(output_text))
                 elif "orchestrationTrace" in trace_data:
                     orch_data = trace_data["orchestrationTrace"]
                     if "observation" in orch_data:
@@ -576,20 +601,19 @@ class _ResponseAccumulator:
                         if "finalResponse" in observation:
                             final_response = observation["finalResponse"]
                             if "text" in final_response and (text := final_response["text"]):
-                                attributes.request_attributes.update(get_output_attributes(text))
-                            return
+                                return dict(get_output_attributes(text))
+                            return {}
                 elif "routingClassifierTrace" in trace_data:
                     routing_data = trace_data["routingClassifierTrace"]
                     if "modelInvocationOutput" in routing_data:
                         routing_output = routing_data["modelInvocationOutput"]
                         if output_value := AttributeExtractor.get_output_value(routing_output):
-                            return attributes.request_attributes.update(
-                                get_output_attributes(output_value)
-                            )
+                            return dict(get_output_attributes(output_value))
 
             # Recursively check nested nodes
             if isinstance(span, TraceNode):
-                return self._set_parent_span_output_attributes(attributes, span)
+                return self._get_output_attributes(span)
+        return {}
 
     def _create_spans(self, parent_span: Span, trace_node: TraceNode) -> None:
         """
@@ -1029,3 +1053,4 @@ DOCUMENT_CONTENT = DocumentAttributes.DOCUMENT_CONTENT
 DOCUMENT_SCORE = DocumentAttributes.DOCUMENT_SCORE
 DOCUMENT_METADATA = DocumentAttributes.DOCUMENT_METADATA
 RETRIEVAL_DOCUMENTS = SpanAttributes.RETRIEVAL_DOCUMENTS
+METADATA = SpanAttributes.METADATA
