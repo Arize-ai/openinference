@@ -1,4 +1,5 @@
 import logging
+from base64 import b64encode
 from typing import Any, Dict, Iterable, Iterator, Optional, Tuple
 
 from opentelemetry import trace as trace_api
@@ -18,6 +19,16 @@ def _as_arguments_json(arguments: Any) -> str:
     if isinstance(arguments, str):
         return arguments
     return safe_json_dumps(arguments)
+
+
+def _image_as_given(image: Any) -> str:
+    # Never serialize an ``ollama.Image``: its serializer reads a string value
+    # naming an existing path and returns that file's contents. Record the
+    # value as given (a path or base64 string) instead.
+    value = getattr(image, "value", image)
+    if isinstance(value, bytes):
+        return b64encode(value).decode()
+    return str(value)
 
 
 def _get_attributes_from_message_text(
