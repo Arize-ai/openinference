@@ -176,10 +176,9 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
             else {}
         )
         context_attributes = dict(get_attributes_from_context())
-        # The sampler has to see the attributes the span will carry, so the map is built in
-        # the same order the attributes are applied to the span below: user attributes
-        # first, then span kind, then context attributes. Building it in a different order
-        # let an attribute-based sampler decide on a value the span then overwrote.
+        # Built in the same order the attributes are applied to the span below, so an
+        # attribute-based sampler sees the values the span exports: user attributes first,
+        # then span kind, then context attributes.
         combined_attributes = self._get_masked_attributes_for_sampling(
             config,
             {

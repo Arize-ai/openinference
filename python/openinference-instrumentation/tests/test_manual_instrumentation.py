@@ -3696,8 +3696,7 @@ class TestSamplerAttributeAccess:
         """A conflicting session.id must reach the sampler as the value the span keeps.
 
         Context attributes are applied to the span after the caller's attributes, so the
-        context value is the one exported. The sampler used to be given the caller's value
-        instead, which let a sampling decision turn on a value the span then overwrote.
+        context value is the one exported and the one the sampler has to see.
         """
         captured_attributes: Dict[str, Any] = {}
 
