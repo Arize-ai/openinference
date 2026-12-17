@@ -231,6 +231,43 @@ def test_get_genai_attributes_maps_llm_chat_attributes() -> None:
     ]
 
 
+_PNG_BASE64 = "iVBORw0KGgo="
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param(f"data:image/png;base64,{_PNG_BASE64}", id="no-parameters"),
+        pytest.param(f"data:image/png;name=chart.png;base64,{_PNG_BASE64}", id="name-parameter"),
+        pytest.param(
+            f"data:image/png;charset=utf-8;name=chart.png;base64,{_PNG_BASE64}",
+            id="two-parameters",
+        ),
+    ],
+)
+def test_get_genai_attributes_maps_base64_data_uri_images_to_blob_parts(url: str) -> None:
+    openinference_attributes = {
+        SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.LLM.value,
+        **get_llm_attributes(
+            input_messages=[
+                {"role": "user", "contents": [{"type": "image", "image": {"url": url}}]}
+            ]
+        ),
+    }
+
+    genai_attributes = get_genai_attributes(openinference_attributes)
+
+    input_messages = _load_json_attribute(genai_attributes, GenAIAttributes.GEN_AI_INPUT_MESSAGES)
+    assert input_messages[0]["parts"] == [
+        {
+            "type": "blob",
+            "modality": GenAIModalityValues.IMAGE.value,
+            "mime_type": "image/png",
+            "content": _PNG_BASE64,
+        }
+    ]
+
+
 @pytest.mark.parametrize(
     ("tool_definition", "expected"),
     [
