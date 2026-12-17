@@ -63,18 +63,24 @@ def _retrieve_wrapper(tracer: Tracer) -> Callable[[BaseClient], Callable[..., An
                     return await wrapped_client._unwrapped_retrieve(*args, **kwargs)  # type: ignore
 
                 with tracer.start_as_current_span("bedrock.retrieve") as span:
-                    span.set_attributes(
-                        AttributeExtractor.extract_bedrock_retrieve_input_attributes(
-                            cast("RetrieveRequestTypeDef", kwargs)
+                    try:
+                        span.set_attributes(
+                            AttributeExtractor.extract_bedrock_retrieve_input_attributes(
+                                cast("RetrieveRequestTypeDef", kwargs)
+                            )
                         )
-                    )
+                    except Exception:
+                        logger.warning("Failed to set request attributes on span", exc_info=True)
                     response = await wrapped_client._unwrapped_retrieve(*args, **kwargs)
                     span.set_attributes(dict(get_attributes_from_context()))
-                    span.set_attributes(
-                        AttributeExtractor.extract_bedrock_retrieve_response_attributes(
-                            cast("RetrieveResponseTypeDef", response)
+                    try:
+                        span.set_attributes(
+                            AttributeExtractor.extract_bedrock_retrieve_response_attributes(
+                                cast("RetrieveResponseTypeDef", response)
+                            )
                         )
-                    )
+                    except Exception:
+                        logger.warning("Failed to set response attributes on span", exc_info=True)
                     span.set_status(Status(StatusCode.OK))
                     return response  # type: ignore
 
@@ -87,18 +93,24 @@ def _retrieve_wrapper(tracer: Tracer) -> Callable[[BaseClient], Callable[..., An
                     return wrapped_client._unwrapped_retrieve(*args, **kwargs)  # type: ignore
 
                 with tracer.start_as_current_span("bedrock.retrieve") as span:
-                    span.set_attributes(
-                        AttributeExtractor.extract_bedrock_retrieve_input_attributes(
-                            cast("RetrieveRequestTypeDef", kwargs)
+                    try:
+                        span.set_attributes(
+                            AttributeExtractor.extract_bedrock_retrieve_input_attributes(
+                                cast("RetrieveRequestTypeDef", kwargs)
+                            )
                         )
-                    )
+                    except Exception:
+                        logger.warning("Failed to set request attributes on span", exc_info=True)
                     response = wrapped_client._unwrapped_retrieve(*args, **kwargs)
                     span.set_attributes(dict(get_attributes_from_context()))
-                    span.set_attributes(
-                        AttributeExtractor.extract_bedrock_retrieve_response_attributes(
-                            cast("RetrieveResponseTypeDef", response)
+                    try:
+                        span.set_attributes(
+                            AttributeExtractor.extract_bedrock_retrieve_response_attributes(
+                                cast("RetrieveResponseTypeDef", response)
+                            )
                         )
-                    )
+                    except Exception:
+                        logger.warning("Failed to set response attributes on span", exc_info=True)
                     span.set_status(Status(StatusCode.OK))
                     return response  # type: ignore
 
@@ -138,20 +150,26 @@ def _retrieve_and_generate_wrapper(tracer: Tracer) -> Callable[[BaseClient], Cal
                     return await wrapped_client._unwrapped_retrieve_and_generate(*args, **kwargs)  # type: ignore
 
                 with tracer.start_as_current_span("bedrock.retrieve_and_generate") as span:
-                    span.set_attributes(
-                        AttributeExtractor.extract_bedrock_rag_input_attributes(
-                            cast("RetrieveAndGenerateRequestTypeDef", kwargs)
+                    try:
+                        span.set_attributes(
+                            AttributeExtractor.extract_bedrock_rag_input_attributes(
+                                cast("RetrieveAndGenerateRequestTypeDef", kwargs)
+                            )
                         )
-                    )
+                    except Exception:
+                        logger.warning("Failed to set request attributes on span", exc_info=True)
                     response = await wrapped_client._unwrapped_retrieve_and_generate(
                         *args, **kwargs
                     )
                     span.set_attributes(dict(get_attributes_from_context()))
-                    span.set_attributes(
-                        AttributeExtractor.extract_bedrock_rag_response_attributes(
-                            cast("RetrieveAndGenerateResponseTypeDef", response)
+                    try:
+                        span.set_attributes(
+                            AttributeExtractor.extract_bedrock_rag_response_attributes(
+                                cast("RetrieveAndGenerateResponseTypeDef", response)
+                            )
                         )
-                    )
+                    except Exception:
+                        logger.warning("Failed to set response attributes on span", exc_info=True)
                     span.set_status(Status(StatusCode.OK))
                     return response  # type: ignore
 
@@ -164,18 +182,24 @@ def _retrieve_and_generate_wrapper(tracer: Tracer) -> Callable[[BaseClient], Cal
                     return wrapped_client._unwrapped_retrieve_and_generate(*args, **kwargs)  # type: ignore
 
                 with tracer.start_as_current_span("bedrock.retrieve_and_generate") as span:
-                    span.set_attributes(
-                        AttributeExtractor.extract_bedrock_rag_input_attributes(
-                            cast("RetrieveAndGenerateRequestTypeDef", kwargs)
+                    try:
+                        span.set_attributes(
+                            AttributeExtractor.extract_bedrock_rag_input_attributes(
+                                cast("RetrieveAndGenerateRequestTypeDef", kwargs)
+                            )
                         )
-                    )
+                    except Exception:
+                        logger.warning("Failed to set request attributes on span", exc_info=True)
                     response = wrapped_client._unwrapped_retrieve_and_generate(*args, **kwargs)
                     span.set_attributes(dict(get_attributes_from_context()))
-                    span.set_attributes(
-                        AttributeExtractor.extract_bedrock_rag_response_attributes(
-                            cast("RetrieveAndGenerateResponseTypeDef", response)
+                    try:
+                        span.set_attributes(
+                            AttributeExtractor.extract_bedrock_rag_response_attributes(
+                                cast("RetrieveAndGenerateResponseTypeDef", response)
+                            )
                         )
-                    )
+                    except Exception:
+                        logger.warning("Failed to set response attributes on span", exc_info=True)
                     span.set_status(Status(StatusCode.OK))
                     return response  # type: ignore
 
