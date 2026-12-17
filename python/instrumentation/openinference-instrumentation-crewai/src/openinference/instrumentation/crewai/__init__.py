@@ -13,6 +13,8 @@ from openinference.instrumentation import (
 from openinference.instrumentation.crewai._wrappers import (
     _AgentKickoffWrapper,
     _BaseToolRunWrapper,
+    _ContextPropagatingThreadPoolExecutor,
+    _create_chunk_generator_in_context,
     _CrewKickoffWrapper,
     _ExecuteCoreWrapper,
     _ExecuteWithoutTimeoutContextDescriptor,
@@ -28,6 +30,14 @@ from openinference.instrumentation.crewai.version import __version__
 
 _instruments = ("crewai >= 1.10.1",)
 
+# CrewAI modules that start work on a thread pool of their own: the pool that runs
+# `Flow.kickoff` when an event loop is already running, and the pool that runs an
+# `AgentExecutor`'s parallel native tool calls.
+_THREAD_POOL_MODULES = ("crewai.flow.flow", "crewai.experimental.agent_executor")
+# CrewAI modules that call `create_chunk_generator`, which runs a streaming
+# `kickoff` on a new thread.
+_CHUNK_GENERATOR_MODULES = ("crewai.crew", "crewai.flow.flow")
+
 logger = logging.getLogger(__name__)
 
 
@@ -40,6 +50,9 @@ class CrewAIInstrumentor(BaseInstrumentor):  # type: ignore
         "_original_flow_execute_method",
         "_original_execute_without_timeout",
         "_original_execute_single_native_tool_call",
+        "_original_execute_task_async",
+        "_original_thread_pool_executors",
+        "_original_chunk_generators",
         "_original_long_term_memory_save",
         "_original_long_term_memory_search",
         "_original_short_term_memory_save",
@@ -55,6 +68,38 @@ class CrewAIInstrumentor(BaseInstrumentor):  # type: ignore
         return _instruments
 
     def _patch_context_thread_propagation(self) -> None:
+        # Instrumented code that CrewAI runs on a thread of its own must still see the
+        # caller's context: `suppress_tracing`, `using_trace_config`, context
+        # attributes and the parent span all live there.
+        task_module = import_module("crewai.task")
+        self._original_execute_task_async = task_module.Task.__dict__.get("_execute_task_async")
+        if self._original_execute_task_async is not None:
+            # `Task.execute_async` starts a thread with `target=self._execute_task_async`.
+            task_module.Task._execute_task_async = _ExecuteWithoutTimeoutContextDescriptor(
+                self._original_execute_task_async
+            )
+
+        self._original_thread_pool_executors = {}
+        for module_name in _THREAD_POOL_MODULES:
+            try:
+                module = import_module(module_name)
+            except ModuleNotFoundError:
+                continue
+            original_executor = getattr(module, "ThreadPoolExecutor", None)
+            if original_executor is not None:
+                self._original_thread_pool_executors[module_name] = original_executor
+                setattr(module, "ThreadPoolExecutor", _ContextPropagatingThreadPoolExecutor)
+
+        self._original_chunk_generators = {}
+        for module_name in _CHUNK_GENERATOR_MODULES:
+            module = import_module(module_name)
+            original_generator = getattr(module, "create_chunk_generator", None)
+            if original_generator is not None:
+                self._original_chunk_generators[module_name] = original_generator
+                wrap_function_wrapper(
+                    module_name, "create_chunk_generator", _create_chunk_generator_in_context
+                )
+
         agent_module = import_module("crewai.agent.core")
         Agent = agent_module.Agent
         self._original_execute_without_timeout = getattr(Agent, "_execute_without_timeout", None)
@@ -80,6 +125,23 @@ class CrewAIInstrumentor(BaseInstrumentor):  # type: ignore
                 )
 
     def _restore_context_thread_propagation(self) -> None:
+        if getattr(self, "_original_execute_task_async", None) is not None:
+            task_module = import_module("crewai.task")
+            task_module.Task._execute_task_async = self._original_execute_task_async
+            self._original_execute_task_async = None
+
+        for module_name, original in (
+            getattr(self, "_original_thread_pool_executors", None) or {}
+        ).items():
+            setattr(import_module(module_name), "ThreadPoolExecutor", original)
+        self._original_thread_pool_executors = {}
+
+        for module_name, original in (
+            getattr(self, "_original_chunk_generators", None) or {}
+        ).items():
+            setattr(import_module(module_name), "create_chunk_generator", original)
+        self._original_chunk_generators = {}
+
         if getattr(self, "_original_execute_without_timeout", None) is not None:
             agent_module = import_module("crewai.agent.core")
             agent_module.Agent._execute_without_timeout = self._original_execute_without_timeout

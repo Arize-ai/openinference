@@ -67,7 +67,12 @@ from openinference.instrumentation.crewai._event_assembler import (
     _SpanEndSpec,
     _SpanStartSpec,
 )
-from openinference.instrumentation.crewai._wrappers import SafeJSONEncoder, _find_parent_agent
+from openinference.instrumentation.crewai._wrappers import (
+    SafeJSONEncoder,
+    _find_parent_agent,
+    _get_agent_role,
+    _hides_inputs,
+)
 from openinference.semconv.trace import (
     OpenInferenceMimeTypeValues,
     OpenInferenceSpanKindValues,
@@ -200,12 +205,12 @@ def _normalize_token_usage(usage_data: Mapping[str, Any]) -> TokenCount:
     return token_count
 
 
-def _get_parent_agent_role(agent: Any, task: Any) -> Optional[str]:
+def _get_parent_agent_role(agent: Any, task: Any, hide_inputs: bool = False) -> Optional[str]:
     task_context = getattr(task, "context", None)
     if isinstance(task_context, Sequence) and not isinstance(task_context, (str, bytes, bytearray)):
         for context_task in reversed(task_context):
             context_agent = getattr(context_task, "agent", None)
-            parent_role = str(getattr(context_agent, "role", "") or "").strip()
+            parent_role = _get_agent_role(context_agent, hide_inputs)
             if parent_role:
                 return parent_role
 
@@ -217,7 +222,7 @@ def _get_parent_agent_role(agent: Any, task: Any) -> Optional[str]:
     crew_agents = getattr(crew, "agents", None)
     if isinstance(crew_agents, Sequence) and not isinstance(crew_agents, (str, bytes, bytearray)):
         try:
-            parent_role_from_crew = _find_parent_agent(current_role, list(crew_agents))
+            parent_role_from_crew = _find_parent_agent(current_role, list(crew_agents), hide_inputs)
         except Exception:
             logger.debug("Failed to resolve parent agent from crew ordering", exc_info=True)
         else:
@@ -269,7 +274,9 @@ def _should_skip_flow_events(source: Any) -> bool:
     return bool(getattr(source, "suppress_flow_events", False))
 
 
-def _build_crew_start_spec(source: Any, event: CrewKickoffStartedEvent) -> _SpanStartSpec:
+def _build_crew_start_spec(
+    source: Any, event: CrewKickoffStartedEvent, hide_inputs: bool = False
+) -> _SpanStartSpec:
     crew = getattr(event, "crew", None) or source
     crew_name = str(getattr(event, "crew_name", None) or getattr(crew, "name", None) or "Crew")
     attributes: dict[str, Any] = {}
@@ -277,7 +284,7 @@ def _build_crew_start_spec(source: Any, event: CrewKickoffStartedEvent) -> _Span
     inputs = getattr(event, "inputs", None)
     if inputs is not None:
         attributes.update(dict(get_input_attributes(inputs)))
-        if isinstance(inputs, Mapping) and "id" in inputs:
+        if isinstance(inputs, Mapping) and "id" in inputs and not hide_inputs:
             attributes["kickoff_id"] = str(inputs["id"])
 
     if crew is not None:
@@ -297,9 +304,16 @@ def _build_crew_start_spec(source: Any, event: CrewKickoffStartedEvent) -> _Span
                         {
                             "key": getattr(agent, "key", ""),
                             "id": str(getattr(agent, "id", "")),
-                            "role": getattr(agent, "role", ""),
-                            "goal": getattr(agent, "goal", ""),
-                            "backstory": getattr(agent, "backstory", ""),
+                            "role": _get_agent_role(agent, hide_inputs),
+                            # CrewAI interpolates kickoff inputs into the goal and backstory.
+                            **(
+                                {}
+                                if hide_inputs
+                                else {
+                                    "goal": getattr(agent, "goal", ""),
+                                    "backstory": getattr(agent, "backstory", ""),
+                                }
+                            ),
                             "tools_names": [
                                 _get_tool_name(tool)
                                 for tool in (getattr(agent, "tools", None) or [])
@@ -319,9 +333,17 @@ def _build_crew_start_spec(source: Any, event: CrewKickoffStartedEvent) -> _Span
                     [
                         {
                             "id": str(getattr(task, "id", "")),
-                            "description": getattr(task, "description", ""),
-                            "expected_output": getattr(task, "expected_output", ""),
-                            "agent_role": getattr(getattr(task, "agent", None), "role", None),
+                            # CrewAI interpolates kickoff inputs into the task text.
+                            **(
+                                {}
+                                if hide_inputs
+                                else {
+                                    "description": getattr(task, "description", ""),
+                                    "expected_output": getattr(task, "expected_output", ""),
+                                }
+                            ),
+                            "agent_role": _get_agent_role(getattr(task, "agent", None), hide_inputs)
+                            or None,
                         }
                         for task in crew_tasks
                     ],
@@ -337,11 +359,19 @@ def _build_crew_start_spec(source: Any, event: CrewKickoffStartedEvent) -> _Span
     )
 
 
-def _build_agent_start_spec(event: AgentExecutionStartedEvent) -> _SpanStartSpec:
+def _build_agent_start_spec(
+    event: AgentExecutionStartedEvent, hide_inputs: bool = False
+) -> _SpanStartSpec:
     agent = getattr(event, "agent", None)
     task = getattr(event, "task", None)
-    role = str(getattr(agent, "role", "") or "").strip()
-    task_name = str(getattr(task, "name", None) or getattr(task, "description", None) or "").strip()
+    role = _get_agent_role(agent, hide_inputs)
+    # The description holds the interpolated kickoff inputs, so it names the span only
+    # when inputs are recorded.
+    task_name = str(
+        getattr(task, "name", None)
+        or (None if hide_inputs else getattr(task, "description", None))
+        or ""
+    ).strip()
 
     if role and task_name:
         span_name = f"{role}.{task_name[:50]}.execute"
@@ -366,16 +396,16 @@ def _build_agent_start_spec(event: AgentExecutionStartedEvent) -> _SpanStartSpec
 
         if role:
             attributes[SpanAttributes.GRAPH_NODE_ID] = role
-            parent_role = _get_parent_agent_role(agent, task)
+            parent_role = _get_parent_agent_role(agent, task, hide_inputs)
             if parent_role and parent_role != role:
                 attributes[SpanAttributes.GRAPH_NODE_PARENT_ID] = parent_role
 
         goal = getattr(agent, "goal", None)
-        if goal:
+        if goal and not hide_inputs:
             attributes["agent.goal"] = str(goal)
 
         backstory = getattr(agent, "backstory", None)
-        if backstory:
+        if backstory and not hide_inputs:
             attributes["agent.backstory"] = str(backstory)
 
     if task is not None:
@@ -388,11 +418,11 @@ def _build_agent_start_spec(event: AgentExecutionStartedEvent) -> _SpanStartSpec
             attributes["task_name"] = str(task_name_attr)
 
         task_description = getattr(task, "description", None)
-        if task_description:
+        if task_description and not hide_inputs:
             attributes["task_description"] = str(task_description)
 
         expected_output = getattr(task, "expected_output", None)
-        if expected_output:
+        if expected_output and not hide_inputs:
             attributes["task_expected_output"] = str(expected_output)
 
     tools = getattr(event, "tools", None)
@@ -410,9 +440,15 @@ def _build_agent_start_spec(event: AgentExecutionStartedEvent) -> _SpanStartSpec
     )
 
 
-def _build_lite_agent_start_spec(event: LiteAgentExecutionStartedEvent) -> _SpanStartSpec:
+def _build_lite_agent_start_spec(
+    event: LiteAgentExecutionStartedEvent, hide_inputs: bool = False, source: Any = None
+) -> _SpanStartSpec:
     agent_info = dict(getattr(event, "agent_info", None) or {})
     role = str(agent_info.get("role", "") or "").strip()
+    if hide_inputs:
+        # The role may hold inputs a crew interpolated into it; without the agent to
+        # read its role template from, the role is not recorded.
+        role = _get_agent_role(source, hide_inputs) if hasattr(source, "role") else ""
     span_name = f"{role}.kickoff" if role else "Agent.kickoff"
 
     attributes: dict[str, Any] = {}
@@ -432,11 +468,11 @@ def _build_lite_agent_start_spec(event: LiteAgentExecutionStartedEvent) -> _Span
         attributes["agent_key"] = str(agent_key)
 
     goal = agent_info.get("goal")
-    if goal:
+    if goal and not hide_inputs:
         attributes["agent.goal"] = str(goal)
 
     backstory = agent_info.get("backstory")
-    if backstory:
+    if backstory and not hide_inputs:
         attributes["agent.backstory"] = str(backstory)
 
     tools = getattr(event, "tools", None) or agent_info.get("tools")
@@ -454,7 +490,9 @@ def _build_lite_agent_start_spec(event: LiteAgentExecutionStartedEvent) -> _Span
     )
 
 
-def _build_tool_start_spec(event: ToolUsageStartedEvent) -> _SpanStartSpec:
+def _build_tool_start_spec(
+    event: ToolUsageStartedEvent, hide_inputs: bool = False
+) -> _SpanStartSpec:
     tool_name = str(getattr(event, "tool_name", None) or "Tool")
     attributes: dict[str, Any] = {
         SpanAttributes.TOOL_NAME: tool_name,
@@ -469,11 +507,16 @@ def _build_tool_start_spec(event: ToolUsageStartedEvent) -> _SpanStartSpec:
         attributes["tool.class"] = str(tool_class)
 
     agent_role = getattr(event, "agent_role", None)
+    if hide_inputs:
+        # CrewAI interpolates kickoff inputs into the role and, for an unnamed task,
+        # fills `task_name` with the interpolated description.
+        agent = getattr(event, "agent", None)
+        agent_role = _get_agent_role(agent, hide_inputs) if hasattr(agent, "role") else None
     if agent_role:
         attributes["tool.agent_role"] = str(agent_role)
 
     task_name = getattr(event, "task_name", None)
-    if task_name:
+    if task_name and not hide_inputs:
         attributes["tool.task_name"] = str(task_name)
 
     run_attempts = getattr(event, "run_attempts", None)
@@ -510,15 +553,6 @@ def _build_llm_start_spec(event: LLMCallStartedEvent) -> _SpanStartSpec:
         except Exception:
             logger.debug("Failed to serialize LLM tools", exc_info=True)
 
-    available_functions = getattr(event, "available_functions", None)
-    if available_functions:
-        try:
-            attributes["llm.available_functions"] = safe_json_dumps(
-                available_functions, cls=SafeJSONEncoder
-            )
-        except Exception:
-            logger.debug("Failed to serialize LLM available functions", exc_info=True)
-
     return _SpanStartSpec(
         name=f"{model}.llm_call",
         span_kind=OpenInferenceSpanKindValues.LLM,
@@ -526,7 +560,9 @@ def _build_llm_start_spec(event: LLMCallStartedEvent) -> _SpanStartSpec:
     )
 
 
-def _build_flow_start_spec(source: Any, event: FlowStartedEvent) -> _SpanStartSpec:
+def _build_flow_start_spec(
+    source: Any, event: FlowStartedEvent, hide_inputs: bool = False
+) -> _SpanStartSpec:
     flow_name = str(getattr(event, "flow_name", None) or getattr(source, "name", None) or "Flow")
     attributes: dict[str, Any] = {}
 
@@ -534,8 +570,9 @@ def _build_flow_start_spec(source: Any, event: FlowStartedEvent) -> _SpanStartSp
     if inputs is not None:
         attributes.update(dict(get_input_attributes(inputs)))
 
+    # CrewAI takes the flow id from an `id` kickoff input.
     flow_id = getattr(source, "flow_id", None)
-    if flow_id is not None:
+    if flow_id is not None and not hide_inputs:
         attributes["flow_id"] = str(flow_id)
 
     return _SpanStartSpec(
@@ -753,7 +790,9 @@ class OpenInferenceEventListener(BaseEventListener):
     def _on_crew_started(self, source: Any, event: CrewKickoffStartedEvent) -> None:
         if self._is_suppressed():
             return
-        self._assembler.start_span(event, _build_crew_start_spec(source, event))
+        self._assembler.start_span(
+            event, _build_crew_start_spec(source, event, _hides_inputs(self._tracer))
+        )
 
     def _on_crew_completed(self, source: Any, event: CrewKickoffCompletedEvent) -> None:
         if self._is_suppressed():
@@ -798,7 +837,9 @@ class OpenInferenceEventListener(BaseEventListener):
     def _on_agent_started(self, source: Any, event: AgentExecutionStartedEvent) -> None:
         if self._is_suppressed():
             return
-        self._assembler.start_span(event, _build_agent_start_spec(event))
+        self._assembler.start_span(
+            event, _build_agent_start_spec(event, _hides_inputs(self._tracer))
+        )
 
     def _on_agent_completed(self, source: Any, event: AgentExecutionCompletedEvent) -> None:
         if self._is_suppressed():
@@ -819,7 +860,9 @@ class OpenInferenceEventListener(BaseEventListener):
     def _on_lite_agent_started(self, source: Any, event: LiteAgentExecutionStartedEvent) -> None:
         if self._is_suppressed():
             return
-        self._assembler.start_span(event, _build_lite_agent_start_spec(event))
+        self._assembler.start_span(
+            event, _build_lite_agent_start_spec(event, _hides_inputs(self._tracer), source)
+        )
 
     def _on_lite_agent_completed(
         self, source: Any, event: LiteAgentExecutionCompletedEvent
@@ -844,7 +887,9 @@ class OpenInferenceEventListener(BaseEventListener):
     def _on_tool_started(self, source: Any, event: ToolUsageStartedEvent) -> None:
         if self._is_suppressed():
             return
-        self._assembler.start_span(event, _build_tool_start_spec(event))
+        self._assembler.start_span(
+            event, _build_tool_start_spec(event, _hides_inputs(self._tracer))
+        )
 
     def _on_tool_finished(self, source: Any, event: ToolUsageFinishedEvent) -> None:
         if self._is_suppressed():
@@ -898,7 +943,9 @@ class OpenInferenceEventListener(BaseEventListener):
         if _should_skip_flow_events(source):
             self._assembler.open_scope(event)
             return
-        self._assembler.start_span(event, _build_flow_start_spec(source, event))
+        self._assembler.start_span(
+            event, _build_flow_start_spec(source, event, _hides_inputs(self._tracer))
+        )
 
     def _on_flow_finished(self, source: Any, event: FlowFinishedEvent) -> None:
         if self._is_suppressed():
