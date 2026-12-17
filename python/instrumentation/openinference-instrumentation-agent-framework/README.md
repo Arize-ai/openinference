@@ -113,7 +113,7 @@ enable_instrumentation(enable_sensitive_data=True)
 | `gen_ai.input.messages` | `llm.input_messages.*` (flattened) |
 | `gen_ai.output.messages` | `llm.output_messages.*` (flattened) |
 | `gen_ai.tool.name` | `tool.name` |
-| `gen_ai.tool.call.id` | `tool.call_id` |
+| `gen_ai.tool.call.id` | `tool.id` |
 | `gen_ai.tool.call.arguments` | `tool.parameters` |
 | `gen_ai.conversation.id` | `session.id` |
 

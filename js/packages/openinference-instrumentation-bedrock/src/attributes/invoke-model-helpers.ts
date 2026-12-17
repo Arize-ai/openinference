@@ -5,7 +5,7 @@ import type {
 } from "@aws-sdk/client-bedrock-runtime";
 import { diag } from "@opentelemetry/api";
 
-import { isObjectWithStringKeys, withSafety } from "@arizeai/openinference-core";
+import { isObjectWithStringKeys, isUndefined, withSafety } from "@arizeai/openinference-core";
 import { LLMSystem } from "@arizeai/openinference-semantic-conventions";
 
 import type {
@@ -1220,6 +1220,25 @@ function normalizeAI21Usage(responseBody: Record<string, unknown>): UsageAttribu
     output_tokens: getNumberProperty({ source: usage, key: "completion_tokens" }),
     total_tokens: getNumberProperty({ source: usage, key: "total_tokens" }),
   };
+}
+
+/**
+ * Returns the prompt token count to record for a normalized InvokeModel usage.
+ *
+ * Anthropic's `input_tokens` and Nova's `inputTokens` leave out the tokens read from and
+ * written to the prompt cache, so both cache counts are added back. Providers that report no
+ * cache counts keep their input count unchanged.
+ *
+ * @param usage The normalized usage of an InvokeModel response or stream
+ * @returns The prompt token count, or undefined when the response has no input count
+ */
+export function getPromptTokenCount(usage: UsageAttributes): number | undefined {
+  if (isUndefined(usage.input_tokens)) return undefined;
+  return (
+    usage.input_tokens +
+    (usage.cache_read_input_tokens ?? 0) +
+    (usage.cache_creation_input_tokens ?? 0)
+  );
 }
 
 /**

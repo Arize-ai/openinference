@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.1.75](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.74...python-openinference-instrumentation-bedrock-v0.1.75) (2026-12-17)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.86 ([#4672](https://github.com/Arize-ai/openinference/issues/4672)) ([03e8c4f](https://github.com/Arize-ai/openinference/commit/03e8c4f06a5769da1d0c989a32ba6d1a574aad7a))
+
+## [0.1.74](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.73...python-openinference-instrumentation-bedrock-v0.1.74) (2026-12-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.85 ([#4657](https://github.com/Arize-ai/openinference/issues/4657)) ([1ea1231](https://github.com/Arize-ai/openinference/commit/1ea1231bdb29fbbbf7e11c79a92e1d5c2bceec1c))
+
+## [0.1.73](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.72...python-openinference-instrumentation-bedrock-v0.1.73) (2026-12-10)
+
+
+### Bug Fixes
+
+* **bedrock:** record total token count for Claude InvokeModel ([#4638](https://github.com/Arize-ai/openinference/issues/4638)) ([525cc9a](https://github.com/Arize-ai/openinference/commit/525cc9a1be9f6a1fc4db9bd4447200dc5588592c))
+* bump openinference-instrumentation minimum to &gt;=0.1.84 ([#4511](https://github.com/Arize-ai/openinference/issues/4511)) ([5537269](https://github.com/Arize-ai/openinference/commit/55372693447113b8db83834df23cfe21ed8cd01d))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.48 ([#4512](https://github.com/Arize-ai/openinference/issues/4512)) ([59465ac](https://github.com/Arize-ai/openinference/commit/59465ac9ba9a67bcea97eed490985a8fd8912bad))
+
+## [0.1.72](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.71...python-openinference-instrumentation-bedrock-v0.1.72) (2026-12-03)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.83 ([#4429](https://github.com/Arize-ai/openinference/issues/4429)) ([1d6cf21](https://github.com/Arize-ai/openinference/commit/1d6cf21550b91f8d136db94d4bf81a50fbdc5c16))
+* use inspect.iscoroutinefunction instead of the deprecated asyncio one ([#4490](https://github.com/Arize-ai/openinference/issues/4490)) ([4d16fc5](https://github.com/Arize-ai/openinference/commit/4d16fc577a0198cf2f9d89e2e20e7fc74f8558d2))
+
 ## [0.1.71](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.70...python-openinference-instrumentation-bedrock-v0.1.71) (2026-11-21)
 
 

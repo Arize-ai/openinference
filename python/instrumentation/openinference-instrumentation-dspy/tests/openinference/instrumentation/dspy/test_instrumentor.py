@@ -132,9 +132,9 @@ def instrument(
     tracer_provider: trace_api.TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> Generator[None, None, None]:
-    DSPyInstrumentor().instrument(tracer_provider=tracer_provider)
+    DSPyInstrumentor().instrument(tracer_provider=tracer_provider)  # type: ignore[no-untyped-call,unused-ignore]
     yield
-    DSPyInstrumentor().uninstrument()
+    DSPyInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
     in_memory_span_exporter.clear()
 
 
@@ -149,7 +149,7 @@ class TestInstrumentor:
 
     # Ensure we're using the common OITracer from common openinference-instrumentation pkg
     def test_oitracer(self) -> None:
-        assert isinstance(DSPyInstrumentor()._tracer, OITracer)
+        assert isinstance(DSPyInstrumentor()._tracer, OITracer)  # type: ignore[no-untyped-call,unused-ignore]
 
 
 class TestLM:
@@ -1636,7 +1636,7 @@ def test_uninstrument() -> None:
     assert hasattr(Tool.__call__, "__wrapped__")
     assert hasattr(Tool.acall, "__wrapped__")
 
-    DSPyInstrumentor().uninstrument()
+    DSPyInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
     assert not hasattr(Predict.forward, "__wrapped__")
     assert not hasattr(Predict.aforward, "__wrapped__")
     assert not hasattr(LM.acall, "__wrapped__")

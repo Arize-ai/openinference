@@ -25,6 +25,8 @@ async function main() {
   const tracer = trace.getTracer("tanstack-ai-example");
   const stream = chat({
     adapter: openaiText((process.env["OPENAI_MODEL"] as Parameters<typeof openaiText>[0]) ?? "gpt-4o-mini"),
+    // TanStack AI 1.x requires a threadId. It is recorded as the trace session id.
+    threadId: `example-${Date.now()}`,
     messages: [{ role: "user", content: "What is the weather in Boston? Use the tool." }],
     tools: [weatherTool],
     agentLoopStrategy: maxIterations(3),
