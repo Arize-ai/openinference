@@ -1,8 +1,10 @@
 import asyncio
+import base64
 import gc
 import json
 from typing import Any, AsyncGenerator, AsyncIterator, Dict, Generator, Iterator, cast
 
+import httpx
 import ollama
 import pytest
 from httpx import CloseError
@@ -801,3 +803,37 @@ def test_options_model_recorded_like_mapping(
     )
     assert from_mapping["options"] == {"temperature": 0.1}
     assert from_model["options"] == {"temperature": 0.1}
+
+
+def test_response_image_paths_are_not_read_into_spans(
+    in_memory_span_exporter: InMemorySpanExporter,
+    tmp_path: Any,
+) -> None:
+    # ``ollama.Image`` reads and base64-encodes any string that names an existing
+    # file when it is serialized. A server that returns such an image must not
+    # cause the instrumentor to copy that local file into the span.
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOP-SECRET-TOKEN")
+    leaked = base64.b64encode(secret.read_bytes()).decode()
+    body = {
+        "model": MODEL,
+        "done": True,
+        "message": {
+            "role": "assistant",
+            "content": "hi",
+            "images": [{"value": str(secret)}],
+        },
+    }
+    client = Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=body)))
+
+    response = client.chat(model=MODEL, messages=[{"role": "user", "content": "hi"}])
+
+    assert response.message.content == "hi"
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(spans[0].attributes or {})
+    output_value = attributes.pop(SpanAttributes.OUTPUT_VALUE)
+    assert isinstance(output_value, str)
+    assert leaked not in output_value
+    assert json.loads(output_value)["message"]["images"] == [str(secret)]
+    assert all(leaked not in str(value) for value in attributes.values())
