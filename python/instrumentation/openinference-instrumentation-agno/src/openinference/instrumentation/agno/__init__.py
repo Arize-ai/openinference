@@ -11,6 +11,7 @@ from openinference.instrumentation import (
     TraceConfig,
 )
 from openinference.instrumentation.agno._context import SpanActivation
+from openinference.instrumentation.agno.utils import _context_propagating_executor_property
 from openinference.instrumentation.agno.version import __version__
 
 _instruments = ("agno >= 2.5.0",)
@@ -88,6 +89,7 @@ class AgnoInstrumentor(BaseInstrumentor):  # type: ignore[misc, unused-ignore]
         "_original_workflow_methods",
         "_original_step_methods",
         "_original_parallel_methods",
+        "_original_background_executors",
         "_tracer",
     )
 
@@ -119,6 +121,8 @@ class AgnoInstrumentor(BaseInstrumentor):  # type: ignore[misc, unused-ignore]
                 "downgrade the instrumentor "
                 "(`pip install openinference-instrumentation-agno<0.1.28`)."
             ) from e
+        from agno.agent import Agent
+        from agno.team import Team
         from agno.tools.function import FunctionCall
 
         if not (tracer_provider := kwargs.get("tracer_provider")):
@@ -136,6 +140,22 @@ class AgnoInstrumentor(BaseInstrumentor):  # type: ignore[misc, unused-ignore]
         )
 
         run_wrapper = _RunWrapper(tracer=self._tracer, activation=activation)  # type: ignore[arg-type]
+
+        # Agents and teams hand memory, learning and cultural knowledge work to a thread
+        # pool; run it in the caller's context so suppression, masking and session apply.
+        # Parallel team tasks use a pool local to agno's execute_tasks_parallel tool, which
+        # agno itself runs under copy_context() from agno 3.1.4; older agno loses the
+        # context there, and reaching that pool would mean patching ThreadPoolExecutor.
+        self._original_background_executors: dict[type, property] = {}
+        for cls in (Agent, Team):
+            original = cls.__dict__.get("background_executor")
+            if isinstance(original, property) and original.fget is not None:
+                self._original_background_executors[cls] = original
+                setattr(
+                    cls,
+                    "background_executor",
+                    _context_propagating_executor_property(original, original.fget),
+                )
 
         # Wrap Agent module-level run functions
         self._original_run_method = getattr(agent_run_module, "_run", None)
@@ -487,6 +507,10 @@ class AgnoInstrumentor(BaseInstrumentor):  # type: ignore[misc, unused-ignore]
         from agno.agent import _run as agent_run_module
         from agno.team import _run as team_run_module
         from agno.tools.function import FunctionCall
+
+        for cls, executor_property in self._original_background_executors.items():
+            setattr(cls, "background_executor", executor_property)
+        self._original_background_executors = {}
 
         # Restore Agent module-level functions
         if self._original_run_method is not None:

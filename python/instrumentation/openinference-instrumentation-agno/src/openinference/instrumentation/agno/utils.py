@@ -1,3 +1,4 @@
+import contextvars
 import functools
 import logging
 from collections import OrderedDict
@@ -8,6 +9,7 @@ from typing import Any, Callable, Dict, Iterator, Mapping, Optional, ParamSpec, 
 
 from opentelemetry import context as context_api
 from opentelemetry.util.types import AttributeValue
+from wrapt import ObjectProxy
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -56,6 +58,27 @@ def _return_on_error(default: _T) -> Callable[[Callable[_P, _T]], Callable[_P, _
         return wrapper
 
     return decorator
+
+
+class _ContextPropagatingExecutor(ObjectProxy):  # type: ignore[misc,type-arg,unused-ignore]
+    """Runs submitted work in a copy of the submitter's context.
+
+    ThreadPoolExecutor.submit does not copy contextvars, so without this the work agno hands
+    to its background pool (memory, learning, cultural knowledge) would run without the
+    caller's suppress_tracing(), parent span, trace config and session attributes.
+    """
+
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+        return self.__wrapped__.submit(contextvars.copy_context().run, fn, *args, **kwargs)
+
+
+def _context_propagating_executor_property(
+    original: property, getter: Callable[[Any], Any]
+) -> property:
+    def get_executor(self: Any) -> Any:
+        return _ContextPropagatingExecutor(getter(self))
+
+    return property(get_executor, original.fset, original.fdel, original.__doc__)
 
 
 def _generate_node_id() -> str:
