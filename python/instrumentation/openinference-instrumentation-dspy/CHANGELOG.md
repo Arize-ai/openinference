@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.62](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-dspy-v0.1.61...python-openinference-instrumentation-dspy-v0.1.62) (2026-12-17)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.86 ([#4672](https://github.com/Arize-ai/openinference/issues/4672)) ([03e8c4f](https://github.com/Arize-ai/openinference/commit/03e8c4f06a5769da1d0c989a32ba6d1a574aad7a))
+* **dspy:** record output messages when the LM returns dict outputs ([#4664](https://github.com/Arize-ai/openinference/issues/4664)) ([a672ea1](https://github.com/Arize-ai/openinference/commit/a672ea1e6e23ccf59964a95f964481642e98bf9c))
+
 ## [0.1.61](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-dspy-v0.1.60...python-openinference-instrumentation-dspy-v0.1.61) (2026-12-11)
 
 
