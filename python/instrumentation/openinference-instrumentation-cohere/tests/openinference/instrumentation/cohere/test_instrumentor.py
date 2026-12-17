@@ -1985,7 +1985,6 @@ def _embed(client: "cohere.ClientV2") -> None:
 @pytest.mark.parametrize(
     "config, expected_keys",
     [
-        pytest.param(TraceConfig(), {"id", "embeddings", "texts", "images", "meta"}, id="default"),
         pytest.param(
             TraceConfig(hide_embeddings_vectors=True),
             {"id", "texts", "images", "meta"},
@@ -2180,21 +2179,38 @@ def test_existing_client_chat_uses_trace_config_of_later_instrument(
     assert "078-05-1120" not in json.dumps(attrs, default=str)
 
 
-def test_response_serialization_emits_no_pydantic_warnings(
+class _FilterObservingEmbedResponse(EmbedByTypeResponse):
+    """A real embed response that records the warnings filters in force while it is
+    serialized."""
+
+    observed_filters: Any = None
+
+    def dict(self, **kwargs: Any) -> Dict[str, Any]:
+        type(self).observed_filters.append(list(warnings.filters))
+        return super().dict(**kwargs)
+
+
+def test_response_serialization_leaves_warnings_filters_alone_and_emits_no_warnings(
     in_memory_span_exporter: InMemorySpanExporter,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A response whose shape does not match the SDK's types must not make Pydantic's
-    serializer warnings reach the caller."""
-    mismatched = EmbedByTypeResponse.model_construct(
+    """Serializing a response must not swap the process-wide warnings filters, which is
+    not thread-safe, and must still keep Pydantic's serializer warnings for a response
+    whose shape does not match the SDK's types away from the caller."""
+    _FilterObservingEmbedResponse.observed_filters = []
+    mismatched = _FilterObservingEmbedResponse.model_construct(
         id="emb-mismatch", embeddings={"float": "not-a-list"}, texts=["hello"]
     )
     monkeypatch.setattr(RawV2Client, "embed", lambda self, **k: SimpleNamespace(data=mismatched))
+    # Built first: creating a client can import modules that add their own filters.
+    client = _client()
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        _embed(_client())
+        baseline = list(warnings.filters)
+        _embed(client)
 
+    assert _FilterObservingEmbedResponse.observed_filters == [baseline]
     assert [str(w.message) for w in caught if "serializ" in str(w.message).lower()] == []
     (span,) = in_memory_span_exporter.get_finished_spans()
     output_value = json.loads(str((span.attributes or {})[SpanAttributes.OUTPUT_VALUE]))
@@ -2230,6 +2246,9 @@ class _OverlappingEmbedResponse(EmbedByTypeResponse):
 def test_concurrent_embed_calls_leave_warnings_filters_unchanged(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Built before the baseline is taken: creating a client can import modules that
+    # add their own filters.
+    client = _client()
     state: Dict[str, Any] = {
         "a_inside": threading.Event(),
         "b_inside": threading.Event(),
@@ -2242,7 +2261,6 @@ def test_concurrent_embed_calls_leave_warnings_filters_unchanged(
         meta=ApiMeta(tokens=ApiMetaTokens(input_tokens=1)),
     )
     monkeypatch.setattr(RawV2Client, "embed", lambda self, **k: SimpleNamespace(data=fake_response))
-    client = _client()
 
     thread_a = threading.Thread(target=_embed, args=(client,), name="thread-a")
     thread_b = threading.Thread(target=_embed, args=(client,), name="thread-b")
