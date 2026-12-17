@@ -223,7 +223,7 @@ async def test_background_subagent_span_ends_on_task_notification(
     instrument: Any,
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
-    """A task_notification with a terminal status completes the subagent span."""
+    """A background subagent outlives its launch tool_result and ends on task_notification."""
     tool_use_id = "toolu_bg01"
     messages = [
         _assistant(
@@ -247,6 +247,11 @@ async def test_background_subagent_span_ends_on_task_notification(
         },
         _assistant([{"type": "text", "text": "working"}], parent_tool_use_id=tool_use_id),
         {
+            **_user([{"type": "tool_result", "tool_use_id": tool_use_id, "content": "launched"}]),
+            "tool_use_result": {"status": "async_launched"},
+        },
+        _assistant([{"type": "text", "text": "Still running."}], parent_tool_use_id=tool_use_id),
+        {
             "type": "system",
             "subtype": "task_notification",
             "task_id": "task_1",
@@ -262,36 +267,14 @@ async def test_background_subagent_span_ends_on_task_notification(
     ]
     snapshot: dict[str, list[ReadableSpan]] = {}
     async for message in _stream(messages):
+        if _has_text(message, "Still running."):
+            snapshot["launched"] = _finished(in_memory_span_exporter, "ClaudeAgentSDK.Agent")
         if _has_text(message, "The background"):
             snapshot["agent"] = _finished(in_memory_span_exporter, "ClaudeAgentSDK.Agent")
             snapshot["query"] = _finished(in_memory_span_exporter, "ClaudeAgentSDK.query")
-    assert snapshot and not snapshot["query"]
+    assert snapshot["launched"] == [], "subagent span ended by the background launch result"
+    assert not snapshot["query"]
     assert snapshot["agent"], "subagent AGENT span still open after task_notification"
-
-
-@pytest.mark.timeout(30)
-@pytest.mark.asyncio
-async def test_background_subagent_span_stays_open_after_launch_tool_result(
-    instrument: Any,
-    in_memory_span_exporter: InMemorySpanExporter,
-) -> None:
-    """A tool_result reporting a still-running task does not end the subagent span."""
-    tool_use_id = "toolu_bg02"
-    messages = [
-        _assistant([{"type": "tool_use", "id": tool_use_id, "name": "Agent", "input": {}}]),
-        _user([{"type": "text", "text": "subagent prompt"}], parent_tool_use_id=tool_use_id),
-        {
-            **_user([{"type": "tool_result", "tool_use_id": tool_use_id, "content": "launched"}]),
-            "tool_use_result": {"status": "async_launched"},
-        },
-        _assistant([{"type": "text", "text": "Still running."}], parent_tool_use_id=tool_use_id),
-        _RESULT,
-    ]
-    snapshot: list[ReadableSpan] | None = None
-    async for message in _stream(messages):
-        if _has_text(message, "Still running."):
-            snapshot = _finished(in_memory_span_exporter, "ClaudeAgentSDK.Agent")
-    assert snapshot == [], "subagent span ended by the tool_result of a background launch"
     assert len(_finished(in_memory_span_exporter, "ClaudeAgentSDK.Agent")) == 1
 
 

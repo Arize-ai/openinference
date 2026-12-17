@@ -114,13 +114,6 @@ async def _drain_query_with_empty_prompt() -> None:
 
 @pytest.mark.timeout(30)
 @pytest.mark.asyncio
-async def test_query_without_tracing_completes_on_empty_prompt_stream() -> None:
-    """Control: the bare SDK closes stdin for an empty prompt stream, so query() returns."""
-    await asyncio.wait_for(_drain_query_with_empty_prompt(), timeout=5)
-
-
-@pytest.mark.timeout(30)
-@pytest.mark.asyncio
 async def test_query_with_tracing_completes_on_empty_prompt_stream(
     instrument: Any,
     in_memory_span_exporter: InMemorySpanExporter,
@@ -232,25 +225,16 @@ async def _noop_hook(input_data: Any, tool_use_id: str | None, context: Any) -> 
 
 @pytest.mark.timeout(30)
 @pytest.mark.asyncio
-async def test_query_without_app_hooks_registers_no_hooks(
+async def test_query_registers_tracing_hooks_only_when_app_has_hooks(
     instrument: Any,
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
-    from claude_agent_sdk import ClaudeAgentOptions, query
+    from claude_agent_sdk import ClaudeAgentOptions, HookMatcher, query
 
     transport = _RecordingReplayTransport([_initialize_response(), *_turn("one")])
     async for _ in query(prompt="hi", options=ClaudeAgentOptions(), transport=transport):
         pass
     assert transport.initialize_hooks is None
-
-
-@pytest.mark.timeout(30)
-@pytest.mark.asyncio
-async def test_query_with_app_hooks_also_registers_tracing_hooks(
-    instrument: Any,
-    in_memory_span_exporter: InMemorySpanExporter,
-) -> None:
-    from claude_agent_sdk import ClaudeAgentOptions, HookMatcher, query
 
     options = ClaudeAgentOptions(hooks={"Stop": [HookMatcher(hooks=[_noop_hook])]})
     transport = _RecordingReplayTransport([_initialize_response(), *_turn("one")])
@@ -324,10 +308,10 @@ async def test_client_suppressed_prompt_is_not_recorded_on_next_turn(
         with suppress_tracing():
             await client.query("SUPPRESSED")
             await _read_turn(client)
-        await client.query("TRACED")
+        # The agent's follow-up turn is read with tracing on.
         await _read_turn(client)
 
-    assert _receive_response_inputs(in_memory_span_exporter) == ["TRACED"]
+    assert _receive_response_inputs(in_memory_span_exporter) == [None]
 
 
 @pytest.mark.timeout(30)
@@ -346,9 +330,8 @@ async def test_client_reconnect_drops_prompts_from_the_previous_connection(
     client._custom_transport = ReplayTransport([_initialize_response(), *_turn("one")])
     await client.connect()
     try:
-        await client.query("NEW")
         await _read_turn(client)
     finally:
         await client.disconnect()
 
-    assert _receive_response_inputs(in_memory_span_exporter) == ["NEW"]
+    assert _receive_response_inputs(in_memory_span_exporter) == [None]

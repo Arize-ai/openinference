@@ -351,7 +351,6 @@ class _TurnUsageAccumulator:
     )
 
     def __init__(self, parent_tool_use_id: Any = None) -> None:
-        # Only the token counts are kept, never the provider's usage mapping.
         self._usage_by_message_id: dict[str, dict[str, int]] = {}
         # Placeholder output counts for messages not yet covered by a result.
         self._pending_output_by_message_id: dict[str, int] = {}
@@ -419,8 +418,7 @@ class _TurnUsageAccumulator:
         return has_message_usage and self._cli_version is None
 
     def overrides_for(self, message: Any) -> dict[str, int] | None:
-        """Per-turn usage to record for `message`, summed only for result messages,
-        the only ones _process_message reads it for."""
+        """Per-turn usage for a result message; None for any other message."""
         if not (_is_result_success_message(message) or _is_result_error_message(message)):
             return None
         return self.attributes() if self.should_use_turn_usage() else None
