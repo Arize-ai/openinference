@@ -136,28 +136,32 @@ class _WithOpenAI(ABC):
         self._request_attributes_extractor = _RequestAttributesExtractor(openai=openai)
         self._response_attributes_extractor = _ResponseAttributesExtractor(openai=openai)
 
-        def responses_accumulator(request_parameters: _RequestParameters) -> Any:
+        def responses_accumulator(request_parameters: _RequestParameters, hide_inputs: bool) -> Any:
             return _ResponsesAccumulator(
                 request_parameters=request_parameters,
                 chat_completion_type=openai.types.responses.response.Response,
                 response_attributes_extractor=self._response_attributes_extractor,
+                hide_inputs=hide_inputs,
             )
 
+        # Each factory takes the request parameters and whether `hide_inputs` is set.
         self._response_accumulator_factories: Mapping[
-            type, Callable[[_RequestParameters], _ResponseAccumulator]
+            type, Callable[[_RequestParameters, bool], _ResponseAccumulator]
         ] = {
-            openai.types.Completion: lambda request_parameters: _CompletionAccumulator(
+            openai.types.Completion: lambda request_parameters, _: _CompletionAccumulator(
                 request_parameters=request_parameters,
                 completion_type=openai.types.Completion,
                 response_attributes_extractor=self._response_attributes_extractor,
             ),
-            openai.types.chat.ChatCompletion: lambda request_parameters: _ChatCompletionAccumulator(
-                request_parameters=request_parameters,
-                chat_completion_type=openai.types.chat.ChatCompletion,
-                response_attributes_extractor=self._response_attributes_extractor,
+            openai.types.chat.ChatCompletion: lambda request_parameters, _: (
+                _ChatCompletionAccumulator(
+                    request_parameters=request_parameters,
+                    chat_completion_type=openai.types.chat.ChatCompletion,
+                    response_attributes_extractor=self._response_attributes_extractor,
+                )
             ),
             openai.types.responses.response.Response: responses_accumulator,
-            openai.types.ImagesResponse: lambda request_parameters: _ImagesAccumulator(),
+            openai.types.ImagesResponse: lambda request_parameters, _: _ImagesAccumulator(),
         }
 
     def _is_decision(self, cast_to: type) -> bool:
@@ -243,7 +247,9 @@ class _WithOpenAI(ABC):
                 yield from (
                     image_file_attributes
                     if image_file_attributes is not None
-                    else get_attributes_from_image_files(request_files)
+                    else get_attributes_from_image_files(
+                        request_files, _max_data_url_length(config)
+                    )
                 )
         except Exception:
             logger.exception(
@@ -259,6 +265,21 @@ class _WithOpenAI(ABC):
         # Secondary attributes should be added after input and output to ensure
         # that input and output are not dropped if there are too many attributes.
         try:
+            if TYPE_CHECKING:
+                assert isinstance(self, _WithTracer)
+            config = self._current_trace_config()
+            # Masking redacts images only under the attribute keys of images, so an image that the
+            # extractors record elsewhere, e.g. inside a tool output serialized as message content,
+            # is redacted before they see it. With a blob uploader, an oversized image under an
+            # image key is uploaded by the masking instead, so only hidden images are redacted here.
+            hide_images = bool(config and getattr(config, "hide_input_images", False))
+            max_length = _max_data_url_length(config)
+            if hide_images or (max_length is not None and max_length > 0):
+                request_parameters = redact_images_from_request_parameters(
+                    dict(request_parameters),
+                    hide_input_images=hide_images,
+                    base64_image_max_length=max_length or 0,
+                )
             yield from self._request_attributes_extractor.get_attributes_from_request(
                 cast_to=cast_to,
                 request_parameters=request_parameters,
@@ -272,6 +293,15 @@ class _WithOpenAI(ABC):
     def _is_streaming(self, response: Any) -> bool:
         return isinstance(response, self._stream_types)
 
+    def _parsing_runs_caller_code(self, response: Any) -> bool:
+        """
+        Parsing a raw response applies the request's post_parser, which is caller code: e.g.
+        `chat.completions.parse()` and `responses.parse()` set one to validate the answer against
+        the caller's pydantic model. It must only run when the caller parses the response itself.
+        """
+        post_parser = getattr(getattr(response, "_options", None), "post_parser", None)
+        return post_parser is not None and not isinstance(post_parser, self._openai.NotGiven)
+
     def _finalize_response(
         self,
         response: Any,
@@ -284,16 +314,35 @@ class _WithOpenAI(ABC):
         not a stream.
         """
 
+        if TYPE_CHECKING:
+            assert isinstance(self, _WithTracer)
+        config = self._current_trace_config()
+        hide_inputs = bool(config and getattr(config, "hide_inputs", False))
         # `.with_streaming_response` on the async client returns an `AsyncAPIResponse`, whose
         # `.parse()` is a coroutine. `_AsyncRequest` awaits it before calling this method, and the
         # parsed result is cached in `._parsed_by_type`, so it must not be called again here.
         is_async_response = isinstance(response, self._openai.AsyncAPIResponse)
-        if not is_async_response and hasattr(response, "parse") and callable(response.parse):
+        # On the sync client, `.with_streaming_response` returns an `APIResponse` whose binary body
+        # (e.g. a file or speech download) is left unread so the caller can stream it, as on the
+        # async client. `.parse()` would read the whole body into memory first.
+        is_unread_binary = (
+            isinstance(response, self._openai.APIResponse)
+            and cast_to is self._openai.HttpxBinaryResponseContent
+        )
+        runs_caller_code = self._parsing_runs_caller_code(response)
+        parsed: Any = response
+        if (
+            not is_async_response
+            and not is_unread_binary
+            and not runs_caller_code
+            and hasattr(response, "parse")
+            and callable(response.parse)
+        ):
             # `.request()` may be called under `.with_raw_response` and it's necessary to call
             # `.parse()` to get back the usual response types.
             # E.g. see https://github.com/openai/openai-python/blob/f1c7d714914e3321ca2e72839fe2d132a8646e7f/src/openai/_base_client.py#L518  # noqa: E501
             try:
-                response.parse()
+                parsed = response.parse()
             except Exception:
                 logger.exception(f"Failed to parse response of type {type(response)}")
         if (
@@ -317,7 +366,7 @@ class _WithOpenAI(ABC):
             try:
                 response_accumulator_factory = self._response_accumulator_factories.get(cast_to)
                 response_accumulator = (
-                    response_accumulator_factory(request_parameters)
+                    response_accumulator_factory(request_parameters, hide_inputs)
                     if response_accumulator_factory
                     else None
                 )
@@ -355,17 +404,31 @@ class _WithOpenAI(ABC):
                 with_span=with_span,
                 response_accumulator=response_accumulator,
             )
-        parsed = response
-        if is_async_response:
+        if runs_caller_code:
+            # The caller's own `.parse()` applies the post_parser; the span gets the response
+            # parsed without it, which runs no caller code and is not cached on the response.
+            try:
+                if isinstance(response, self._openai.APIResponse):
+                    response.read()
+                parsed = response._parse()
+            except Exception:
+                logger.exception(f"Failed to parse response of type {type(response)}")
+                with_span.finish_tracing()
+                return response
+        elif is_async_response:
             parsed = response._parsed_by_type.get(cast_to)
             if parsed is None:
                 # Not parsed (e.g. binary audio, which is left unread so it stays streamed).
                 with_span.finish_tracing(status=trace_api.Status(trace_api.StatusCode.OK))
                 return response
+        elif is_unread_binary:
+            with_span.finish_tracing(status=trace_api.Status(trace_api.StatusCode.OK))
+            return response
         response_attributes = _ResponseAttributes(
             request_parameters=request_parameters,
             response=parsed,
             response_attributes_extractor=self._response_attributes_extractor,
+            hide_inputs=hide_inputs,
         )
         _finish_tracing(
             status=response_attributes.get_status(),
@@ -468,7 +531,9 @@ class _AsyncRequest(_WithTracer, _WithOpenAI):
         ):
             try:
                 image_file_attributes = await anyio.to_thread.run_sync(
-                    lambda: tuple(get_attributes_from_image_files(request_files))
+                    lambda: tuple(
+                        get_attributes_from_image_files(request_files, _max_data_url_length(config))
+                    )
                 )
             except Exception:
                 logger.exception("Failed to extract image file attributes")
@@ -510,7 +575,12 @@ class _AsyncRequest(_WithTracer, _WithOpenAI):
                 # the parsed result (or the stream) on the response, and the caller's own
                 # `.parse()` gets it back, as with the sync `.parse()` in `_finalize_response`.
                 try:
-                    await response.parse()
+                    if self._parsing_runs_caller_code(response):
+                        # Only the body is read; `_finalize_response` parses it without the
+                        # caller's post_parser, which the caller's own `.parse()` applies.
+                        await response.read()
+                    else:
+                        await response.parse()
                 except BaseException as exception:
                     # E.g. a body read that fails or is cancelled. The body is consumed by now, so
                     # the caller's own `.parse()` could not raise the original error; re-raise it.
@@ -548,6 +618,18 @@ def _finish_tracing_on_close(response: Any, stream: _Stream) -> None:
             stream._finish_tracing(status=None)
 
     response.close = close_and_finish
+
+
+def _max_data_url_length(config: Optional[TraceConfig]) -> Optional[int]:
+    """
+    The longest image data URL that the span can record, past which an upload is redacted without
+    being read, or None if there is no such limit. With a blob uploader, a longer URL is uploaded
+    rather than redacted, so the upload is read.
+    """
+    if config is None or getattr(config, "blob_uploader", None) is not None:
+        return None
+    max_length = getattr(config, "base64_image_max_length", None)
+    return max_length if isinstance(max_length, int) else None
 
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -590,23 +672,25 @@ def _parse_request_args(args: Tuple[type, Any]) -> Tuple[type, Mapping[str, Any]
 
 
 class _ResponseAttributes:
-    __slots__ = ("_response", "_request_parameters", "_response_attributes_extractor")
+    __slots__ = (
+        "_response",
+        "_request_parameters",
+        "_response_attributes_extractor",
+        "_hide_inputs",
+    )
 
     def __init__(
         self,
         response: Any,
         request_parameters: Mapping[str, Any],
         response_attributes_extractor: _ResponseAttributesExtractor,
+        hide_inputs: bool = False,
     ) -> None:
-        if hasattr(response, "parse") and callable(response.parse):
-            # E.g. see https://github.com/openai/openai-python/blob/f1c7d714914e3321ca2e72839fe2d132a8646e7f/src/openai/_base_client.py#L518  # noqa: E501
-            try:
-                response = response.parse()
-            except Exception:
-                logger.exception(f"Failed to parse response of type {type(response)}")
+        # A raw response (e.g. from `.with_raw_response`) is parsed by `_finalize_response`.
         self._request_parameters = request_parameters
         self._response = response
         self._response_attributes_extractor = response_attributes_extractor
+        self._hide_inputs = hide_inputs
 
     def get_status(self) -> trace_api.Status:
         return _get_failed_response_status(self._response) or trace_api.Status(
@@ -615,7 +699,7 @@ class _ResponseAttributes:
 
     def get_attributes(self) -> Iterator[Tuple[str, AttributeValue]]:
         yield from _as_output_attributes(
-            _io_value_and_type(self._response),
+            _io_value_and_type(self._response, hide_inputs=self._hide_inputs),
         )
 
     def get_extra_attributes(self) -> Iterator[Tuple[str, AttributeValue]]:
