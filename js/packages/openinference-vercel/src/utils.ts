@@ -8,6 +8,8 @@ import {
   getInputAttributes,
   getOutputAttributes,
   isObjectWithStringKeys,
+  isRecord,
+  isString,
   safelyJSONParse,
   safelyJSONStringify,
   withSafety,
@@ -280,6 +282,67 @@ const safelyGetEmbeddingAttributes = withSafety({
   onError: onErrorCallback("embedding"),
 });
 
+/** The `type` values of the content parts in `ai.prompt.messages` that are tool calls. */
+const TOOL_CALL_CONTENT_TYPES = new Set(["tool-call", "tool_call"]);
+
+/** The `type` values of an AI SDK tool result `output` whose `value` is the tool's output. */
+const TOOL_RESULT_OUTPUT_VALUE_TYPES = new Set(["text", "json", "error-text", "error-json"]);
+
+/**
+ * Unwraps the `output` of an AI SDK tool result part, such as `{ type: "text", value: "sunny" }`,
+ * the way `@ai-sdk/otel` does for `gen_ai.input.messages`, so that `ai.prompt.messages` and
+ * `gen_ai.input.messages` give the same tool message content. An `execution-denied` output becomes
+ * `{ denied, reason }`. Any other value, such as a plain object or string, is returned unchanged.
+ * @param output the `output` of a tool result part
+ * @returns the tool's output value
+ */
+const getToolResultOutputValue = (output: unknown): unknown => {
+  if (!isRecord(output) || !isString(output.type)) {
+    return output;
+  }
+  if (TOOL_RESULT_OUTPUT_VALUE_TYPES.has(output.type) && "value" in output) {
+    return output.value;
+  }
+  if (output.type === "execution-denied") {
+    return { denied: true, reason: output.reason };
+  }
+  return output;
+};
+
+/**
+ * Gets the tool call attributes of one tool call content part of an `ai.prompt.messages` message.
+ * @param params.toolCallPrefix the `llm.input_messages.<i>.message.tool_calls.<j>` prefix of the tool call
+ * @param params.content the tool call content part
+ * @returns the `tool_call.id`, `tool_call.function.name` and `tool_call.function.arguments` attributes
+ */
+const getPromptToolCallAttributes = ({
+  toolCallPrefix,
+  content,
+}: {
+  toolCallPrefix: string;
+  content: Record<string, unknown>;
+}): Attributes => {
+  // prefer the input property over the args property
+  // newer versions of ai-sdk use the input property instead of the args property
+  const TOOL_CALL_ARGS =
+    content.input != null ? content.input : content.args != null ? content.args : undefined;
+  // Do not double-stringify the tool call arguments
+  const TOOL_CALL_ARGS_JSON =
+    typeof TOOL_CALL_ARGS === "string"
+      ? TOOL_CALL_ARGS
+      : TOOL_CALL_ARGS != null
+        ? (safelyJSONStringify(TOOL_CALL_ARGS) ?? undefined)
+        : undefined;
+  return {
+    [`${toolCallPrefix}.${SemanticConventions.TOOL_CALL_ID}`]:
+      typeof content.toolCallId === "string" ? content.toolCallId : undefined,
+    [`${toolCallPrefix}.${SemanticConventions.TOOL_CALL_FUNCTION_NAME}`]:
+      typeof content.toolName === "string" ? content.toolName : undefined,
+    [`${toolCallPrefix}.${SemanticConventions.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}`]:
+      TOOL_CALL_ARGS_JSON,
+  };
+};
+
 /**
  * Gets the input_messages OpenInference attributes from ai.prompt.messages
  * @param promptMessages the attribute value of the Vercel prompt messages
@@ -326,10 +389,14 @@ const getInputMessageAttributes = (promptMessages?: AttributeValue) => {
         outputMessageIndex++;
 
         // Extract tool output from various possible formats:
-        // 1. Newer AI SDK v6: content.output (the raw output value)
+        // 1. Newer AI SDK versions (v6, v7): content.output, a { type, value } wrapper around the output
         // 2. Legacy format: content.result
         const TOOL_OUTPUT =
-          "output" in content ? content.output : "result" in content ? content.result : undefined;
+          "output" in content
+            ? getToolResultOutputValue(content.output)
+            : "result" in content
+              ? content.result
+              : undefined;
         const TOOL_OUTPUT_JSON =
           typeof TOOL_OUTPUT === "string"
             ? TOOL_OUTPUT
@@ -358,21 +425,11 @@ const getInputMessageAttributes = (promptMessages?: AttributeValue) => {
     outputMessageIndex++;
 
     if (isArrayOfObjects(message.content)) {
+      // Tool calls are numbered on their own, so a tool call after a text part is still tool_calls.0
+      let toolCallIndex = 0;
       const messageAttributes = message.content.reduce((acc: Attributes, content, contentIndex) => {
         const CONTENTS_PREFIX = `${MESSAGE_PREFIX}.${SemanticConventions.MESSAGE_CONTENTS}.${contentIndex}`;
-        const TOOL_CALL_PREFIX = `${MESSAGE_PREFIX}.${SemanticConventions.MESSAGE_TOOL_CALLS}.${contentIndex}`;
-        // prefer the input property over the args property
-        // newer versions of ai-sdk use the input property instead of the args property
-        const TOOL_CALL_ARGS =
-          content.input != null ? content.input : content.args != null ? content.args : undefined;
-        // Do not double-stringify the tool call arguments
-        const TOOL_CALL_ARGS_JSON =
-          typeof TOOL_CALL_ARGS === "string"
-            ? TOOL_CALL_ARGS
-            : TOOL_CALL_ARGS != null
-              ? (safelyJSONStringify(TOOL_CALL_ARGS) ?? undefined)
-              : undefined;
-        return {
+        const contentAttributes: Attributes = {
           ...acc,
           [`${CONTENTS_PREFIX}.${SemanticConventions.MESSAGE_CONTENT_TYPE}`]:
             typeof content.type === "string" ? content.type : undefined,
@@ -380,12 +437,16 @@ const getInputMessageAttributes = (promptMessages?: AttributeValue) => {
             typeof content.text === "string" ? content.text : undefined,
           [`${CONTENTS_PREFIX}.${SemanticConventions.MESSAGE_CONTENT_IMAGE}`]:
             typeof content.image === "string" ? content.image : undefined,
-          [`${TOOL_CALL_PREFIX}.${SemanticConventions.TOOL_CALL_ID}`]:
-            typeof content.toolCallId === "string" ? content.toolCallId : undefined,
-          [`${TOOL_CALL_PREFIX}.${SemanticConventions.TOOL_CALL_FUNCTION_NAME}`]:
-            typeof content.toolName === "string" ? content.toolName : undefined,
-          [`${TOOL_CALL_PREFIX}.${SemanticConventions.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}`]:
-            TOOL_CALL_ARGS_JSON,
+        };
+        const isToolCall = isString(content.type) && TOOL_CALL_CONTENT_TYPES.has(content.type);
+        if (!isToolCall) {
+          return contentAttributes;
+        }
+        const toolCallPrefix = `${MESSAGE_PREFIX}.${SemanticConventions.MESSAGE_TOOL_CALLS}.${toolCallIndex}`;
+        toolCallIndex++;
+        return {
+          ...contentAttributes,
+          ...getPromptToolCallAttributes({ toolCallPrefix, content }),
         };
       }, {});
       acc = {
