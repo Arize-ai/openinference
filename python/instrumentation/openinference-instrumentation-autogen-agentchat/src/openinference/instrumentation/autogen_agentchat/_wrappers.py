@@ -363,8 +363,10 @@ def _task_result_attributes(
 ) -> Mapping[str, AttributeValue]:
     if not hide_inputs:
         return get_output_attributes(result)
-    # AutoGen echoes the task at the start of TaskResult.messages. When inputs are
-    # hidden, leave those messages out so the task does not reach output.value.
+    # AutoGen echoes the task at the start of TaskResult.messages, and some teams
+    # (e.g. MagenticOne's task ledger) quote it in later messages. When inputs are
+    # hidden, leave the task messages out and redact the task text quoted elsewhere,
+    # so the task does not reach output.value.
     try:
         task = _bind_arguments(wrapped, *args, **kwargs).get("task")
         if task is None:
@@ -375,6 +377,12 @@ def _task_result_attributes(
             ("user", m) if isinstance(m, str) else (getattr(m, "source", None), m.content)
             for m in task
         ]
+        task_texts = [
+            text
+            for _, content in task_messages
+            for text in (content if isinstance(content, list) else [content])
+            if isinstance(text, str) and text
+        ]
         messages = list(result.messages)
         skip = 0
         for (source, content), message in zip(task_messages, messages):
@@ -384,12 +392,35 @@ def _task_result_attributes(
                 break
             skip += 1
         output = copy.copy(result)
-        output.messages = messages[skip:]
+        output.messages = [_redact_task_text(m, task_texts) for m in messages[skip:]]
         return get_output_attributes(output)
     except Exception:
         # Fail closed: without a task-free copy, record no output rather than the task.
         logger.exception("Failed to remove the task from the team's output")
         return {}
+
+
+def _redact_task_text(message: Any, task_texts: Sequence[str]) -> Any:
+    content = getattr(message, "content", None)
+    if isinstance(content, str):
+        redacted: Any = _redact_text(content, task_texts)
+    elif isinstance(content, list):
+        redacted = [
+            _redact_text(item, task_texts) if isinstance(item, str) else item for item in content
+        ]
+    else:
+        return message
+    if redacted == content:
+        return message
+    message = copy.copy(message)
+    setattr(message, "content", redacted)
+    return message
+
+
+def _redact_text(text: str, task_texts: Sequence[str]) -> str:
+    for task_text in task_texts:
+        text = text.replace(task_text, REDACTED_VALUE)
+    return text
 
 
 class _AssistantAgentExecuteToolCallWrapper(_WithTracer):

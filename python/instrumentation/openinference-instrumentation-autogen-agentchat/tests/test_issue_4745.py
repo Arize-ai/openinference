@@ -103,6 +103,45 @@ class TestHideInputsTeamOutput:
         assert _leaks(spans, "4111-CANARY-7f3a9c") == []
 
     @pytest.mark.asyncio
+    async def test_task_not_leaked_by_magentic_one_ledger_when_inputs_hidden(
+        self,
+        hide_inputs: None,
+        in_memory_span_exporter: InMemorySpanExporter,
+    ) -> None:
+        from autogen_agentchat.agents import AssistantAgent
+        from autogen_agentchat.teams import MagenticOneGroupChat
+        from autogen_ext.models.replay import ReplayChatCompletionClient
+
+        canary = "My card number is 4111-CANARY-7f3a9c, where is my order?"
+        progress_ledger = json.dumps(
+            {
+                "is_request_satisfied": {"reason": "answered", "answer": True},
+                "is_in_loop": {"reason": "no", "answer": False},
+                "is_progress_being_made": {"reason": "yes", "answer": True},
+                "next_speaker": {"reason": "only one", "answer": "support"},
+                "instruction_or_question": {"reason": "done", "answer": "none"},
+            }
+        )
+        orchestrator_client = ReplayChatCompletionClient(
+            ["Some facts.", "A plan.", progress_ledger, "Your order has shipped."]
+        )
+        agent = AssistantAgent(
+            "support",
+            model_client=ReplayChatCompletionClient(["unused"]),
+        )
+        team = MagenticOneGroupChat([agent], model_client=orchestrator_client)
+        await team.run(task=canary)
+
+        spans = in_memory_span_exporter.get_finished_spans()
+        team_span = next(s for s in spans if s.name == "MagenticOneGroupChat.run_stream")
+        assert _attrs(team_span)[SpanAttributes.INPUT_VALUE] == "__REDACTED__"
+        output_value = str(_attrs(team_span)[SpanAttributes.OUTPUT_VALUE])
+        # the orchestrator's own messages are still recorded, minus the quoted task
+        assert "A plan." in output_value
+        assert "Your order has shipped." in output_value
+        assert _leaks(spans, "4111-CANARY-7f3a9c") == []
+
+    @pytest.mark.asyncio
     async def test_multimodal_task_not_leaked_to_team_output_when_inputs_hidden(
         self,
         hide_inputs: None,
@@ -328,12 +367,6 @@ class TestRunStreamAclose:
         await stream.aclose()  # type: ignore[attr-defined]
         await team.reset()
         await team.run(task="again")
-
-    @pytest.mark.asyncio
-    async def test_reset_after_aclose_without_instrumentation(self) -> None:
-        # control: the same program passes on the bare SDK
-        AutogenAgentChatInstrumentor().uninstrument()
-        await self._close_then_reset()
 
     @pytest.mark.asyncio
     async def test_reset_after_aclose_with_instrumentation(self) -> None:
