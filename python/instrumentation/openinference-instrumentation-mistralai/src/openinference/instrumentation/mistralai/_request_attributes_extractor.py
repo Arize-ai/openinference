@@ -3,19 +3,25 @@ from enum import Enum
 from types import ModuleType
 from typing import (
     Any,
+    Dict,
     Iterable,
     Iterator,
     List,
     Mapping,
+    Optional,
     Tuple,
 )
 
 from opentelemetry.util.types import AttributeValue
 
-from openinference.instrumentation import safe_json_dumps
+from openinference.instrumentation import REDACTED_VALUE, safe_json_dumps
+from openinference.instrumentation.config import is_base64_url
 from openinference.instrumentation.mistralai._utils import _is_tool_call_id
 from openinference.semconv.trace import (
+    DocumentAttributes,
+    ImageAttributes,
     MessageAttributes,
+    MessageContentAttributes,
     SpanAttributes,
     ToolAttributes,
     ToolCallAttributes,
@@ -25,6 +31,8 @@ __all__ = ("_RequestAttributesExtractor",)
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
+
+_IMAGE_URL = f"{MessageContentAttributes.MESSAGE_CONTENT_IMAGE}.{ImageAttributes.IMAGE_URL}"
 
 
 class _RequestAttributesExtractor:
@@ -85,12 +93,10 @@ def _get_attributes_from_message_param(
         if isinstance(content, str):
             yield MessageAttributes.MESSAGE_CONTENT, content
         elif isinstance(content, List):
-            try:
-                json_string = safe_json_dumps(content)
-            except Exception:
-                logger.exception("Failed to serialize message content")
-            else:
-                yield MessageAttributes.MESSAGE_CONTENT, json_string
+            # Record each part under message.contents so that TraceConfig can mask images.
+            for index, item in enumerate(_flatten_content_parts(content)):
+                for key, value in item:
+                    yield f"{MessageAttributes.MESSAGE_CONTENTS}.{index}.{key}", value
     if name := message.get("name"):
         yield MessageAttributes.MESSAGE_NAME, name
     if (tool_call_id := message.get("tool_call_id")) and isinstance(tool_call_id, str):
@@ -126,3 +132,101 @@ def _get_attributes_from_message_param(
                         f"{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}",
                         arguments,
                     )
+
+
+def _flatten_content_parts(
+    parts: Iterable[Any],
+) -> Iterator[List[Tuple[str, AttributeValue]]]:
+    # Chunk types with no content item in the spec (file, reference, input_audio without a
+    # format, ...) are left out here; input.value still records them.
+    for part in parts:
+        if not hasattr(part, "get"):
+            continue
+        type_ = part.get("type")
+        if type_ == "text":
+            if (text := part.get("text")) and isinstance(text, str):
+                yield [
+                    (MessageContentAttributes.MESSAGE_CONTENT_TYPE, "text"),
+                    (MessageContentAttributes.MESSAGE_CONTENT_TEXT, text),
+                ]
+        elif type_ == "image_url":
+            if url := _get_image_url(part.get("image_url")):
+                yield [
+                    (MessageContentAttributes.MESSAGE_CONTENT_TYPE, "image"),
+                    (_IMAGE_URL, url),
+                ]
+        elif type_ == "document_url":
+            if (url := part.get("document_url")) and isinstance(url, str):
+                prefix = MessageContentAttributes.MESSAGE_CONTENT_DOCUMENT
+                item: List[Tuple[str, AttributeValue]] = [
+                    (MessageContentAttributes.MESSAGE_CONTENT_TYPE, "document"),
+                    (f"{prefix}.{DocumentAttributes.DOCUMENT_URL}", url),
+                ]
+                if (name := part.get("document_name")) and isinstance(name, str):
+                    item.append((f"{prefix}.{DocumentAttributes.DOCUMENT_NAME}", name))
+                yield item
+        elif type_ == "thinking":
+            thoughts = part.get("thinking")
+            for thought in thoughts if isinstance(thoughts, list) else ():
+                if (
+                    hasattr(thought, "get")
+                    and thought.get("type") == "text"
+                    and (text := thought.get("text"))
+                    and isinstance(text, str)
+                ):
+                    yield [
+                        (MessageContentAttributes.MESSAGE_CONTENT_TYPE, "reasoning"),
+                        (MessageContentAttributes.MESSAGE_CONTENT_TEXT, text),
+                    ]
+
+
+def _get_image_url(image_url: Any) -> Optional[str]:
+    # The SDK accepts image_url as a string or as an object with a url field.
+    if isinstance(image_url, str):
+        return image_url or None
+    if hasattr(image_url, "get") and isinstance(url := image_url.get("url"), str):
+        return url or None
+    return None
+
+
+def _redact_images_from_request_parameters(
+    request_parameters: Dict[str, Any],
+    hide_input_images: bool,
+    base64_image_max_length: int,
+) -> Dict[str, Any]:
+    """
+    Returns a copy of the request parameters with image URLs in message content replaced by
+    REDACTED_VALUE, when hide_input_images is set or a base64 image exceeds the maximum length.
+    """
+    messages = request_parameters.get("messages")
+    if not isinstance(messages, list) or (not hide_input_images and base64_image_max_length <= 0):
+        return request_parameters
+    redacted_messages = []
+    for message in messages:
+        if isinstance(message, dict) and isinstance(content := message.get("content"), list):
+            message = {
+                **message,
+                "content": [
+                    _redact_image_part(part, hide_input_images, base64_image_max_length)
+                    for part in content
+                ],
+            }
+        redacted_messages.append(message)
+    return {**request_parameters, "messages": redacted_messages}
+
+
+def _redact_image_part(
+    part: Any,
+    hide_input_images: bool,
+    base64_image_max_length: int,
+) -> Any:
+    if not isinstance(part, dict) or "image_url" not in part:
+        return part
+    url = _get_image_url(image_url := part.get("image_url"))
+    if url is None:
+        return part
+    if not hide_input_images and not (is_base64_url(url) and len(url) > base64_image_max_length):
+        return part
+    if isinstance(image_url, dict):
+        return {**part, "image_url": {**image_url, "url": REDACTED_VALUE}}
+    return {**part, "image_url": REDACTED_VALUE}
