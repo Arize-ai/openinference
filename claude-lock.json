@@ -30,9 +30,9 @@
     "./agents/issue-triager.md": {
       "kind": "agent",
       "id": "agent_01Ug3BkYoVZZvdoVPXVJLAqc",
-      "version": "1",
-      "hash": "6bf7f7c6570f5458975986b19553071b",
-      "remote_hash": "b1fe5f4080d765e9625a60d90a40cab0"
+      "version": "2",
+      "hash": "88e3031d4375a6345360a5d137508306",
+      "remote_hash": "a864918804e7df46344d01f4e0dfd0ca"
     },
     "./agents/js-reviewer.md": {
       "kind": "agent",
@@ -44,9 +44,9 @@
     "./agents/pr-reviewer.md": {
       "kind": "agent",
       "id": "agent_01HvwHmP5rQmhChSwRurQR9j",
-      "version": "2",
-      "hash": "3b596e3f0c04befbe47473446cdbfbde",
-      "remote_hash": "6110de8894a1e170623c4e9197ad6580"
+      "version": "3",
+      "hash": "815d41538c566f8cfdc7e9dfb3a7d039",
+      "remote_hash": "b205c28bda591c61f05a0c107d660202"
     },
     "./agents/python-reviewer.md": {
       "kind": "agent",
