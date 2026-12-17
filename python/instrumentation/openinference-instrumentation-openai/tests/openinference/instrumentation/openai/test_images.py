@@ -99,9 +99,10 @@ def _image_span_attributes(
     assert attributes.pop(SpanAttributes.LLM_SYSTEM) == "openai"
     assert json.loads(cast(str, attributes.pop(SpanAttributes.INPUT_VALUE))) == expected_input
     assert attributes.pop(SpanAttributes.INPUT_MIME_TYPE) == OpenInferenceMimeTypeValues.JSON.value
+    expected_invocation_params = {k: v for k, v in expected_input.items() if k != "prompt"}
     assert (
         json.loads(cast(str, attributes.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS)))
-        == expected_input
+        == expected_invocation_params
     )
     assert isinstance(attributes.pop(SpanAttributes.OUTPUT_VALUE), str)
     assert attributes.pop(SpanAttributes.OUTPUT_MIME_TYPE) == OpenInferenceMimeTypeValues.JSON.value
@@ -879,3 +880,44 @@ async def test_async_image_extraction_failure_does_not_fail_the_request(
     attributes = _image_span_attributes(in_memory_span_exporter, {"prompt": "edit this"})
     assert attributes.pop(_output_image()) == "data:image/png;base64,aW1hZ2U="
     assert attributes == {}
+
+
+def test_hide_inputs_excludes_prompt_and_input_from_invocation_parameters(
+    respx_mock: MockRouter,
+    in_memory_span_exporter: InMemorySpanExporter,
+    instrument_with_config: Callable[[TraceConfig], None],
+) -> None:
+    """hide_inputs=True must not leak prompt/input through llm.invocation_parameters (#4556)."""
+    instrument_with_config(TraceConfig(hide_inputs=True))
+    respx_mock.post(urljoin(_OPENAI_BASE_URL, "images/generations")).mock(
+        return_value=Response(200, json={"created": 0, "data": [{"url": "http://example.com/a.png"}]}),
+    )
+    respx_mock.post(urljoin(_OPENAI_BASE_URL, "moderations")).mock(
+        return_value=Response(
+            200,
+            json={"id": "m", "model": "omni", "results": [{"flagged": False, "categories": {}, "category_scores": {}}]},
+        ),
+    )
+    respx_mock.post(urljoin(_OPENAI_BASE_URL, "audio/speech")).mock(
+        return_value=Response(200, content=b"abc", headers={"content-type": "audio/mpeg"}),
+    )
+
+    client = _client(False)
+    client.images.generate(model="dall-e-3", prompt="my private prompt")
+    client.moderations.create(input="my private prompt")
+    client.audio.speech.create(model="tts-1", voice="alloy", input="my private prompt")
+
+    llm_spans = [
+        s
+        for s in in_memory_span_exporter.get_finished_spans()
+        if (s.attributes or {}).get(SpanAttributes.OPENINFERENCE_SPAN_KIND)
+        == OpenInferenceSpanKindValues.LLM.value
+    ]
+    assert len(llm_spans) == 3
+    for span in llm_spans:
+        attrs = dict(span.attributes or {})
+        assert attrs.get(SpanAttributes.INPUT_VALUE) == "__REDACTED__"
+        inv_params = json.loads(cast(str, attrs.get(SpanAttributes.LLM_INVOCATION_PARAMETERS)))
+        assert "prompt" not in inv_params
+        assert "input" not in inv_params
+        assert "my private prompt" not in json.dumps(inv_params)
