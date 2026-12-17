@@ -267,7 +267,8 @@ async def test_query_uses_per_turn_message_usage_instead_of_session_totals(
             "type": "result",
             "subtype": "success",
             "result": "done",
-            "usage": {"input_tokens": 1300, "output_tokens": 700},
+            # Step output_tokens above are placeholders; the result has the real count.
+            "usage": {"input_tokens": 1300, "output_tokens": 321},
             "total_cost_usd": 12.34,
             "session_id": "session-1",
         },
@@ -285,8 +286,8 @@ async def test_query_uses_per_turn_message_usage_instead_of_session_totals(
     agent_span = _span_by_name(in_memory_span_exporter.get_finished_spans(), "ClaudeAgentSDK.query")
     attributes = dict(agent_span.attributes or {})
     assert attributes[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 36
-    assert attributes[SpanAttributes.LLM_TOKEN_COUNT_COMPLETION] == 9
-    assert attributes[SpanAttributes.LLM_TOKEN_COUNT_TOTAL] == 45
+    assert attributes[SpanAttributes.LLM_TOKEN_COUNT_COMPLETION] == 321
+    assert attributes[SpanAttributes.LLM_TOKEN_COUNT_TOTAL] == 357
     assert attributes[SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] == 6
     assert SpanAttributes.LLM_COST_TOTAL not in attributes
     subagent_span = _span_by_name(
@@ -1181,6 +1182,29 @@ async def test_client_tool_hooks_create_tool_spans(
         output_value = attrs.pop(SpanAttributes.OUTPUT_VALUE, None)
         assert isinstance(output_value, str)
         assert not attrs
+
+
+@pytest.mark.timeout(30)
+@pytest.mark.asyncio
+@pytest.mark.cassette("test_client_tool_hooks_create_tool_spans")
+async def test_client_query_with_session_id_records_prompt(
+    instrument: Any,
+    in_memory_span_exporter: InMemorySpanExporter,
+    cassette_transport: Any,
+) -> None:
+    """A positional prompt passed alongside kwargs is still recorded as the span input."""
+    from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
+
+    options = ClaudeAgentOptions(allowed_tools=["Bash"], permission_mode="bypassPermissions")
+    async with ClaudeSDKClient(options=options, transport=cassette_transport) as client:
+        await client.query(_TOOL_PROMPT, session_id="s1")
+        async for _ in client.receive_response():
+            pass
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    agent_span = _span_by_name(spans, "ClaudeAgentSDK.ClaudeSDKClient.receive_response")
+    attrs = dict(agent_span.attributes or {})
+    assert attrs.get(SpanAttributes.INPUT_VALUE) == _TOOL_PROMPT
 
 
 @pytest.mark.timeout(30)

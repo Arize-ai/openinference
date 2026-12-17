@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PII Shield Chat</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>PII Shield Chat</h1>
+        <p class="subtitle">
+          <span class="badge">gpt-6-luna</span> answers with a customer-lookup tool.
+          <span class="badge jev">Jev</span> checks each sentence as it streams in and hides personal
+          information. Text stays blurred until Jev has checked it.
+        </p>
+        <p id="stats" class="stats"></p>
+      </header>
+      <ol id="log" class="log"></ol>
+      <form id="composer" class="composer">
+        <input id="message" autocomplete="off" placeholder="Ask about customer 4821 or 7730" />
+        <button type="submit">Send</button>
+      </form>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.1.20](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agent-framework-v0.1.19...python-openinference-instrumentation-agent-framework-v0.1.20) (2026-12-10)
+
+
+### Bug Fixes
+
+* **agent-framework:** record cache read/write and reasoning token counts ([#4554](https://github.com/Arize-ai/openinference/issues/4554)) ([f47523b](https://github.com/Arize-ai/openinference/commit/f47523bd350a727ceda41f18165708fb7c4da888))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.48 ([#4512](https://github.com/Arize-ai/openinference/issues/4512)) ([59465ac](https://github.com/Arize-ai/openinference/commit/59465ac9ba9a67bcea97eed490985a8fd8912bad))
+
+## [0.1.19](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agent-framework-v0.1.18...python-openinference-instrumentation-agent-framework-v0.1.19) (2026-12-03)
+
+
+### Bug Fixes
+
+* **agent-framework:** emit tool.id on TOOL spans ([#4481](https://github.com/Arize-ai/openinference/issues/4481)) ([facff05](https://github.com/Arize-ai/openinference/commit/facff051fe7674ac4094cc9a544eed8442c6af46))
+
+## [0.1.18](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agent-framework-v0.1.17...python-openinference-instrumentation-agent-framework-v0.1.18) (2026-11-19)
+
+
+### Bug Fixes
+
+* bump openinference-semantic-conventions minimum to &gt;=0.1.46 ([#4334](https://github.com/Arize-ai/openinference/issues/4334)) ([70ce76a](https://github.com/Arize-ai/openinference/commit/70ce76aefaf3daa99292bf3d456e496ff75742bd))
+
+## [0.1.17](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agent-framework-v0.1.16...python-openinference-instrumentation-agent-framework-v0.1.17) (2026-11-12)
+
+
+### Bug Fixes
+
+* bump openinference-semantic-conventions minimum to &gt;=0.1.44 ([#4279](https://github.com/Arize-ai/openinference/issues/4279)) ([99212dc](https://github.com/Arize-ai/openinference/commit/99212dca730bf28822af57f11ad6e04bbf8683e9))
+
 ## [0.1.16](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-agent-framework-v0.1.15...python-openinference-instrumentation-agent-framework-v0.1.16) (2026-11-04)
 
 

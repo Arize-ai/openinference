@@ -7,7 +7,7 @@ from typing import Any, Collection, Dict, Iterator, List, Optional, Tuple, cast
 import wrapt
 from opentelemetry import trace as trace_api
 from opentelemetry.context import Context
-from opentelemetry.instrumentation.instrumentor import (  # type: ignore[attr-defined]
+from opentelemetry.instrumentation.instrumentor import (  # type: ignore[attr-defined,unused-ignore]
     BaseInstrumentor,
 )
 from opentelemetry.trace import NonRecordingSpan, Span, Tracer, get_current_span

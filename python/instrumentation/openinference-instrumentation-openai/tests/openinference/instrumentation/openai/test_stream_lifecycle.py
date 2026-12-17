@@ -9,6 +9,7 @@ import asyncio
 import gc
 import importlib
 import json
+import logging
 from typing import (
     Any,
     AsyncIterator,
@@ -29,6 +30,7 @@ from httpx import AsyncByteStream, Response
 from opentelemetry import trace as trace_api
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.semconv.attributes.server_attributes import SERVER_ADDRESS, SERVER_PORT
 from respx import MockRouter
 
 from openinference.semconv.trace import (
@@ -134,6 +136,8 @@ def _assert_attributes(span: ReadableSpan, output: Optional[Dict[str, Any]]) -> 
     )
     assert attributes.pop(SpanAttributes.LLM_PROVIDER) == "openai"
     assert attributes.pop(SpanAttributes.LLM_SYSTEM) == "openai"
+    assert attributes.pop(SERVER_ADDRESS) == "api.openai.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert json.loads(cast(str, attributes.pop(SpanAttributes.INPUT_VALUE))) == {
         "messages": _MESSAGES,
         "model": _MODEL,
@@ -498,6 +502,63 @@ def test_exhausted_stream_keeps_ok_status_and_one_span(
     else:
         run_sync()
 
+    (span,) = _llm_spans(in_memory_span_exporter)
+    assert span.status.status_code == trace_api.StatusCode.OK
+    assert [event.name for event in span.events] == [_FIRST_TOKEN_EVENT]
+    _assert_attributes(span, _FULL_OUTPUT)
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_teardown_after_full_consumption_does_not_reextract_attributes(
+    is_async: bool,
+    respx_mock: MockRouter,
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A completed span must not be re-processed by a later close() or __del__.
+
+    Re-extracting attributes after the span finished raised ImportError at interpreter exit
+    ("sys.meta_path is None, Python is likely shutting down"), logging "Failed to get extra
+    attributes". The teardown paths must short-circuit once the span is finished. See #4528.
+    """
+    _mock_stream(respx_mock)
+    client = _client(is_async)
+    keep_alive: List[Any] = []
+
+    def break_extraction(stream: Any) -> None:
+        # Once the stream is exhausted the span is finished; any further attribute extraction
+        # would only happen on a redundant teardown, so make it fail the way shutdown does.
+        accumulator = stream._self_response_accumulator
+
+        def boom(*args: Any, **kwargs: Any) -> None:
+            raise ImportError("sys.meta_path is None, Python is likely shutting down")
+
+        monkeypatch.setattr(type(accumulator), "get_attributes", boom)
+        monkeypatch.setattr(type(accumulator), "get_extra_attributes", boom)
+
+    async def run_async() -> None:
+        stream = await _create(client)
+        keep_alive.append(stream)
+        await _aread(stream)
+        break_extraction(stream)
+        await stream.close()
+
+    def run_sync() -> None:
+        stream = _create(client)
+        keep_alive.append(stream)
+        _read(stream)
+        break_extraction(stream)
+        stream.close()
+
+    with caplog.at_level(logging.ERROR, logger="openinference.instrumentation.openai._utils"):
+        if is_async:
+            asyncio.run(run_async())
+        else:
+            run_sync()
+
+    assert "Failed to get extra attributes" not in caplog.text
+    assert "Failed to get attributes" not in caplog.text
     (span,) = _llm_spans(in_memory_span_exporter)
     assert span.status.status_code == trace_api.StatusCode.OK
     assert [event.name for event in span.events] == [_FIRST_TOKEN_EVENT]

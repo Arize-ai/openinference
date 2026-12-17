@@ -69,9 +69,22 @@ const safelyRecord = withSafety({
  * Automatic patching covers CommonJS `require` loads. For ESM, bundlers, or
  * late imports, call {@link TypeSafeInstrumentation.manuallyInstrument}.
  *
- * @see {@link https://github.com/Arize-ai/openinference/blob/main/spec/semantic_conventions.md | OpenInference semantic conventions}
+ * @see {@link https://github.com/Arize-ai/openinference/blob/main/spec/attributes/semantic-conventions.md | OpenInference semantic conventions}
  */
 export class TypeSafeInstrumentation extends InstrumentationBase<TypeSafeModule> {
+  /**
+   * Whether the instrumentation is on. {@link TypeSafeInstrumentation.enable} sets it to
+   * `true` and {@link TypeSafeInstrumentation.disable} sets it to `false`.
+   *
+   * Do not give this field a default value. `InstrumentationBase` calls
+   * `enable()` from its constructor, which sets the field to `true`. A default
+   * such as `= false` is applied after that call and would reset the field, so
+   * `isEnabled()` would return `false` for a new, enabled instrumentor.
+   * Keep `declare` as well: without it, TypeScript can emit the field as
+   * `undefined`, which resets it in the same way. Until `enable()` runs, the
+   * field is `undefined` and `isEnabled()` returns `false`.
+   */
+  declare private openInferenceEnabled?: boolean;
   private oiTracer: OITracer;
   private readonly traceConfig: TraceConfig;
   private readonly manualModules = new Set<TypeSafeModule>();
@@ -138,15 +151,32 @@ export class TypeSafeInstrumentation extends InstrumentationBase<TypeSafeModule>
   }
 
   enable(): void {
-    super.enable();
+    // InstrumentationBase has no enable() in browser bundles.
+    super.enable?.();
+    this.openInferenceEnabled = true;
     // InstrumentationBase calls enable from its constructor, before fields exist.
     if (!this.manualModules) return;
     for (const module of this.manualModules) this.patch(module);
   }
 
   disable(): void {
-    super.disable();
+    // InstrumentationBase has no disable() in browser bundles.
+    super.disable?.();
+    this.openInferenceEnabled = false;
     for (const module of this.patchedModules) this.unpatch(module);
+  }
+
+  /**
+   * Reports whether the instrumentation is on. It is on after construction,
+   * unless `instrumentationConfig.enabled` is `false`, and until
+   * {@link TypeSafeInstrumentation.disable}. In browser bundles, `InstrumentationBase` has
+   * no `isEnabled()`, so the instrumentor tracks the state itself, the same
+   * way on every platform.
+   *
+   * @returns `true` between `enable()` and `disable()`.
+   */
+  isEnabled(): boolean {
+    return this.openInferenceEnabled === true;
   }
 
   private patch(module: TypeSafeModule): TypeSafeModule {

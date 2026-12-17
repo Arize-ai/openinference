@@ -5,5 +5,7 @@ opentelemetry-exporter-otlp-proto-http
 pytest-recording
 
 # Pin the supported dependency floor for the default tox environment.
-pydantic-ai==2.24.0
+# Use the slim distribution: the full `pydantic-ai` pulls in `logfire`, whose pytest plugin
+# breaks collection when logfire's opentelemetry-sdk cap is not honored.
+pydantic-ai-slim[openai]==2.24.0
 genai-prices==0.1.1

@@ -11,6 +11,8 @@ import json
 import logging
 from typing import Any, Dict, Iterator, List, Tuple
 
+from openinference.semconv.trace import SpanAttributes
+
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
@@ -37,6 +39,16 @@ RESPONSE_ID = "gen_ai.response.id"
 # Usage attributes
 INPUT_TOKENS = "gen_ai.usage.input_tokens"
 OUTPUT_TOKENS = "gen_ai.usage.output_tokens"
+CACHE_READ_INPUT_TOKENS = "gen_ai.usage.cache_read.input_tokens"
+CACHE_CREATION_INPUT_TOKENS = "gen_ai.usage.cache_creation.input_tokens"
+REASONING_OUTPUT_TOKENS = "gen_ai.usage.reasoning.output_tokens"
+
+# GenAI usage detail -> OpenInference token count detail
+TOKEN_DETAILS = (
+    (CACHE_READ_INPUT_TOKENS, SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ),
+    (CACHE_CREATION_INPUT_TOKENS, SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE),
+    (REASONING_OUTPUT_TOKENS, SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING),
+)
 
 # Tool attributes
 TOOL_CALL_ID = "gen_ai.tool.call.id"
@@ -355,6 +367,10 @@ def _extract_token_usage(attrs: Dict[str, Any]) -> Iterator[Tuple[str, Any]]:
         yield "llm.token_count.completion", output_tokens
     if input_tokens is not None and output_tokens is not None:
         yield "llm.token_count.total", input_tokens + output_tokens
+    for genai_key, openinference_key in TOKEN_DETAILS:
+        count = attrs.get(genai_key)
+        if count is not None:
+            yield openinference_key, count
 
 
 def _extract_llm_agent_attributes(
@@ -502,7 +518,7 @@ def _extract_tool_attributes(attrs: Dict[str, Any]) -> Iterator[Tuple[str, Any]]
     if tool_name := attrs.get(TOOL_NAME):
         yield "tool.name", tool_name
     if tool_call_id := attrs.get(TOOL_CALL_ID):
-        yield "tool.call_id", tool_call_id
+        yield SpanAttributes.TOOL_ID, tool_call_id
     if tool_desc := attrs.get(TOOL_DESCRIPTION):
         yield "tool.description", tool_desc
 
@@ -518,9 +534,10 @@ def _extract_tool_attributes(attrs: Dict[str, Any]) -> Iterator[Tuple[str, Any]]
     if tool_result := attrs.get(TOOL_RESULT):
         if isinstance(tool_result, str):
             yield "output.value", tool_result
+            yield "output.mime_type", "text/plain"
         else:
             yield "output.value", safe_json_dumps(tool_result)
-        yield "output.mime_type", "text/plain"
+            yield "output.mime_type", "application/json"
 
 
 def _extract_chain_attributes(

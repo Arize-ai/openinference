@@ -2,7 +2,13 @@ import type { ContentBlock, Message, SystemContentBlock } from "@aws-sdk/client-
 import type { Attributes, AttributeValue, Span } from "@opentelemetry/api";
 import { diag } from "@opentelemetry/api";
 
-import { safelyJSONStringify, withSafety } from "@arizeai/openinference-core";
+import {
+  isArray,
+  isObjectWithStringKeys,
+  isString,
+  safelyJSONStringify,
+  withSafety,
+} from "@arizeai/openinference-core";
 import {
   LLMProvider,
   LLMSystem,
@@ -222,14 +228,83 @@ export function getAttributesFromMessage(message: ProcessableMessage): Attribute
             ] = argsJson;
           }
           toolCallIndex++;
-        } else if (isConverseToolResultContent(content)) {
-          attributes[SemanticConventions.MESSAGE_TOOL_CALL_ID] = content.toolResult.toolUseId;
         }
       }
     }
   }
 
   return attributes;
+}
+
+/**
+ * Converts the text and JSON blocks of a toolResult to one message content string
+ * Image, document and video blocks are not recorded
+ *
+ * @param content The toolResult's content blocks, as sent in the request
+ * @returns The text and JSON blocks joined by a blank line, or undefined if there are none
+ */
+function getToolResultContent(content: unknown): string | undefined {
+  if (!isArray(content)) {
+    return undefined;
+  }
+  const parts: string[] = [];
+  for (const block of content) {
+    if (isObjectWithStringKeys(block)) {
+      if (isString(block.text)) {
+        parts.push(block.text);
+      }
+      if ("json" in block) {
+        const json = safelyJSONStringify(block.json);
+        if (json != null) {
+          parts.push(json);
+        }
+      }
+    }
+  }
+  return parts.length > 0 ? parts.join("\n\n") : undefined;
+}
+
+/**
+ * Computes the attributes of each message to record, with a separate tool message for each
+ * toolResult block. A Converse message can carry several toolResult blocks (parallel tool
+ * calls), while a message has one tool_call_id and one content.
+ *
+ * @param messages The messages to record, in request order
+ * @returns The attributes of each message to record, in the order they should be indexed
+ */
+function getAttributesFromMessages(messages: ProcessableMessage[]): Attributes[] {
+  const result: Attributes[] = [];
+  for (const message of messages) {
+    const toolResultMessages: Attributes[] = [];
+    const otherContent: ContentBlock[] = [];
+    for (const content of message.content ?? []) {
+      if (isConverseToolResultContent(content)) {
+        const toolMessage: Attributes = {
+          [SemanticConventions.MESSAGE_ROLE]: "tool",
+          [SemanticConventions.MESSAGE_TOOL_CALL_ID]: content.toolResult.toolUseId,
+        };
+        const toolContent = getToolResultContent(content.toolResult.content);
+        if (toolContent != null) {
+          toolMessage[SemanticConventions.MESSAGE_CONTENT] = toolContent;
+        }
+        toolResultMessages.push(toolMessage);
+      } else {
+        otherContent.push(content);
+      }
+    }
+    if (toolResultMessages.length === 0) {
+      result.push(getAttributesFromMessage(message));
+      continue;
+    }
+    // A message whose only content was tool results is fully represented by the tool messages.
+    // As in Python, the rest is kept only if it records more than the role (a cachePoint does not)
+    const otherAttributes = getAttributesFromMessage({ ...message, content: otherContent });
+    if (Object.keys(otherAttributes).some((key) => key !== SemanticConventions.MESSAGE_ROLE)) {
+      result.push(otherAttributes);
+    }
+    result.push(...toolResultMessages);
+  }
+  return result;
 }
 
 /**
@@ -252,8 +327,7 @@ export function processMessages({
     | typeof SemanticConventions.LLM_INPUT_MESSAGES
     | typeof SemanticConventions.LLM_OUTPUT_MESSAGES;
 }): void {
-  for (const [index, message] of messages.entries()) {
-    const messageAttributes = getAttributesFromMessage(message);
+  for (const [index, messageAttributes] of getAttributesFromMessages(messages).entries()) {
     for (const [key, value] of Object.entries(messageAttributes)) {
       setSpanAttribute(span, `${baseKey}.${index}.${key}`, value);
     }
@@ -262,22 +336,49 @@ export function processMessages({
 
 /**
  * Extracts clean model name from full Bedrock model ID
- * Removes vendor prefix and version suffixes to get the base model name
+ * Removes the optional region prefix and vendor prefix, preserving the remaining
+ * model string (which may itself contain dots, e.g. "deepseek.v3.2" -> "v3.2").
+ *
+ * Handles both standard and cross-region inference model IDs, plus ARNs:
+ *   - Standard:      "anthropic.claude-3-sonnet-20240229-v1:0"
+ *   - Cross-region:  "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+ *   - ARN:           "arn:aws:bedrock:...:inference-profile/us.anthropic.claude-3-5-sonnet-20240620-v1:0"
+ *   - Dotted model:  "deepseek.v3.2" -> "v3.2"
  *
  * @param modelId The full Bedrock model identifier
- * @returns {string} The cleaned model name (e.g., "claude-3-sonnet" from "anthropic.claude-3-sonnet-20240229-v1:0")
+ * @returns {string} The cleaned model name (e.g., "claude-3-sonnet-20240229" from "anthropic.claude-3-sonnet-20240229-v1:0")
  */
 export function extractModelName(modelId: string): string {
-  const parts = modelId.split(".");
-  if (parts.length > 1) {
-    const modelPart = parts[1];
-    if (modelId.includes("anthropic")) {
-      const versionIndex = modelPart.indexOf("-v");
-      if (versionIndex > 0) {
-        return modelPart.substring(0, versionIndex);
-      }
-    }
-    return modelPart;
+  // For ARNs, use only the resource portion after the last "/".
+  const slashIndex = modelId.lastIndexOf("/");
+  const id = slashIndex >= 0 ? modelId.substring(slashIndex + 1) : modelId;
+
+  const parts = id.split(".");
+  if (parts.length <= 1) {
+    return modelId;
   }
-  return modelId;
+
+  // Known region prefixes used by cross-region inference profiles.
+  const regionPrefixes = new Set(["us", "eu", "ap", "global", "apac", "jp", "au", "ca", "in"]);
+
+  let startIndex = 0;
+  // Strip the optional region prefix.
+  if (regionPrefixes.has(parts[0])) {
+    startIndex = 1;
+  }
+  // Strip the vendor prefix, leaving the remaining model string (dots included).
+  if (startIndex + 1 < parts.length) {
+    startIndex += 1;
+  }
+
+  const modelPart = parts.slice(startIndex).join(".");
+
+  // Anthropic model IDs carry a "-vN:0" version suffix that we strip for readability.
+  if (id.includes("anthropic")) {
+    const versionIndex = modelPart.indexOf("-v");
+    if (versionIndex > 0) {
+      return modelPart.substring(0, versionIndex);
+    }
+  }
+  return modelPart;
 }
