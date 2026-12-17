@@ -50,7 +50,6 @@ NOT_READY_LABELS = {
     "needs information": "it is labeled `needs information`",
     "blocked": "it is labeled `blocked`",
     "cannot reproduce": "maintainers could not reproduce it",
-    "security": "security fixes don't go through public factory PRs",
     "wontfix": "it is labeled `wontfix`",
     "duplicate": "it is labeled `duplicate`",
     "invalid": "it is labeled `invalid`",
