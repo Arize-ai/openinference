@@ -4,3 +4,4 @@ opentelemetry-sdk
 pillow
 pytest-asyncio
 pytest-recording
+vcrpy>=8.5.0
