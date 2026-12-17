@@ -1222,6 +1222,16 @@ def _token_counts_from_lc_usage_metadata(obj: UsageMetadata) -> Iterator[Tuple[s
             input_audio = input_token_details["audio"]
         if "cache_creation" in input_token_details:
             input_cache_creation = input_token_details["cache_creation"]
+        if not input_cache_creation:
+            # langchain-anthropic and langchain-aws report writes per cache TTL
+            # (e.g. ephemeral_5m_input_tokens) and set cache_creation to 0.
+            input_cache_creation = sum(
+                count
+                for key, count in input_token_details.items()
+                if key.startswith("ephemeral_")
+                and key.endswith("_input_tokens")
+                and isinstance(count, int)
+            )
         if "cache_read" in input_token_details:
             input_cache_read = input_token_details["cache_read"]
 
