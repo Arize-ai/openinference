@@ -245,6 +245,42 @@ class _MessagesStream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,u
             )
         )
 
+    def __next__(self) -> "RawMessageStreamEvent":
+        try:
+            item: "RawMessageStreamEvent" = next(self.__wrapped__)
+            self._response_accumulator.process_chunk(item)
+            return item
+        except StopIteration:
+            self._finish_tracing(status=trace_api.Status(status_code=trace_api.StatusCode.OK))
+            raise
+        except BaseException as exception:
+            self._with_span.record_exception(exception)
+            self._finish_tracing(
+                status=trace_api.Status(
+                    status_code=trace_api.StatusCode.ERROR,
+                    description=f"{type(exception).__name__}: {exception}",
+                )
+            )
+            raise
+
+    async def __anext__(self) -> "RawMessageStreamEvent":
+        try:
+            item: "RawMessageStreamEvent" = await self.__wrapped__.__anext__()
+            self._response_accumulator.process_chunk(item)
+            return item
+        except StopAsyncIteration:
+            self._finish_tracing(status=trace_api.Status(status_code=trace_api.StatusCode.OK))
+            raise
+        except BaseException as exception:
+            self._with_span.record_exception(exception)
+            self._finish_tracing(
+                status=trace_api.Status(
+                    status_code=trace_api.StatusCode.ERROR,
+                    description=f"{type(exception).__name__}: {exception}",
+                )
+            )
+            raise
+
     def __iter__(self) -> Iterator["RawMessageStreamEvent"]:
         try:
             for item in self.__wrapped__:
@@ -294,6 +330,8 @@ class _MessagesStream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,u
         self,
         status: Optional[trace_api.Status] = None,
     ) -> None:
+        if self._with_span.is_finished:
+            return
         _finish_tracing(
             with_span=self._with_span,
             has_attributes=_MessageExtractor(
