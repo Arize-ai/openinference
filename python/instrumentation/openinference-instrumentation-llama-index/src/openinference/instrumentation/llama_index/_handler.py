@@ -3,12 +3,13 @@ import dataclasses
 import inspect
 import json
 import logging
+import os
 import weakref
 from collections import defaultdict
 from contextvars import Context, Token, copy_context
 from dataclasses import dataclass
 from enum import Enum, auto
-from functools import singledispatch, singledispatchmethod
+from functools import partial, singledispatch, singledispatchmethod
 from importlib.metadata import version
 from io import IOBase
 from queue import SimpleQueue
@@ -149,8 +150,10 @@ from llama_index.core.instrumentation.events.synthesis import (
 )
 from llama_index.core.instrumentation.span import BaseSpan
 from llama_index.core.instrumentation.span_handlers import BaseSpanHandler
+from llama_index.core.memory.types import BaseMemory
 from llama_index.core.multi_modal_llms import MultiModalLLM
 from llama_index.core.schema import BaseNode, NodeWithScore, QueryType
+from llama_index.core.storage.chat_store.base import BaseChatStore
 from llama_index.core.tools import BaseTool
 from llama_index.core.types import RESPONSE_TEXT_TYPE
 from llama_index.core.workflow.errors import WorkflowDone  # type: ignore[attr-defined]
@@ -484,7 +487,13 @@ class _Span(BaseSpan):
     @process_instance.register(BaseLLM)
     @process_instance.register(MultiModalLLM)
     def _(self, instance: Union[BaseLLM, MultiModalLLM]) -> None:
-        if metadata := instance.metadata:
+        try:
+            metadata = instance.metadata
+        except Exception:
+            # e.g. LlamaIndex has no context size for the model name
+            logger.debug("Failed to read the LLM metadata", exc_info=True)
+            metadata = None
+        if metadata:
             self[LLM_MODEL_NAME] = metadata.model_name
             self[LLM_INVOCATION_PARAMETERS] = metadata.json(exclude_unset=True)
 
@@ -992,8 +1001,29 @@ class _ExportQueue:
         self.lock: RLock = RLock()
         self.spans: Dict[str, _Span] = {}
         self.queue: "SimpleQueue[Optional[_QueueItem]]" = SimpleQueue()
+        self.closed = False
         weakref.finalize(self, self.queue.put, END_OF_QUEUE)
-        Thread(target=self._sweep, args=(self.queue,), daemon=True).start()
+        self.sweeper = Thread(target=self._sweep, args=(self.queue,), daemon=True)
+        self.sweeper.start()
+        if hasattr(os, "register_at_fork"):
+            os.register_at_fork(after_in_child=partial(_restart_in_child, weakref.ref(self)))
+
+    def close(self) -> None:
+        # Stops a forked child from sweeping a queue that no longer gets spans.
+        self.closed = True
+
+    def restart_in_child(self) -> None:
+        # A forked child inherits the queue but not the thread that sweeps it, and the lock
+        # may have been held by a thread that does not exist in the child. The spans still
+        # streaming belong to the parent, which ends and exports them.
+        if self.closed:
+            return
+        self.lock = RLock()
+        self.spans = {}
+        while not self.queue.empty():
+            self.queue.get()
+        self.sweeper = Thread(target=self._sweep, args=(self.queue,), daemon=True)
+        self.sweeper.start()
 
     def put(self, span: _Span) -> None:
         with self.lock:
@@ -1029,6 +1059,11 @@ class _ExportQueue:
                 item.last_touched_at = t
                 q.put(item)
             sleep(0.1)
+
+
+def _restart_in_child(ref: "weakref.ReferenceType[_ExportQueue]") -> None:
+    if (queue := ref()) is not None:
+        queue.restart_in_child()
 
 
 class _SpanHandler(BaseSpanHandler[_Span], extra="allow"):
@@ -1089,9 +1124,12 @@ class _SpanHandler(BaseSpanHandler[_Span], extra="allow"):
             id_=id_,
             parent_id=parent_span_id,
         )
-        span.attach_context()
-        span.process_instance(instance)
+        try:
+            span.process_instance(instance)
+        except Exception:
+            logger.exception(f"Failed to process the instance for {id_=}")
         span.process_input(instance, bound_args)
+        span.attach_context()
         return span
 
     def prepare_to_exit_span(
@@ -1486,6 +1524,9 @@ def _show_repr_str(obj: Any) -> Optional[str]:
             return f"<{obj.__qualname__}{str(inspect.signature(obj))}>"
         except BaseException:
             return f"<{obj.__class__.__qualname__} object>"
+    if isinstance(obj, (BaseMemory, BaseChatStore)):
+        # Their repr holds every stored chat and any LLM, with its API key, they contain.
+        return f"<{obj.__class__.__qualname__} object>"
     if isinstance(obj, BaseNode):
         return f"<{obj.__class__.__qualname__}(id_={obj.id_})>"
     if isinstance(obj, NodeWithScore):
