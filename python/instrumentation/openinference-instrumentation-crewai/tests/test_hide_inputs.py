@@ -269,12 +269,18 @@ def test_hide_inputs_keeps_kickoff_inputs_out_of_wrapper_mode_flow_attributes(
     tracer_provider: trace_api.TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
-    """ANT-2026-JO5J60SW: flow_inputs and kickoff_id repeat the flow kickoff inputs."""
+    """ANT-2026-JO5J60SW: flow_inputs, kickoff_id and the flow id (taken from an `id` input)
+    repeat the flow kickoff inputs. Only CrewAI's own result objects lose fields under
+    hide_inputs: a model the flow returns keeps fields named like theirs."""
+
+    class Report(BaseModel):
+        name: str
+        summary: str
 
     class EchoFlow(Flow[Any]):  # type: ignore[misc, unused-ignore]
         @start()  # type: ignore[misc, unused-ignore]
-        def step_one(self) -> str:
-            return "done"
+        def step_one(self) -> Report:
+            return Report(name="Acme", summary="all good")
 
     with _instrumented(
         tracer_provider, in_memory_span_exporter, config=TraceConfig(hide_inputs=True)
@@ -285,6 +291,11 @@ def test_hide_inputs_keeps_kickoff_inputs_out_of_wrapper_mode_flow_attributes(
     assert [s for s in spans if s.name.endswith(".kickoff")], "no flow span"
     leaks = _leaks(spans, CARD_NUMBER)
     assert not leaks, "\n".join(leaks)
+    node_span = next(s for s in spans if s.name.endswith(".step_one"))
+    assert json.loads(str((node_span.attributes or {})[OUTPUT_VALUE])) == {
+        "name": "Acme",
+        "summary": "all good",
+    }
 
 
 @pytest.mark.vcr
@@ -345,35 +356,6 @@ def test_using_trace_config_hide_inputs_keeps_kickoff_inputs_out_of_spans(
     assert [s for s in spans if s.name.endswith(".kickoff")], "no crew span"
     leaks = _leaks(spans, CARD_NUMBER)
     assert not leaks, "\n".join(leaks)
-
-
-def test_hide_inputs_keeps_application_output_fields(
-    tracer_provider: trace_api.TracerProvider,
-    in_memory_span_exporter: InMemorySpanExporter,
-) -> None:
-    """Only CrewAI's own result objects lose their input fields: a model the application
-    returns keeps fields that happen to be named like them."""
-
-    class Report(BaseModel):
-        name: str
-        summary: str
-
-    class ReportFlow(Flow[Any]):  # type: ignore[misc, unused-ignore]
-        @start()  # type: ignore[misc, unused-ignore]
-        def report(self) -> Report:
-            return Report(name="Acme", summary="all good")
-
-    with _instrumented(
-        tracer_provider, in_memory_span_exporter, config=TraceConfig(hide_inputs=True)
-    ):
-        ReportFlow().kickoff()
-        spans = _finished_spans(in_memory_span_exporter)
-
-    node_span = next(s for s in spans if s.name.endswith(".report"))
-    assert json.loads(str((node_span.attributes or {})[OUTPUT_VALUE])) == {
-        "name": "Acme",
-        "summary": "all good",
-    }
 
 
 @pytest.mark.vcr

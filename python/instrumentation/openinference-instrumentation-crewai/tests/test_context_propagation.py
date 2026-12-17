@@ -178,17 +178,22 @@ def test_context_var_set_by_tool_is_visible_after_agent_run(
     """ANT-2026-5XV1EHRO: ContextVar values set by a tool are lost (copied context).
 
     Whether CrewAI itself carries the value from the tool to the guardrail depends on its
-    version, so the instrumented run is held to what the same run does uninstrumented.
+    version: newer releases run tools in a copied context of their own. The same run is
+    made uninstrumented first, and the test is skipped where CrewAI alone loses the value,
+    since the instrumentor's effect cannot be observed there.
     """
     CrewAIInstrumentor().uninstrument()
     try:
         uninstrumented = _guardrail_sees_context_var_set_by_tool()
     finally:
         CrewAIInstrumentor().instrument(tracer_provider=tracer_provider)
+    if uninstrumented != ["set-by-tool"]:
+        pytest.skip(
+            f"this CrewAI version loses the value without instrumentation: {uninstrumented}"
+        )
     instrumented = _guardrail_sees_context_var_set_by_tool()
 
-    assert uninstrumented
-    assert instrumented == uninstrumented
+    assert instrumented == ["set-by-tool"]
 
 
 @pytest.fixture()
