@@ -54,11 +54,11 @@ class Processor:
 
         if event.output is not None:
             if SpanAttributes.OUTPUT_VALUE not in self.span.attributes:
-                self.span.attributes.update(
-                    {
-                        SpanAttributes.OUTPUT_VALUE: stringify(event.output),
-                        SpanAttributes.OUTPUT_MIME_TYPE: OpenInferenceMimeTypeValues.JSON.value,
-                    }
+                self.span.set_attributes(
+                    {SpanAttributes.OUTPUT_VALUE: stringify(event.output)}, mixed=True
+                )
+                self.span.set_attributes(
+                    {SpanAttributes.OUTPUT_MIME_TYPE: OpenInferenceMimeTypeValues.JSON.value}
                 )
             self.span.set_status(StatusCode.OK)
 

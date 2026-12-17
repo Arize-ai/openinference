@@ -27,6 +27,9 @@ class SpanWrapper:
         self.ended_at: datetime | None = None
         self.children: list["SpanWrapper"] = []
         self.kind = kind
+        # Keys whose values can hold a run's inputs as well as its outputs, so that
+        # TraceConfig's key-based masking can't tell which hide flag covers them.
+        self.mixed_keys: set[str] = set()
 
     def child(
         self, name: str | None = None, event: tuple[Any, "EventMeta"] | None = None
@@ -40,9 +43,10 @@ class SpanWrapper:
 
             child.started_at = meta.created_at
             child.ended_at = meta.created_at
-            child.attributes.update(
+            if value is not None:
+                child.set_attributes({SpanAttributes.INPUT_VALUE: to_json(value)}, mixed=True)
+            child.set_attributes(
                 {
-                    SpanAttributes.INPUT_VALUE: to_json(value) if value is not None else value,
                     SpanAttributes.INPUT_MIME_TYPE: OpenInferenceMimeTypeValues.JSON.value,
                     **_unpack_object(
                         include_keys(meta.model_dump(), {"id", "context", "path", "trace"}),
@@ -69,10 +73,14 @@ class SpanWrapper:
         )
 
     def set_attribute(self, name: str, value: Any) -> None:
-        self.attributes[name] = value
+        self.set_attributes({name: value})
 
-    def set_attributes(self, attributes: dict[str, Any]) -> None:
+    def set_attributes(self, attributes: dict[str, Any], *, mixed: bool = False) -> None:
         self.attributes.update(attributes)
+        if mixed:
+            self.mixed_keys.update(attributes)
+        else:
+            self.mixed_keys.difference_update(attributes)
 
     def set_status(self, status: StatusCode) -> None:
         self.status = status
@@ -90,7 +98,10 @@ class SpanWrapper:
             {
                 SpanAttributes.OUTPUT_VALUE: error.explain()
                 if isinstance(error, FrameworkError)
-                else str(error),
-                SpanAttributes.OUTPUT_MIME_TYPE: OpenInferenceMimeTypeValues.TEXT.value,
-            }
+                else str(error)
+            },
+            mixed=True,
+        )
+        self.set_attributes(
+            {SpanAttributes.OUTPUT_MIME_TYPE: OpenInferenceMimeTypeValues.TEXT.value}
         )

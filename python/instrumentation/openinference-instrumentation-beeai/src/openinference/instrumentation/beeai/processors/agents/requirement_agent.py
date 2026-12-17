@@ -47,25 +47,33 @@ class RequirementAgentProcessor(AgentProcessor):
                             event.state.result, prefix=f"{SpanAttributes.METADATA}.result"
                         )
                     )
+            case _ if meta.name == "final_answer":
+                # Emitted once per streamed chunk with the whole run state attached.
+                pass
             case _:
                 self.span.child(meta.name, event=(event, meta))
 
     def _sync_steps(self, steps: list["RequirementAgentRunStateStep"]) -> None:
-        new_items = steps[len(self._steps) :]
-        self._steps.extend(new_items)
+        known_count = len(self._steps)
 
-        for idx, (new_step, old_step) in enumerate(zip(steps, self._steps)):
-            if new_step.id != old_step.id:
-                # TODO: cleanup old keys
-                self._steps.clear()
-                self._sync_steps(steps)
-                return
-
-            if new_step in new_items or new_step != old_step:
+        for idx, new_step in enumerate(steps):
+            if idx < known_count:
+                old_step = self._steps[idx]
+                if new_step.id != old_step.id:
+                    # TODO: cleanup old keys
+                    self._steps.clear()
+                    self._sync_steps(steps)
+                    return
+                if new_step == old_step:
+                    continue
                 self._steps[idx] = new_step
-                self.span.set_attributes(
-                    _unpack_object(
-                        new_step,
-                        prefix=f"{SpanAttributes.METADATA}.steps.{idx}",
-                    )
-                )
+            else:
+                self._steps.append(new_step)
+
+            self.span.set_attributes(
+                _unpack_object(
+                    new_step,
+                    prefix=f"{SpanAttributes.METADATA}.steps.{idx}",
+                ),
+                mixed=True,
+            )
