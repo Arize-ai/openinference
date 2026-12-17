@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterable, AsyncIterator
 from collections.abc import Mapping as MappingABC
+from dataclasses import fields
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Tuple
 
 import opentelemetry.context as context_api
 from opentelemetry import trace as trace_api
 
 from openinference.instrumentation import (
+    TraceConfig,
     get_attributes_from_context,
+    get_current_trace_config,
     get_input_attributes,
     get_output_attributes,
     get_tool_attributes,
     safe_json_dumps,
+    using_trace_config,
 )
 from openinference.semconv.trace import (
     MessageAttributes,
@@ -338,8 +342,16 @@ class _TurnUsageAccumulator:
     tokens come from each result message instead, added up across results.
     """
 
+    _USAGE_KEYS = (
+        LLM_TOKEN_COUNT_PROMPT,
+        LLM_TOKEN_COUNT_COMPLETION,
+        LLM_TOKEN_COUNT_TOTAL,
+        LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ,
+        LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE,
+    )
+
     def __init__(self, parent_tool_use_id: Any = None) -> None:
-        self._usage_by_message_id: dict[str, Mapping[str, Any]] = {}
+        self._usage_by_message_id: dict[str, dict[str, int]] = {}
         # Placeholder output counts for messages not yet covered by a result.
         self._pending_output_by_message_id: dict[str, int] = {}
         self._result_output_tokens: int | None = None
@@ -369,7 +381,12 @@ class _TurnUsageAccumulator:
         usage = _get_field(message, "usage")
         if message_id is None or not isinstance(usage, MappingABC):
             return
-        self._usage_by_message_id[str(message_id)] = usage
+        token_counts = _extract_usage_and_cost_attributes({"usage": usage})
+        self._usage_by_message_id[str(message_id)] = {
+            key: value
+            for key in self._USAGE_KEYS
+            if isinstance(value := token_counts.get(key), int)
+        }
         output_tokens = _safe_int(usage.get("output_tokens"))
         if output_tokens is not None:
             self._pending_output_by_message_id[str(message_id)] = output_tokens
@@ -400,21 +417,17 @@ class _TurnUsageAccumulator:
             return True
         return has_message_usage and self._cli_version is None
 
+    def overrides_for(self, message: Any) -> dict[str, int] | None:
+        """Per-turn usage for a result message; None for any other message."""
+        if not (_is_result_success_message(message) or _is_result_error_message(message)):
+            return None
+        return self.attributes() if self.should_use_turn_usage() else None
+
     def attributes(self) -> dict[str, int]:
         totals: dict[str, int] = {}
-        usage_keys = (
-            LLM_TOKEN_COUNT_PROMPT,
-            LLM_TOKEN_COUNT_COMPLETION,
-            LLM_TOKEN_COUNT_TOTAL,
-            LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ,
-            LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE,
-        )
-        for usage in self._usage_by_message_id.values():
-            attributes = _extract_usage_and_cost_attributes({"usage": usage})
-            for key in usage_keys:
-                value = attributes.get(key)
-                if isinstance(value, int):
-                    totals[key] = totals.get(key, 0) + value
+        for token_counts in self._usage_by_message_id.values():
+            for key, value in token_counts.items():
+                totals[key] = totals.get(key, 0) + value
         if totals and self._result_output_tokens is not None:
             completion = self._result_output_tokens
             totals[LLM_TOKEN_COUNT_COMPLETION] = completion
@@ -761,6 +774,8 @@ class _ToolSpanTracker(_ToolSpanTrackerBase):
         self._parent_span_resolver = parent_span_resolver
         self._in_flight: dict[str, trace_api.Span] = {}
         self._tool_names: dict[str, str] = {}
+        # Server-side tool uses get no result block, so they end at the next message.
+        self._server_tool_ids: set[str] = set()
 
     def start_tool_span(
         self,
@@ -804,6 +819,7 @@ class _ToolSpanTracker(_ToolSpanTrackerBase):
         tool_use_key = str(tool_use_id)
         span = self._in_flight.pop(tool_use_key, None)
         self._tool_names.pop(tool_use_key, None)
+        self._server_tool_ids.discard(tool_use_key)
         if span is None:
             return
         if tool_response is not None:
@@ -819,6 +835,7 @@ class _ToolSpanTracker(_ToolSpanTrackerBase):
         tool_use_key = str(tool_use_id)
         span = self._in_flight.pop(tool_use_key, None)
         self._tool_names.pop(tool_use_key, None)
+        self._server_tool_ids.discard(tool_use_key)
         if span is None:
             return
         error_msg = _format_tool_error(error)
@@ -835,6 +852,19 @@ class _ToolSpanTracker(_ToolSpanTrackerBase):
                 pass
         self._in_flight.clear()
         self._tool_names.clear()
+        self._server_tool_ids.clear()
+
+    def mark_server_tool(self, tool_use_id: Any) -> None:
+        tool_use_key = str(tool_use_id)
+        if tool_use_key in self._in_flight:
+            self._server_tool_ids.add(tool_use_key)
+
+    def server_tool_ids(self) -> frozenset[str]:
+        return frozenset(self._server_tool_ids)
+
+    def end_server_tool_spans(self, tool_use_ids: frozenset[str]) -> None:
+        for tool_use_id in tool_use_ids:
+            self.end_tool_span(tool_use_id, None)
 
     def get_in_flight_span(self, tool_use_id: Any) -> trace_api.Span | None:
         if tool_use_id is None:
@@ -886,9 +916,12 @@ class _DelegatingToolSpanTracker(_ToolSpanTrackerBase):
 
 
 # Attributes on client instance to link query() input to receive_response() span
-_OINFERENCE_LAST_PROMPT = "_oinference_last_prompt"
+_OINFERENCE_PENDING_PROMPTS = "_oinference_pending_prompts"
 _OINFERENCE_HOOKS_INJECTED = "_oinference_hooks_injected"
 _OINFERENCE_DELEGATING_TRACKER = "_oinference_delegating_tracker"
+# Bounds the prompts kept for a client whose responses are never read with receive_response().
+_MAX_PENDING_PROMPTS = 32
+_HIDE_FIELDS = tuple(f.name for f in fields(TraceConfig) if f.name.startswith("hide_"))
 
 
 def _get_or_create_delegating_tracker(instance: Any) -> _DelegatingToolSpanTracker:
@@ -899,19 +932,55 @@ def _get_or_create_delegating_tracker(instance: Any) -> _DelegatingToolSpanTrack
     return delegating_tracker
 
 
-def _ensure_client_hooks(instance: Any, delegating_tracker: _DelegatingToolSpanTracker) -> bool:
-    if getattr(instance, _OINFERENCE_HOOKS_INJECTED, False):
+def _keeps_input_open(options: Any) -> bool:
+    """True when the SDK already keeps the CLI's stdin open until the first result.
+
+    It does so whenever hooks or SDK MCP servers are configured. Adding tracing hooks
+    to options without them would change when stdin closes: an empty prompt stream
+    would then never end, and tool permission requests after the first result could
+    no longer be answered.
+    """
+    if _get_hooks(options):
         return True
-    options = getattr(instance, "options", None)
-    merged = _merge_hooks(options, delegating_tracker)
-    if merged is None:
-        return False
-    try:
-        setattr(instance, "options", merged)
-        setattr(instance, _OINFERENCE_HOOKS_INJECTED, True)
-    except Exception:
-        return False
-    return True
+    mcp_servers = _get_field(options, "mcp_servers")
+    if isinstance(mcp_servers, MappingABC):
+        return any(_get_field(config, "type") == "sdk" for config in mcp_servers.values())
+    return False
+
+
+def _scoped_hidden_fields(config: TraceConfig) -> frozenset[str]:
+    """The hide_* fields set by the using_trace_config scopes active now."""
+    effective = get_current_trace_config(config)
+    if effective is config:
+        return frozenset()
+    return frozenset(name for name in _HIDE_FIELDS if getattr(effective, name) is True)
+
+
+def _record_prompt(instance: Any, prompt: Any, config: TraceConfig) -> None:
+    if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+        return
+    # Keep the masking scope the prompt was sent in, since the receive_response()
+    # span that records it may start outside that scope.
+    pending = getattr(instance, _OINFERENCE_PENDING_PROMPTS, None)
+    if not isinstance(pending, list):
+        pending = []
+        setattr(instance, _OINFERENCE_PENDING_PROMPTS, pending)
+    pending.append((prompt, _scoped_hidden_fields(config)))
+    del pending[:-_MAX_PENDING_PROMPTS]
+
+
+def _take_pending_prompts(instance: Any) -> list[tuple[Any, frozenset[str]]]:
+    pending = getattr(instance, _OINFERENCE_PENDING_PROMPTS, None)
+    setattr(instance, _OINFERENCE_PENDING_PROMPTS, [])
+    return list(pending) if isinstance(pending, list) else []
+
+
+def _format_pending_prompt_attributes(pending: list[tuple[Any, frozenset[str]]]) -> dict[str, Any]:
+    if not pending:
+        return {}
+    if len(pending) == 1:
+        return _format_prompt_attributes(pending[0][0])
+    return get_input_attributes(safe_json_dumps([prompt for prompt, _ in pending]), mime_type=JSON)
 
 
 def _extract_message_content(message: Any) -> list[Any] | None:
@@ -929,11 +998,10 @@ def _update_tool_spans_from_messages(
     parent_tool_use_id: Any = None,
 ) -> None:
     try:
-        content = _extract_message_content(message)
-        if content is None:
-            return
-
-        for block in content:
+        # Server tool uses opened by earlier messages end here, unless this
+        # message carries their result block (the SDK keeps only the advisor's).
+        earlier_server_tool_ids = tool_tracker.server_tool_ids()
+        for block in _extract_message_content(message) or ():
             if _is_tool_use_block(block):
                 tool_use_id = _get_field(block, "id", "")
                 tool_name = _get_field(block, "name", "")
@@ -944,6 +1012,8 @@ def _update_tool_spans_from_messages(
                     tool_use_id,
                     parent_tool_use_id,
                 )
+                if _is_server_tool_use_block(block):
+                    tool_tracker.mark_server_tool(tool_use_id)
             elif _is_tool_result_block(block):
                 tool_use_id = _get_field(block, "tool_use_id", "")
                 result_content = _get_field(block, "content")
@@ -951,6 +1021,7 @@ def _update_tool_spans_from_messages(
                     tool_tracker.end_tool_span_with_error(tool_use_id, result_content)
                 else:
                     tool_tracker.end_tool_span(tool_use_id, result_content)
+        tool_tracker.end_server_tool_spans(earlier_server_tool_ids)
     except Exception:
         pass
 
@@ -965,6 +1036,14 @@ def _is_tool_use_block(block: Any) -> bool:
         and _get_field(block, "input") is not None
         and _get_field(block, "tool_use_id") is None
     )
+
+
+def _is_server_tool_use_block(block: Any) -> bool:
+    try:
+        from claude_agent_sdk.types import ServerToolUseBlock
+    except Exception:
+        return False
+    return isinstance(block, ServerToolUseBlock)
 
 
 def _is_tool_result_block(block: Any) -> bool:
@@ -995,10 +1074,26 @@ def _is_thinking_block(block: Any) -> bool:
     )
 
 
+def _is_assistant_message(message: Any) -> bool:
+    msg_type = _get_field(message, "type")
+    if msg_type is not None:
+        return str(msg_type) == "assistant"
+    role = _get_field(message, "role") or _get_field(_get_field(message, "message"), "role")
+    if role is not None:
+        return str(role) == "assistant"
+    try:
+        from claude_agent_sdk.types import AssistantMessage
+    except Exception:
+        return False
+    return isinstance(message, AssistantMessage)
+
+
 def _get_output_message_attributes(message: Any, message_index: int) -> dict[str, Any]:
     """Extract llm.output_messages.* attributes from an assistant message."""
     attrs: dict[str, Any] = {}
     try:
+        if not _is_assistant_message(message):
+            return attrs
         content = _extract_message_content(message)
         if content is None:
             return attrs
@@ -1093,6 +1188,17 @@ def _get_output_message_attributes(message: Any, message_index: int) -> dict[str
     return attrs
 
 
+# Task statuses that mean a task has finished (claude_agent_sdk.TERMINAL_TASK_STATUSES).
+_TERMINAL_TASK_STATUSES = frozenset({"completed", "failed", "stopped", "killed"})
+
+
+def _get_system_message_field(message: Any, key: str) -> Any:
+    value = _get_field(message, key)
+    if value is None:
+        value = _get_field(_get_field(message, "data"), key)
+    return value
+
+
 class _SubagentState:
     def __init__(self, span: trace_api.Span, parent_tool_use_id: Any) -> None:
         self.span = span
@@ -1112,6 +1218,7 @@ class _SubagentSpanTracker:
         self._tool_tracker = tool_tracker
         self._in_flight: dict[str, _SubagentState] = {}
         self._cli_version: tuple[int, ...] | None = None
+        self._task_tool_use_ids: dict[str, str] = {}
 
     def get_or_create(self, parent_tool_use_id: Any) -> _SubagentState:
         key = str(parent_tool_use_id)
@@ -1145,15 +1252,52 @@ class _SubagentSpanTracker:
             return False
         state = self.get_or_create(parent_tool_use_id)
         state.turn_usage.add(message)
-        overrides = (
-            state.turn_usage.attributes() if state.turn_usage.should_use_turn_usage() else None
-        )
+        overrides = state.turn_usage.overrides_for(message)
         state.has_error = (
             _process_message(message, state.span, turn_usage=overrides) or state.has_error
         )
         if _is_result_success_message(message) or _is_result_error_message(message):
             self.end(parent_tool_use_id)
         return True
+
+    def end_finished(self, message: Any) -> None:
+        """End the subagents that `message` reports as finished.
+
+        A foreground subagent finishes with the root-level result of its tool
+        call; a background one with a task_notification or a terminal
+        task_updated message.
+        """
+        try:
+            subtype = _get_field(message, "subtype")
+            task_id = _get_system_message_field(message, "task_id")
+            if subtype == "task_started":
+                tool_use_id = _get_system_message_field(message, "tool_use_id")
+                if task_id is not None and tool_use_id is not None:
+                    self._task_tool_use_ids[str(task_id)] = str(tool_use_id)
+                return
+            if subtype in ("task_notification", "task_updated"):
+                status = _get_system_message_field(message, "status")
+                if status is None:
+                    status = _get_field(_get_system_message_field(message, "patch"), "status")
+                if subtype == "task_updated" and str(status) not in _TERMINAL_TASK_STATUSES:
+                    return
+                tool_use_id = _get_system_message_field(message, "tool_use_id")
+                if task_id is not None:
+                    mapped_tool_use_id = self._task_tool_use_ids.pop(str(task_id), None)
+                    tool_use_id = tool_use_id or mapped_tool_use_id
+                if tool_use_id is not None:
+                    self.end(tool_use_id)
+                return
+            tool_use_result = _get_field(message, "tool_use_result")
+            status = _get_field(tool_use_result, "status") if tool_use_result else None
+            if status is not None and str(status) not in _TERMINAL_TASK_STATUSES:
+                # e.g. a subagent launched in the background keeps running
+                return
+            for block in _extract_message_content(message) or ():
+                if _is_tool_result_block(block):
+                    self.end(_get_field(block, "tool_use_id"))
+        except Exception:
+            pass
 
     def end(self, parent_tool_use_id: Any) -> None:
         key = str(parent_tool_use_id)
@@ -1222,7 +1366,7 @@ class _QueryWrapper:
         )
         subagent_tracker = _SubagentSpanTracker(self._tracer, span, tool_tracker)
 
-        merged_options = _merge_hooks(options, tool_tracker)
+        merged_options = _merge_hooks(options, tool_tracker) if _keeps_input_open(options) else None
         if merged_options is not None:
             args, kwargs = _apply_options(args, kwargs, merged_options)
 
@@ -1231,6 +1375,7 @@ class _QueryWrapper:
         try:
             async for message in wrapped(*args, **kwargs):
                 parent_tool_use_id = _get_field(message, "parent_tool_use_id")
+                subagent_tracker.end_finished(message)
                 if subagent_tracker.process_message(message):
                     _update_tool_spans_from_messages(
                         message,
@@ -1241,7 +1386,7 @@ class _QueryWrapper:
                     continue
                 turn_usage.add(message)
                 subagent_tracker.set_cli_version(turn_usage.cli_version)
-                overrides = turn_usage.attributes() if turn_usage.should_use_turn_usage() else None
+                overrides = turn_usage.overrides_for(message)
                 has_error = _process_message(message, span, turn_usage=overrides) or has_error
                 _update_tool_spans_from_messages(
                     message,
@@ -1273,8 +1418,9 @@ class _QueryWrapper:
 class _ClientQueryWrapper:
     """Records prompt on the client for the next receive_response() span."""
 
-    def __init__(self, tracer: trace_api.Tracer) -> None:
+    def __init__(self, tracer: trace_api.Tracer, config: TraceConfig) -> None:
         self._tracer = tracer
+        self._config = config
 
     async def __call__(
         self,
@@ -1283,18 +1429,16 @@ class _ClientQueryWrapper:
         args: Tuple[Any, ...],
         kwargs: Mapping[str, Any],
     ) -> Any:
-        prompt = _extract_prompt(args, kwargs)
-        setattr(instance, _OINFERENCE_LAST_PROMPT, prompt)
-        delegating_tracker = _get_or_create_delegating_tracker(instance)
-        _ensure_client_hooks(instance, delegating_tracker)
+        _record_prompt(instance, _extract_prompt(args, kwargs), self._config)
         return await wrapped(*args, **kwargs)
 
 
 class _ClientConnectWrapper:
-    """Records initial prompt from connect() for the first receive_response() span."""
+    """Adds the tracing hooks for this connection and records its initial prompt."""
 
-    def __init__(self, tracer: trace_api.Tracer) -> None:
+    def __init__(self, tracer: trace_api.Tracer, config: TraceConfig) -> None:
         self._tracer = tracer
+        self._config = config
 
     async def __call__(
         self,
@@ -1304,11 +1448,24 @@ class _ClientConnectWrapper:
         kwargs: Mapping[str, Any],
     ) -> Any:
         prompt = _extract_prompt(args, kwargs)
+        # A new connection starts over: prompts sent before it belong to no response.
+        _take_pending_prompts(instance)
         if prompt is not None:
-            setattr(instance, _OINFERENCE_LAST_PROMPT, prompt)
-        delegating_tracker = _get_or_create_delegating_tracker(instance)
-        _ensure_client_hooks(instance, delegating_tracker)
-        return await wrapped(*args, **kwargs)
+            _record_prompt(instance, prompt, self._config)
+        options = getattr(instance, "options", None)
+        merged = None
+        if not isinstance(prompt, AsyncIterable) or _keeps_input_open(options):
+            merged = _merge_hooks(options, _get_or_create_delegating_tracker(instance))
+        setattr(instance, _OINFERENCE_HOOKS_INJECTED, merged is not None)
+        if merged is None:
+            return await wrapped(*args, **kwargs)
+        # The SDK reads options only while connecting. Hand the caller's object back
+        # afterwards so changes made to it before the next connect() take effect.
+        setattr(instance, "options", merged)
+        try:
+            return await wrapped(*args, **kwargs)
+        finally:
+            setattr(instance, "options", options)
 
 
 class _ClientReceiveResponseWrapper:
@@ -1325,24 +1482,29 @@ class _ClientReceiveResponseWrapper:
         kwargs: Mapping[str, Any],
     ) -> AsyncIterator["Message"]:
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+            # This turn's prompts must not surface on the next traced turn.
+            _take_pending_prompts(instance)
             async for message in wrapped(*args, **kwargs):
                 yield message
             return
 
-        prompt = getattr(instance, _OINFERENCE_LAST_PROMPT, None)
-
-        span = self._tracer.start_span(
-            "ClaudeAgentSDK.ClaudeSDKClient.receive_response",
-            attributes=dict(
-                [
-                    (OPENINFERENCE_SPAN_KIND, AGENT),
-                    (LLM_SYSTEM, LLM_SYSTEM_ANTHROPIC),
-                    (LLM_PROVIDER, LLM_PROVIDER_ANTHROPIC),
-                    *_format_prompt_attributes(prompt).items(),
-                ]
-                + list(get_attributes_from_context())
-            ),
-        )
+        # The prompts sent since the last response was read, each masked at least as
+        # much as the scope it was sent in.
+        pending_prompts = _take_pending_prompts(instance)
+        hidden_fields = frozenset().union(*(hidden for _, hidden in pending_prompts))
+        with using_trace_config(**dict.fromkeys(hidden_fields, True)):
+            span = self._tracer.start_span(
+                "ClaudeAgentSDK.ClaudeSDKClient.receive_response",
+                attributes=dict(
+                    [
+                        (OPENINFERENCE_SPAN_KIND, AGENT),
+                        (LLM_SYSTEM, LLM_SYSTEM_ANTHROPIC),
+                        (LLM_PROVIDER, LLM_PROVIDER_ANTHROPIC),
+                        *_format_pending_prompt_attributes(pending_prompts).items(),
+                    ]
+                    + list(get_attributes_from_context())
+                ),
+            )
         ctx = trace_api.set_span_in_context(span)
         token = context_api.attach(ctx)
 
@@ -1363,7 +1525,7 @@ class _ClientReceiveResponseWrapper:
 
         delegating_tracker = _get_or_create_delegating_tracker(instance)
 
-        hooks_injected = _ensure_client_hooks(instance, delegating_tracker)
+        hooks_injected = bool(getattr(instance, _OINFERENCE_HOOKS_INJECTED, False))
         if hooks_injected:
             delegating_tracker.set_delegate(tool_tracker)
 
@@ -1372,6 +1534,7 @@ class _ClientReceiveResponseWrapper:
         try:
             async for message in wrapped(*args, **kwargs):
                 parent_tool_use_id = _get_field(message, "parent_tool_use_id")
+                subagent_tracker.end_finished(message)
                 if subagent_tracker.process_message(message):
                     _update_tool_spans_from_messages(
                         message,
@@ -1382,7 +1545,7 @@ class _ClientReceiveResponseWrapper:
                     continue
                 turn_usage.add(message)
                 subagent_tracker.set_cli_version(turn_usage.cli_version)
-                overrides = turn_usage.attributes() if turn_usage.should_use_turn_usage() else None
+                overrides = turn_usage.overrides_for(message)
                 has_error = _process_message(message, span, turn_usage=overrides) or has_error
                 _update_tool_spans_from_messages(
                     message,

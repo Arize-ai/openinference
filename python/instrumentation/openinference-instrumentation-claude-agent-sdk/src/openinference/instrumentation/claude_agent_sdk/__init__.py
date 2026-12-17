@@ -67,10 +67,12 @@ class ClaudeAgentSDKInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-
             method_wrappers.update(
                 {
                     "claude_agent_sdk.client:ClaudeSDKClient.connect": _ClientConnectWrapper(
-                        tracer=self._tracer  # type: ignore[arg-type,unused-ignore]
+                        tracer=self._tracer,  # type: ignore[arg-type,unused-ignore]
+                        config=config,
                     ),
                     "claude_agent_sdk.client:ClaudeSDKClient.query": _ClientQueryWrapper(
-                        tracer=self._tracer  # type: ignore[arg-type,unused-ignore]
+                        tracer=self._tracer,  # type: ignore[arg-type,unused-ignore]
+                        config=config,
                     ),
                     "claude_agent_sdk.client:ClaudeSDKClient.receive_response": (
                         _ClientReceiveResponseWrapper(tracer=self._tracer)  # type: ignore[arg-type,unused-ignore]
