@@ -230,6 +230,10 @@ def _function_response_event(
     )
 
 
+# Session state can hold credentials, so it is left out of output.value.
+_EVENT_OUTPUT_EXCLUDE: Any = {"actions": {"state_delta", "requested_auth_configs"}}
+
+
 async def _event_stream(events: list[Event]) -> AsyncGenerator[Event, None]:
     for event in events:
         yield event
@@ -268,7 +272,7 @@ async def test_runner_run_async_keeps_content_output_after_state_delta_final_eve
     [span] = in_memory_span_exporter.get_finished_spans()
     assert span.attributes
     assert span.attributes[SpanAttributes.OUTPUT_VALUE] == content_event.model_dump_json(
-        exclude_none=True
+        exclude_none=True, exclude=_EVENT_OUTPUT_EXCLUDE
     )
 
 
@@ -525,7 +529,7 @@ async def test_base_agent_run_async_keeps_content_output_after_state_delta_final
     [span] = in_memory_span_exporter.get_finished_spans()
     assert span.attributes
     assert span.attributes[SpanAttributes.OUTPUT_VALUE] == content_event.model_dump_json(
-        exclude_none=True
+        exclude_none=True, exclude=_EVENT_OUTPUT_EXCLUDE
     )
 
 
@@ -566,7 +570,7 @@ async def test_base_agent_run_async_captures_escalation_output_and_description(
     assert span.attributes["gen_ai.agent.description"] == ("Approves a response and ends the loop.")
     assert span.attributes[SpanAttributes.OUTPUT_MIME_TYPE] == "application/json"
     assert span.attributes[SpanAttributes.OUTPUT_VALUE] == escalation_event.model_dump_json(
-        exclude_none=True
+        exclude_none=True, exclude=_EVENT_OUTPUT_EXCLUDE
     )
 
 
