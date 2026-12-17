@@ -448,12 +448,9 @@ def _get_output_messages(attributes: Mapping[str, AttributeValue]) -> List[Dict[
     if messages:
         return messages
     choices = _get_choice_texts(attributes)
+    finish_reason = _get_default_output_finish_reason(attributes)
     return [
-        _build_text_message(
-            GenAIRoleValues.ASSISTANT.value,
-            choice,
-            finish_reason=_get_default_output_finish_reason(attributes),
-        )
+        _build_text_message(GenAIRoleValues.ASSISTANT.value, choice, finish_reason=finish_reason)
         for choice in choices
     ]
 

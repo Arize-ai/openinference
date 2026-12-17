@@ -78,7 +78,17 @@ Support for the image and document settings differs by SDK: Python enforces the 
 blob uploader; JavaScript enforces the size limit and redacts oversized images to `"__REDACTED__"`; Java and Go apply
 the hide flags only.
 
+## Error Text
+
+Error messages often quote the input or output that caused them. When `OPENINFERENCE_HIDE_INPUTS` or
+`OPENINFERENCE_HIDE_OUTPUTS` is true, the span status description and the `exception.message` of an `exception`
+event are replaced with `"__REDACTED__"`, and `exception.stacktrace` keeps only the stack frames. Only the Python SDK
+supports this today.
+
 ## Feedback
 
 [Annotation and evaluation](../feedback/annotations.md#encoding-and-privacy) explanations and metadata can contain
-sensitive data and MUST follow the same masking and access policies as other span content.
+sensitive data and MUST follow the same masking and access policies as other span content. When
+`OPENINFERENCE_HIDE_INPUTS` or `OPENINFERENCE_HIDE_OUTPUTS` is true, the `explanation` and `metadata` of every
+annotation and evaluation, at span, trace and session scope, are replaced with `"__REDACTED__"`. Only the Python SDK
+supports this today.
