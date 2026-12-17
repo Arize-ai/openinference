@@ -77,7 +77,6 @@ TRIAGE_LABEL_PATTERN = re.compile(
     r"bug|enhancement|documentation|cleanup|question|examples|security|new instrumentation"
     r"|instrumentation(: .+)?|language: (python|js|java)|c/[a-z-]+|size:[SML]"
 )
-CANDIDATE_SIZE_LABELS = {"size:S", "size:M"}
 PRIORITY_LABELS = {"high": "priority: high", "medium": "priority: medium", "low": "priority: low"}
 PRIORITY_LEVELS = (*PRIORITY_LABELS, "none")
 # A priority graded while the reporter still owes facts would stick, since a rerun keeps any
@@ -841,8 +840,6 @@ def find_candidate_problem(
     for label_name, reason in NOT_READY_LABELS.items():
         if label_name in label_names:
             return reason
-    if not label_names & CANDIDATE_SIZE_LABELS:
-        return "it has no size label"
     language_labels = {label for label in label_names if label.startswith("language: ")}
     if not language_labels or not language_labels <= FACTORY_LANGUAGE_LABELS:
         return "the factory takes Python and TypeScript issues only"
