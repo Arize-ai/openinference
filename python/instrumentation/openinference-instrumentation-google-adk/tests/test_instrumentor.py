@@ -1,4 +1,5 @@
 # ruff: noqa: E501
+import asyncio
 import base64
 import json
 from collections import defaultdict
@@ -270,6 +271,59 @@ async def test_runner_run_async_keeps_content_output_after_state_delta_final_eve
     assert span.attributes[SpanAttributes.OUTPUT_VALUE] == content_event.model_dump_json(
         exclude_none=True
     )
+
+
+async def test_break_on_final_response_does_not_leak_into_the_next_run(
+    instrument: Any,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    class _StubLlm(BaseLlm):
+        model: str = "stub"
+
+        async def generate_content_async(
+            self, llm_request: LlmRequest, stream: bool = False
+        ) -> AsyncGenerator[LlmResponse, None]:
+            yield LlmResponse(
+                content=types.Content(role="model", parts=[types.Part(text="answer")])
+            )
+
+    app_name = f"app{token_hex(4)}"
+    runner = InMemoryRunner(
+        agent=Agent(name=f"_{token_hex(4)}", model=_StubLlm(), instruction="Answer."),
+        app_name=app_name,
+    )
+    for user_id, session_id in (("alice", "session-a"), ("bob", "session-b")):
+        await runner.session_service.create_session(
+            app_name=app_name, user_id=user_id, session_id=session_id
+        )
+        async for event in runner.run_async(
+            user_id=user_id,
+            session_id=session_id,
+            new_message=types.Content(role="user", parts=[types.Part(text="hi")]),
+        ):
+            if event.is_final_response():
+                break  # without aclose(), as applications often do
+        assert trace_api.get_current_span() is trace_api.INVALID_SPAN
+
+    invocation_name = f"invocation [{app_name}]"
+    for _ in range(100):  # let the async-generator finalizer run ``aclose()``
+        spans = in_memory_span_exporter.get_finished_spans()
+        if sum(span.name == invocation_name for span in spans) == 2:
+            break
+        await asyncio.sleep(0)
+
+    first, second = sorted(
+        (span for span in spans if span.name == invocation_name),
+        key=lambda span: span.start_time or 0,
+    )
+    assert second.parent is None, "the second run must not nest under the first"
+    assert second.context.trace_id != first.context.trace_id
+    second_run = [span for span in spans if span.context.trace_id == second.context.trace_id]
+    assert {span.name for span in second_run} >= {f"invocation [{app_name}]", "call_llm"}
+    for span in second_run:
+        assert span.attributes is not None
+        assert span.attributes[SpanAttributes.SESSION_ID] == "session-b", span.name
+        assert span.attributes[SpanAttributes.USER_ID] == "bob", span.name
 
 
 def test_trace_tool_call_marks_span_error_on_raised_exception(
