@@ -485,8 +485,45 @@ def test_llm_span_output_keeps_every_text_part(
     spans = in_memory_span_exporter.get_finished_spans()
     llm_span = get_span_by_kind(spans, OpenInferenceSpanKindValues.LLM.value)
     llm_attrs = dict(cast(Mapping[str, AttributeValue], llm_span.attributes))
-    output_content_key = (
-        f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"
+    question = "What colour is the grass?"
+    assert llm_attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
+    assert llm_attrs.pop(SpanAttributes.INPUT_VALUE) == question
+    assert llm_attrs.pop(f"{LLM_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_ROLE}") == "user"
+    input_content_prefix = f"{LLM_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENTS}.0."
+    assert (
+        llm_attrs.pop(f"{input_content_prefix}{MessageContentAttributes.MESSAGE_CONTENT_TYPE}")
+        == "text"
     )
-    assert llm_attrs[output_content_key] == result.output
-    assert llm_attrs[SpanAttributes.OUTPUT_VALUE] == result.output
+    assert (
+        llm_attrs.pop(f"{input_content_prefix}{MessageContentAttributes.MESSAGE_CONTENT_TEXT}")
+        == question
+    )
+    # One role and one content for the output message: no part is recorded separately.
+    output_message_attrs = {
+        key: llm_attrs.pop(key)
+        for key in list(llm_attrs)
+        if key.startswith(f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.")
+    }
+    assert output_message_attrs == {
+        f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_ROLE}": "assistant",
+        f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}": (
+            result.output
+        ),
+    }
+    assert llm_attrs.pop(SpanAttributes.OUTPUT_VALUE) == result.output
+    assert llm_attrs.pop(LLM_MODEL_NAME) == "function:respond:"
+    for key in (
+        SpanAttributes.LLM_TOKEN_COUNT_PROMPT,
+        SpanAttributes.LLM_TOKEN_COUNT_COMPLETION,
+        SpanAttributes.LLM_TOKEN_COUNT_TOTAL,
+    ):
+        assert isinstance(llm_attrs.pop(key), int)
+    for key in (LLM_PROVIDER, LLM_SYSTEM):
+        assert llm_attrs.pop(key, "function") == "function"
+    assert llm_attrs.pop(SpanAttributes.SESSION_ID) == llm_attrs["gen_ai.conversation.id"]
+    # Only pydantic-ai's own attributes are left.
+    assert [
+        key
+        for key in llm_attrs
+        if not key.startswith(("gen_ai.", "logfire.")) and key != "model_request_parameters"
+    ] == []
