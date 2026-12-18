@@ -44,7 +44,6 @@ from pipecat.transports.base_output import BaseOutputTransport
 
 from ._attributes import (  # noqa: F401
     detect_service_type,
-    detect_service_type_from_class_string,
     extract_attributes_from_frame,
     extract_service_attributes,
 )
@@ -450,23 +449,13 @@ class OpenInferenceObserver(TurnTrackingObserver):
 
                 # Metrics
                 elif isinstance(frame, MetricsFrame):
-                    # Ensure this metrics frame is in reference to this service.
-                    # Pipecat identifies the originating processor by its
-                    # configured name, which is the class name only by
-                    # default; a service given a custom name (e.g.
-                    # OpenAILLMService(name="dialogue")) reports that name,
-                    # so attribute by name when one is available and fall
-                    # back to inferring the service type from the processor
-                    # string otherwise. Metrics forwarded from another
-                    # processor carry that processor's name and are dropped.
+                    # MetricsData.processor is the originating processor's
+                    # name (the configured name, e.g. "dialogue", or the
+                    # default "<Class>#<N>"), so metrics forwarded from
+                    # another processor don't match this service's name.
                     processor = frame_attrs.get("metrics.processor")
-                    if processor is not None:
-                        service_name = getattr(service, "name", None)
-                        if isinstance(service_name, str) and service_name:
-                            if processor != service_name:
-                                return
-                        elif detect_service_type_from_class_string(processor) != service_type:
-                            return
+                    if processor is not None and processor != service.name:
+                        return
 
                     for key, value in frame_attrs.items():
                         self._log_debug(f"setting span attribute - {key} : {value}")

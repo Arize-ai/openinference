@@ -362,7 +362,7 @@ class TestMetricsHandling:
         # Send metrics
         token_usage = LLMTokenUsage(prompt_tokens=10, completion_tokens=20, total_tokens=30)
         metrics_data = LLMUsageMetricsData(
-            processor="TestLLMService", model="gpt-4", value=token_usage
+            processor="TestLLMService#0", model="gpt-4", value=token_usage
         )
         metrics_frame = MetricsFrame(data=[metrics_data])
         await observer.on_push_frame(
@@ -392,7 +392,7 @@ class TestMetricsHandling:
 
         # Send processing time metrics
         processing_metrics = ProcessingMetricsData(
-            processor="TestSTTService",
+            processor="TestSTTService#0",
             model="nova-2",
             value=1.5,  # 1.5 seconds
         )
