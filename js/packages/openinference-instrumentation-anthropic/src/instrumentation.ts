@@ -38,6 +38,7 @@ import {
   isRecord,
   isString,
   OITracer,
+  safelyJSONParse,
   safelyJSONStringify,
 } from "@arizeai/openinference-core";
 import {
@@ -1256,7 +1257,8 @@ function createServerSentEventParser(onEvent: (event: string | null, data: strin
   let event: string | null = null;
   let data: string[] = [];
   const dispatch = () => {
-    if (data.length > 0) {
+    // A named event is dispatched even without data, as the SDK does.
+    if (event !== null || data.length > 0) {
       onEvent(event, data.join("\n"));
     }
     event = null;
@@ -1308,19 +1310,6 @@ function createServerSentEventParser(onEvent: (event: string | null, data: strin
 }
 
 /**
- * Parses JSON without throwing.
- * @param text - the JSON text
- * @returns the parsed value, or undefined when the text is not valid JSON
- */
-function safelyJSONParse(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-}
-
-/**
  * Whether the data of a message stream event parsed into an event object.
  * The event types are not checked one by one: the stream state ignores types
  * it does not know, as the SDK's own accumulator does.
@@ -1349,9 +1338,10 @@ function createStreamEventError({
   headers: Headers;
   APIError: typeof Anthropic.APIError | undefined;
 }): Error {
-  const body = safelyJSONParse(data) ?? data;
+  const body: unknown = safelyJSONParse(data) ?? data;
   if (typeof APIError === "function") {
-    return new APIError(undefined, Object(body), undefined, headers);
+    // An empty body stays falsy so the message matches the SDK's error.
+    return new APIError(undefined, body === "" ? undefined : Object(body), undefined, headers);
   }
   return new Error(JSON.stringify(body));
 }
