@@ -160,6 +160,29 @@ async def test_dropped_generator_ends_span_without_waiting_for_gc(
     assert _otel_context_errors(caplog) == []
 
 
+@pytest.mark.parametrize("span_name", list(_INSTRUMENT))
+async def test_break_without_aclose_leaves_caller_context_unchanged(
+    span_name: str,
+    tracer_provider: trace_api.TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    tracer = tracer_provider.get_tracer(__name__)
+    for _ in range(2):
+        async for _ in _INSTRUMENT[span_name](tracer, _Stream()):
+            break  # no aclose(), as when an application stops on the final response
+        assert trace_api.get_current_span() is trace_api.INVALID_SPAN
+        assert get_current_session_id() is None
+        for _ in range(5):
+            await asyncio.sleep(0)  # let the async-generator finalizer run ``aclose()``
+
+    first, second = sorted(
+        in_memory_span_exporter.get_finished_spans(), key=lambda span: span.start_time or 0
+    )
+    assert second.name == span_name
+    assert second.parent is None, "the second run must not nest under the first"
+    assert second.context.trace_id != first.context.trace_id
+
+
 class _ContextAttachingStream(_Stream):
     """Attaches a context across each ``yield``, like ADK's ``_with_caller_context``."""
 
@@ -254,18 +277,42 @@ async def test_aclose_before_iteration_only_closes_adk_generator(
     assert in_memory_span_exporter.get_finished_spans() == ()
 
 
+class _ContextRecordingStream(_Stream):
+    """Records the span, user and session that ADK's generator runs under at each step."""
+
+    def __init__(self, count: int = 3) -> None:
+        super().__init__(count)
+        self.contexts: list[tuple[Any, Any, Any]] = []
+
+    async def __call__(self, *args: Any, **kwargs: Any) -> AsyncGenerator[Event, None]:
+        try:
+            for index in range(self.count):
+                self.contexts.append(
+                    (
+                        getattr(trace_api.get_current_span(), "name", None),
+                        get_current_user_id(),
+                        get_current_session_id(),
+                    )
+                )
+                yield _event(f"event {index}")
+        finally:
+            self.closed = True
+
+
 async def test_exhausted_generator_records_output_and_ok_status(
     tracer_provider: trace_api.TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
-    generator = _instrument_runner(tracer_provider.get_tracer(__name__), _Stream(count=2))
+    stream = _ContextRecordingStream(count=2)
+    generator = _instrument_runner(tracer_provider.get_tracer(__name__), stream)
     seen = []
     async for event in generator:
         seen.append(event)
-        assert trace_api.get_current_span().name == "invocation [test-app]"  # type: ignore[attr-defined]
-        assert get_current_user_id() == "test-user"
-        assert get_current_session_id() == "test-session"
+        # The caller handles each event in its own context, as with ADK's own spans.
+        assert trace_api.get_current_span() is trace_api.INVALID_SPAN
+        assert get_current_session_id() is None
 
+    assert stream.contexts == [("invocation [test-app]", "test-user", "test-session")] * 2
     assert len(seen) == 2
     [span] = in_memory_span_exporter.get_finished_spans()
     assert span.status.status_code is StatusCode.OK
