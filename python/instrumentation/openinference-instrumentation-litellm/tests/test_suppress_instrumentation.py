@@ -1,8 +1,8 @@
-from typing import Any, Iterator
+from typing import Iterator
 
 import litellm
 import pytest
-from litellm.types.utils import EmbeddingResponse, ImageObject, ImageResponse
+from litellm.types.utils import EmbeddingResponse, ImageResponse
 from opentelemetry import context as context_api
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -43,16 +43,12 @@ async def test_aimage_generation_returns_the_response_when_suppressed(
     in_memory_span_exporter: InMemorySpanExporter,
     suppressed: None,
 ) -> None:
-    original = LiteLLMInstrumentor.original_litellm_funcs["aimage_generation"]
-    image_response = ImageResponse(data=[ImageObject(url="https://example.com/cat.png")])
-
-    async def mock_aimage_generation(*args: Any, **kwargs: Any) -> ImageResponse:
-        return image_response
-
-    LiteLLMInstrumentor.original_litellm_funcs["aimage_generation"] = mock_aimage_generation
-    try:
-        response = await litellm.aimage_generation(model="dall-e-3", prompt="a cat")
-    finally:
-        LiteLLMInstrumentor.original_litellm_funcs["aimage_generation"] = original
-    assert response is image_response
+    response = await litellm.aimage_generation(
+        model="openai/dall-e-3",
+        prompt="a cat",
+        mock_response="https://example.com/cat.png",
+    )
+    assert isinstance(response, ImageResponse)
+    assert response.data is not None
+    assert response.data[0].url == "https://example.com/cat.png"
     assert in_memory_span_exporter.get_finished_spans() == ()
