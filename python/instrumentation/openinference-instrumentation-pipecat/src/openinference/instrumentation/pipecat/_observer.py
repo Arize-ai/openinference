@@ -44,7 +44,6 @@ from pipecat.transports.base_output import BaseOutputTransport
 
 from ._attributes import (  # noqa: F401
     detect_service_type,
-    detect_service_type_from_class_string,
     extract_attributes_from_frame,
     extract_service_attributes,
 )
@@ -450,13 +449,13 @@ class OpenInferenceObserver(TurnTrackingObserver):
 
                 # Metrics
                 elif isinstance(frame, MetricsFrame):
-                    for key, value in frame_attrs.items():
-                        # ensure this metrics frame is in reference to this service
-                        if (
-                            "metrics.processor" == key
-                            and detect_service_type_from_class_string(value) != service_type
-                        ):
-                            return
+                    # MetricsData.processor is the originating processor's
+                    # name (the configured name, e.g. "dialogue", or the
+                    # default "<Class>#<N>"), so metrics forwarded from
+                    # another processor don't match this service's name.
+                    processor = frame_attrs.get("metrics.processor")
+                    if processor is not None and processor != service.name:
+                        return
 
                     for key, value in frame_attrs.items():
                         self._log_debug(f"setting span attribute - {key} : {value}")
