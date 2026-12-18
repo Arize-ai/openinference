@@ -2,6 +2,7 @@ import json
 from abc import ABC
 from copy import copy, deepcopy
 from enum import Enum
+from functools import wraps
 from importlib import import_module
 from inspect import signature
 from logging import getLogger
@@ -244,6 +245,13 @@ class DSPyInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
             args=(_AsyncToolCallWrapper(self._tracer),),  # type: ignore[arg-type]
         )
 
+        self._wrap_object(
+            module="dspy.utils.parallelizer",
+            name="ParallelExecutor.execute",
+            factory=CopyableFunctionWrapper,
+            args=(_ParallelExecutorExecuteWrapper(),),
+        )
+
     def _uninstrument(self, **kwargs: Any) -> None:
         # Handle case where _uninstrument is called on fresh instance
         if not hasattr(self, "_originals"):
@@ -304,6 +312,52 @@ class _WithTracer(ABC):
     def __init__(self, tracer: trace_api.Tracer, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._tracer = tracer
+
+
+class _ParallelExecutorExecuteWrapper:
+    """
+    Propagates the caller's OpenTelemetry Context into DSPy's ParallelExecutor worker threads
+    without overwriting DSPy's own per-task contextvars or thread-local settings.
+    """
+
+    def __call__(
+        self,
+        wrapped: Callable[..., Any],
+        instance: Any,
+        args: Tuple[Any, ...],
+        kwargs: Mapping[str, Any],
+    ) -> Any:
+        wrapped_args = args
+        wrapped_kwargs: Mapping[str, Any] = kwargs
+        try:
+            caller_context = context_api.get_current()
+            if args and callable(args[0]):
+                wrapped_args = (_wrap_with_otel_context(args[0], caller_context), *args[1:])
+            elif "function" in kwargs and callable(kwargs["function"]):
+                wrapped_kwargs = {
+                    **kwargs,
+                    "function": _wrap_with_otel_context(kwargs["function"], caller_context),
+                }
+        except Exception:
+            logger.exception("Failed to propagate OpenTelemetry context into ParallelExecutor")
+            wrapped_args = args
+            wrapped_kwargs = kwargs
+        return wrapped(*wrapped_args, **wrapped_kwargs)
+
+
+def _wrap_with_otel_context(
+    function: Callable[..., Any],
+    caller_context: context_api.Context,
+) -> Callable[..., Any]:
+    @wraps(function)
+    def _run_in_context(*args: Any, **kwargs: Any) -> Any:
+        token = context_api.attach(caller_context)
+        try:
+            return function(*args, **kwargs)
+        finally:
+            context_api.detach(token)
+
+    return _run_in_context
 
 
 class _LMCallWrapper(_WithTracer):
