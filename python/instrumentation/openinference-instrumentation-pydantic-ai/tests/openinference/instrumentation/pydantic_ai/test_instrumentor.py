@@ -458,3 +458,35 @@ def test_llm_span_token_count_details(
     assert SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ not in agent_attrs
     assert SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE not in agent_attrs
     assert SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING not in agent_attrs
+
+
+def test_llm_span_output_keeps_every_text_part(
+    in_memory_span_exporter: InMemorySpanExporter, tracer_provider: TracerProvider
+) -> None:
+    """A response whose text is split over several parts (as Anthropic returns it with citations)
+    is recorded whole, the way pydantic-ai returns it to the caller."""
+    trace.set_tracer_provider(tracer_provider)
+
+    def respond(messages: List[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(
+            parts=[
+                TextPart("According to the document, "),
+                TextPart("the grass is green"),
+                TextPart("."),
+            ]
+        )
+
+    agent = Agent(FunctionModel(respond))
+    agent.instrument = InstrumentationSettings()
+
+    result = agent.run_sync("What colour is the grass?")
+    assert result.output == "According to the document, the grass is green."
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    llm_span = get_span_by_kind(spans, OpenInferenceSpanKindValues.LLM.value)
+    llm_attrs = dict(cast(Mapping[str, AttributeValue], llm_span.attributes))
+    output_content_key = (
+        f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"
+    )
+    assert llm_attrs[output_content_key] == result.output
+    assert llm_attrs[SpanAttributes.OUTPUT_VALUE] == result.output
