@@ -284,6 +284,23 @@ describe("AnthropicInstrumentation - other Messages methods", () => {
       expect(llm.attributes[outputText]).toBe("It is");
     });
 
+    it("records an error event without data in a streamed turn as the SDK throws it", async () => {
+      const thread = createThread(async () =>
+        sseResponse(`${toSSE(sunnyEvents.slice(0, 3))}event: error\n\n`),
+      );
+
+      const error: unknown = await thread
+        .stream(request.messages)
+        .finalMessage()
+        .catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(Anthropic.APIError);
+
+      await waitForSpans(1);
+      const llm = getLLMSpan();
+      expect(llm.status.code).toBe(SpanStatusCode.ERROR);
+      expect(llm.status.message).toBe(error instanceof Error ? error.message : undefined);
+    });
+
     it("ignores an unterminated event at the end of a streamed turn, as the SDK does", async () => {
       const error = { type: "error", error: { type: "overloaded_error", message: "Overloaded" } };
       const thread = createThread(async () =>
