@@ -21,6 +21,7 @@ from typing import (
 import grpc
 import pytest
 from google.auth.api_key import Credentials
+from google.cloud import aiplatform_v1, aiplatform_v1beta1
 from google.cloud.aiplatform_v1 import (
     Candidate,
     Content,
@@ -46,7 +47,11 @@ from opentelemetry.util.types import AttributeValue
 
 from openinference.instrumentation import REDACTED_VALUE, TraceConfig, using_attributes
 from openinference.instrumentation.vertexai import VertexAIInstrumentor
-from openinference.instrumentation.vertexai._wrapper import _role, _update_span
+from openinference.instrumentation.vertexai._wrapper import (
+    _get_tool_attributes,
+    _role,
+    _update_span,
+)
 from openinference.semconv.trace import (
     EmbeddingAttributes,
     ImageAttributes,
@@ -57,6 +62,7 @@ from openinference.semconv.trace import (
     OpenInferenceMimeTypeValues,
     OpenInferenceSpanKindValues,
     SpanAttributes,
+    ToolAttributes,
     ToolCallAttributes,
 )
 
@@ -131,6 +137,7 @@ async def test_instrumentor(
         assert attributes.pop(LLM_FINISH_REASON, None) == "STOP"
     assert attributes.pop(LLM_PROVIDER, None) == OpenInferenceLLMProviderValues.GOOGLE.value
     assert attributes.pop(LLM_SYSTEM, None) == OpenInferenceLLMSystemValues.VERTEXAI.value
+    assert_tool_schemas(attributes)
     status = span.status
     if has_error:
         assert not status.is_ok
@@ -358,6 +365,8 @@ async def test_instrumentor_config_hiding_inputs(
     assert attributes.pop(LLM_FINISH_REASON, None) == "STOP"
     assert attributes.pop(LLM_PROVIDER, None) == OpenInferenceLLMProviderValues.GOOGLE.value
     assert attributes.pop(LLM_SYSTEM, None) == OpenInferenceLLMSystemValues.VERTEXAI.value
+    if not hide_inputs:
+        assert_tool_schemas(attributes)
     assert cast(str, attributes.pop(LLM_INVOCATION_PARAMETERS, None))
     usage_metadata = response.usage_metadata
     assert attributes.pop(LLM_TOKEN_COUNT_TOTAL, None) == usage_metadata.total_token_count
@@ -488,6 +497,7 @@ async def test_instrumentor_config_hiding_outputs(
     assert attributes.pop(LLM_FINISH_REASON, None) == "STOP"
     assert attributes.pop(LLM_PROVIDER, None) == OpenInferenceLLMProviderValues.GOOGLE.value
     assert attributes.pop(LLM_SYSTEM, None) == OpenInferenceLLMSystemValues.VERTEXAI.value
+    assert_tool_schemas(attributes)
     assert cast(str, attributes.pop(LLM_INVOCATION_PARAMETERS, None))
     usage_metadata = response.usage_metadata
     assert attributes.pop(LLM_TOKEN_COUNT_TOTAL, None) == usage_metadata.total_token_count
@@ -565,6 +575,147 @@ async def test_instrumentor_config_hiding_outputs(
         spans_by_id[span.context.span_id] = span
     for span in spans[1:]:
         assert is_descendant(span, spans[0], spans_by_id)
+
+
+def assert_tool_schemas(attributes: Dict[str, Any]) -> None:
+    # The mock request carries the single `get_current_weather` tool (see the `tool` fixture).
+    schema = attributes.pop(f"{LLM_TOOLS}.0.{TOOL_JSON_SCHEMA}", None)
+    assert isinstance(schema, str)
+    assert json.loads(schema) == {
+        "name": "get_current_weather",
+        "description": "Get the current weather in a given location",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "location": {
+                    "type": "STRING",
+                    "description": "The city and state, e.g. San Francisco, CA",
+                },
+                "unit": {"type": "STRING", "enum": ["celsius", "fahrenheit"]},
+            },
+            "required": ["location"],
+        },
+    }
+    assert not any(k.startswith(f"{LLM_TOOLS}.1.") for k in attributes)
+
+
+def assert_request_attributes(attributes: Dict[str, Any], request: Any) -> None:
+    # Pops the attributes common to the minimal single-message requests built by the tool tests.
+    assert attributes.pop(OPENINFERENCE_SPAN_KIND, None) == OpenInferenceSpanKindValues.LLM.value
+    assert attributes.pop(LLM_MODEL_NAME, None) == request.model
+    assert attributes.pop(LLM_PROVIDER, None) == OpenInferenceLLMProviderValues.GOOGLE.value
+    assert attributes.pop(LLM_SYSTEM, None) == OpenInferenceLLMSystemValues.VERTEXAI.value
+    assert isinstance(attributes.pop(INPUT_VALUE, None), str)
+    assert attributes.pop(INPUT_MIME_TYPE, None) == JSON
+    assert cast(str, attributes.pop(LLM_INVOCATION_PARAMETERS, None))
+    prefix = LLM_INPUT_MESSAGES
+    assert attributes.pop(message_role(prefix, 0), None) == "user"
+    assert attributes.pop(message_contents_text(prefix, 0, 0), None) == "hi"
+    assert isinstance(attributes.pop(OUTPUT_VALUE, None), str)
+    assert attributes.pop(OUTPUT_MIME_TYPE, None) == JSON
+
+
+@pytest.mark.parametrize("types", [aiplatform_v1, aiplatform_v1beta1])
+def test_instrumentor_function_declarations_and_builtin_tools(
+    types: Any,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    # Every function declaration gets its own llm.tools.N entry, across tools.
+    first = types.Tool(
+        dict(
+            function_declarations=[
+                types.FunctionDeclaration(
+                    dict(name="get_current_weather", description="Get the weather")
+                )
+            ]
+        )
+    )
+    second = types.Tool(
+        dict(
+            function_declarations=[
+                types.FunctionDeclaration(dict(name="get_time", description="Current time"))
+            ]
+        )
+    )
+    builtin = types.Tool(google_search_retrieval=types.GoogleSearchRetrieval())
+    request = types.GenerateContentRequest(
+        dict(
+            model="publishers/google/models/gemini-2.0-flash",
+            contents=[dict(role="user", parts=[dict(text="hi")])],
+            tools=[first, second, builtin],
+        )
+    )
+    transport_cls = types.services.prediction_service.transports.PredictionServiceGrpcTransport
+    response = types.GenerateContentResponse()
+    with patch_grpc_transport_generate_content(lambda *_, **__: response, transport_cls):
+        types.PredictionServiceClient(credentials=CREDENTIALS).generate_content(request)
+    span = next(s for s in in_memory_span_exporter.get_finished_spans() if s.name != "TEST")
+    attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
+    schemas = [
+        json.loads(cast(str, attributes.pop(f"{LLM_TOOLS}.{i}.{TOOL_JSON_SCHEMA}", None)))
+        for i in range(3)
+    ]
+    assert schemas[0] == {"name": "get_current_weather", "description": "Get the weather"}
+    assert schemas[1] == {"name": "get_time", "description": "Current time"}
+    # A tool without function declarations is recorded whole.
+    assert "googleSearchRetrieval" in schemas[2]
+    assert_request_attributes(attributes, request)
+    assert not attributes
+
+
+@pytest.mark.skipif(
+    "parameters_json_schema" not in FunctionDeclaration.pb().DESCRIPTOR.fields_by_name,
+    reason="FunctionDeclaration.parameters_json_schema is not available in this version",
+)
+def test_instrumentor_parameters_json_schema(
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer: Tracer,
+) -> None:
+    json_schema = {"type": "object", "properties": {"city": {"type": "string"}}}
+    declaration = FunctionDeclaration(
+        name="get_weather",
+        description="Weather",
+        parameters_json_schema=json_schema,
+    )
+    request = GenerateContentRequest(
+        dict(
+            model="publishers/google/models/gemini-2.0-flash",
+            contents=[dict(role="user", parts=[dict(text="hi")])],
+            tools=[Tool(function_declarations=[declaration])],
+        )
+    )
+    with ExitStack() as stack:
+        mock_generate_content(request, GenerateContentResponse(), False, stack, tracer)
+    span = next(s for s in in_memory_span_exporter.get_finished_spans() if s.name != "TEST")
+    attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
+    schema = json.loads(cast(str, attributes.pop(f"{LLM_TOOLS}.0.{TOOL_JSON_SCHEMA}", None)))
+    assert schema == {
+        "name": "get_weather",
+        "description": "Weather",
+        "parameters": json_schema,
+    }
+    assert_request_attributes(attributes, request)
+    assert not attributes
+
+
+def test_tool_attributes_with_proto_plus_before_1_24() -> None:
+    # proto-plus < 1.24 has including_default_value_fields, not
+    # always_print_fields_with_no_presence
+    class OldProtoPlusTool:
+        @staticmethod
+        def to_dict(
+            instance: Any,
+            *,
+            use_integers_for_enums: bool = True,
+            preserving_proto_field_name: bool = True,
+            including_default_value_fields: bool = True,
+        ) -> Dict[str, Any]:
+            assert not including_default_value_fields
+            return {"functionDeclarations": [{"name": "get_weather"}]}
+
+    assert dict(_get_tool_attributes([OldProtoPlusTool()])) == {
+        f"{LLM_TOOLS}.0.{TOOL_JSON_SCHEMA}": json.dumps({"name": "get_weather"}),
+    }
 
 
 async def mock_async_stream_generate_content(
@@ -1088,9 +1239,10 @@ class MockUnaryStreamCall(
 
 
 @contextmanager
-def patch_grpc_transport_generate_content(patch: Any) -> Iterator[None]:
+def patch_grpc_transport_generate_content(
+    patch: Any, cls: Any = PredictionServiceGrpcTransport
+) -> Iterator[None]:
     replacement = property(lambda *_, **__: patch)
-    cls = PredictionServiceGrpcTransport
     original = cls.generate_content
     setattr(cls, "generate_content", replacement)
     yield
@@ -1273,6 +1425,10 @@ EMBEDDING_TEXT = EmbeddingAttributes.EMBEDDING_TEXT
 EMBEDDING_VECTOR = EmbeddingAttributes.EMBEDDING_VECTOR
 IMAGE_URL = ImageAttributes.IMAGE_URL
 INPUT_MIME_TYPE = SpanAttributes.INPUT_MIME_TYPE
+LLM_TOOLS = SpanAttributes.LLM_TOOLS
+TOOL_JSON_SCHEMA = ToolAttributes.TOOL_JSON_SCHEMA
+
+
 INPUT_VALUE = SpanAttributes.INPUT_VALUE
 JSON = OpenInferenceMimeTypeValues.JSON.value
 LLM_INPUT_MESSAGES = SpanAttributes.LLM_INPUT_MESSAGES
