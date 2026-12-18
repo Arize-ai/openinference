@@ -28,6 +28,7 @@ class _ChunkAccumulator:
         self._usage: Any = None
         self._roles: Dict[int, str] = {}
         self._contents: Dict[int, List[str]] = defaultdict(list)
+        self._reasonings: Dict[int, List[str]] = defaultdict(list)
         self._finish_reasons: Dict[int, Optional[str]] = {}
         self._tool_calls: Dict[int, Dict[int, Dict[str, Any]]] = defaultdict(dict)
         self._completion: Optional[SimpleNamespace] = None
@@ -48,6 +49,8 @@ class _ChunkAccumulator:
                     self._roles[index] = role
                 if content := getattr(delta, "content", None):
                     self._contents[index].append(content)
+                if reasoning := getattr(delta, "reasoning", None):
+                    self._reasonings[index].append(reasoning)
                 for position, tool_call in enumerate(getattr(delta, "tool_calls", None) or ()):
                     tool_index = getattr(tool_call, "index", None)
                     if tool_index is None:
@@ -73,6 +76,7 @@ class _ChunkAccumulator:
         for index in sorted(
             self._roles.keys()
             | self._contents.keys()
+            | self._reasonings.keys()
             | self._finish_reasons.keys()
             | self._tool_calls.keys()
         ):
@@ -88,6 +92,7 @@ class _ChunkAccumulator:
             message = SimpleNamespace(
                 role=self._roles.get(index),
                 content="".join(self._contents.get(index, [])) or None,
+                reasoning="".join(self._reasonings.get(index, [])) or None,
                 function_call=None,
                 tool_calls=tool_calls or None,
             )
@@ -111,6 +116,7 @@ class _ChunkAccumulator:
                     key: value
                     for key, value in {
                         "role": choice.message.role,
+                        "reasoning": choice.message.reasoning,
                         "content": choice.message.content,
                         "tool_calls": [
                             {

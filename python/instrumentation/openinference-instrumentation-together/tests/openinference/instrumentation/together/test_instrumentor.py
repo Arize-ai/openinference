@@ -962,3 +962,140 @@ async def test_async_non_stream_cancellation_ends_span_error(
     event_attrs = dict(event.attributes or {})
     assert event_attrs["exception.type"] == "asyncio.exceptions.CancelledError"
     assert event_attrs["exception.message"] == "cancelled"
+
+
+_REASONING_MODEL = "deepseek-ai/DeepSeek-R1"
+_OUTPUT_MESSAGE = f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0"
+_CONTENTS = f"{_OUTPUT_MESSAGE}.{MessageAttributes.MESSAGE_CONTENTS}"
+_TYPE = MessageContentAttributes.MESSAGE_CONTENT_TYPE
+_TEXT = MessageContentAttributes.MESSAGE_CONTENT_TEXT
+
+
+def _reasoning_completion(content: Any) -> Response:
+    return Response(
+        status_code=200,
+        json={
+            "id": "chatcmpl-reasoning",
+            "object": "chat.completion",
+            "created": 1750000000,
+            "model": _REASONING_MODEL,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "reasoning": "The user wants 2 + 2. That is 4.",
+                        "content": content,
+                    },
+                    "finish_reason": "stop" if content else "length",
+                }
+            ],
+            "usage": {"prompt_tokens": 9, "completion_tokens": 14, "total_tokens": 23},
+        },
+    )
+
+
+def test_chat_records_reasoning_as_reasoning_content(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    with respx.mock(assert_all_called=True) as respx_mock:
+        respx_mock.post(path="/v1/chat/completions").mock(return_value=_reasoning_completion("4"))
+        Together().chat.completions.create(
+            model=_REASONING_MODEL,
+            messages=[{"role": "user", "content": "What is 2 + 2?"}],
+        )
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert attrs[f"{_OUTPUT_MESSAGE}.{MessageAttributes.MESSAGE_ROLE}"] == "assistant"
+    assert attrs[f"{_CONTENTS}.0.{_TYPE}"] == "reasoning"
+    assert attrs[f"{_CONTENTS}.0.{_TEXT}"] == "The user wants 2 + 2. That is 4."
+    assert attrs[f"{_CONTENTS}.1.{_TYPE}"] == "text"
+    assert attrs[f"{_CONTENTS}.1.{_TEXT}"] == "4"
+    # The answer is carried by the content blocks, not duplicated as message.content.
+    assert f"{_OUTPUT_MESSAGE}.{MessageAttributes.MESSAGE_CONTENT}" not in attrs
+
+
+def test_chat_records_reasoning_when_the_answer_was_cut_off(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    with respx.mock(assert_all_called=True) as respx_mock:
+        respx_mock.post(path="/v1/chat/completions").mock(return_value=_reasoning_completion(""))
+        Together().chat.completions.create(
+            model=_REASONING_MODEL,
+            messages=[{"role": "user", "content": "What is 2 + 2?"}],
+            max_tokens=14,
+        )
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert attrs[f"{_CONTENTS}.0.{_TYPE}"] == "reasoning"
+    assert attrs[f"{_CONTENTS}.0.{_TEXT}"] == "The user wants 2 + 2. That is 4."
+    assert f"{_CONTENTS}.1.{_TYPE}" not in attrs
+    assert f"{_OUTPUT_MESSAGE}.{MessageAttributes.MESSAGE_CONTENT}" not in attrs
+
+
+def _reasoning_stream_response() -> Response:
+    deltas = [
+        {"role": "assistant", "reasoning": "The user wants 2 + 2."},
+        {"reasoning": " That is 4."},
+        {"content": "4"},
+    ]
+    events = ""
+    for delta in deltas:
+        chunk = _chunk("")
+        chunk["model"] = _REASONING_MODEL
+        chunk["choices"][0]["text"] = delta.get("content", "")
+        chunk["choices"][0]["delta"] = {"token_id": 16, **delta}
+        events += f"data: {json.dumps(chunk)}\n\n"
+    events += "data: [DONE]\n\n"
+    return Response(
+        status_code=200,
+        headers={"content-type": "text/event-stream"},
+        content=events.encode(),
+    )
+
+
+def test_chat_stream_records_reasoning_as_reasoning_content(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    with respx.mock(assert_all_called=True) as respx_mock:
+        respx_mock.post(path="/v1/chat/completions").mock(return_value=_reasoning_stream_response())
+        stream = Together().chat.completions.create(
+            model=_REASONING_MODEL,
+            messages=[{"role": "user", "content": "What is 2 + 2?"}],
+            stream=True,
+        )
+        for _ in stream:
+            pass
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert attrs[f"{_CONTENTS}.0.{_TYPE}"] == "reasoning"
+    assert attrs[f"{_CONTENTS}.0.{_TEXT}"] == "The user wants 2 + 2. That is 4."
+    assert attrs[f"{_CONTENTS}.1.{_TYPE}"] == "text"
+    assert attrs[f"{_CONTENTS}.1.{_TEXT}"] == "4"
+    assert attrs[SpanAttributes.OUTPUT_VALUE] == "4"
+
+
+def test_trace_config_hide_output_text_masks_reasoning(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    instrumentor = TogetherInstrumentor()  # type: ignore[no-untyped-call, unused-ignore]
+    instrumentor.uninstrument()
+    instrumentor.instrument(
+        tracer_provider=tracer_provider, config=TraceConfig(hide_output_text=True)
+    )
+    with respx.mock(assert_all_called=True) as respx_mock:
+        respx_mock.post(path="/v1/chat/completions").mock(return_value=_reasoning_completion("4"))
+        Together().chat.completions.create(
+            model=_REASONING_MODEL,
+            messages=[{"role": "user", "content": "What is 2 + 2?"}],
+        )
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert attrs[f"{_CONTENTS}.0.{_TYPE}"] == "reasoning"
+    assert attrs[f"{_CONTENTS}.0.{_TEXT}"] == REDACTED_VALUE
+    assert attrs[f"{_CONTENTS}.1.{_TEXT}"] == REDACTED_VALUE
