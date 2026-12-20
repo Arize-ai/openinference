@@ -566,7 +566,10 @@ describe("OpenAIInstrumentation - Responses", () => {
       // Like the SDK, the stream waits on the server and then ends quietly once aborted
       const controller = mockStream(
         [{ type: "response.output_text.delta", delta: "I " }],
-        (signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve())),
+        (signal) =>
+          signal.aborted
+            ? Promise.resolve()
+            : new Promise((resolve) => signal.addEventListener("abort", () => resolve())),
       );
       for await (const _event of await createStream()) {
         controller.abort();

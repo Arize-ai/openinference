@@ -7,6 +7,8 @@ import type {
 
 import {
   generateTraceConfig,
+  isRecord,
+  isString,
   REDACTED_VALUE,
   type TraceConfigOptions,
 } from "@arizeai/openinference-core";
@@ -135,23 +137,42 @@ export function getCompletedImageEventAttributes(
 }
 
 /**
- * Serializes an Images response for output.value without its base64 images. They are
- * recorded on output.images.*, where base64ImageMaxLength applies to them.
+ * Returns true when a value is a `data:` URL (such as an inline base64 image).
+ *
+ * @param value - Candidate URL value from an Images response entry
+ * @returns Whether the value starts with the `data:` scheme
+ */
+function isDataURL(value: unknown): value is string {
+  return isString(value) && /^data:/i.test(value);
+}
+
+/**
+ * Serializes an Images response for `output.value` without inline image payloads (`b64_json`
+ * or `data:` URLs in `url`). They are recorded on `output.images.*`, where
+ * `base64ImageMaxLength` applies to them.
  *
  * A body that is not a JSON object, such as an HTML error page, is recorded as it is.
  *
  * Note: any other JSON object is assumed to be an ImagesResponse and is re-serialized with
- * `b64_json` removed from each `data` entry. That may be the wrong call for a body of another
- * shape, such as a gateway's error envelope: it is recorded as rebuilt rather than as sent,
- * and a `data` that is not an array throws, which the caller catches, so output.value is not
- * recorded at all.
+ * inline image fields removed from each `data` entry. That may be the wrong call for a body
+ * of another shape, such as a gateway's error envelope: it is recorded as rebuilt rather
+ * than as sent, and a `data` that is not an array throws, which the caller catches, so
+ * `output.value` is not recorded at all.
+ *
+ * @param response - The parsed Images API response
+ * @returns JSON string for `output.value`
  */
 export function stringifyImagesResponse(response: ImagesResponse): string {
-  const isObject = typeof response === "object" && response !== null && !Array.isArray(response);
-  if (!isObject) return JSON.stringify(response);
+  if (!isRecord(response)) return JSON.stringify(response);
   return JSON.stringify({
     ...response,
-    data: response.data?.map(({ b64_json: _b64Json, ...image }) => image),
+    data: response.data?.map(({ b64_json: _b64Json, ...image }) => {
+      if (isDataURL(image.url)) {
+        const { url: _url, ...imageWithoutDataURL } = image;
+        return imageWithoutDataURL;
+      }
+      return image;
+    }),
   });
 }
 

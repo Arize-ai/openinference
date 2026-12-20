@@ -44,6 +44,8 @@ import type { TraceConfigOptions } from "@arizeai/openinference-core";
 import {
   getInputAttributes,
   getOutputAttributes,
+  isPresent,
+  isRecord,
   OITracer,
   safelyJSONStringify,
 } from "@arizeai/openinference-core";
@@ -67,7 +69,6 @@ import {
   stringifyImagesResponse,
 } from "./imageAttributes";
 import {
-  consumeResponseStreamEvents,
   getResponsesInputMessagesAttributes,
   getResponsesOutputImageAttributes,
   getResponsesOutputMessagesAttributes,
@@ -423,21 +424,35 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
           ...args: Parameters<ChatCompletionCreateType>
         ) {
           const body = args[0];
-          const { messages: _messages, ...invocationParameters } = body;
           const span = instrumentation.oiTracer.startSpan(`OpenAI Chat Completions`, {
             kind: SpanKind.INTERNAL,
             attributes: {
               [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
-              [SemanticConventions.LLM_MODEL_NAME]: body.model,
-              [SemanticConventions.LLM_REQUEST_MODEL_NAME]: body.model,
-              [SemanticConventions.INPUT_VALUE]: JSON.stringify(body),
-              [SemanticConventions.INPUT_MIME_TYPE]: MimeType.JSON,
-              [SemanticConventions.LLM_INVOCATION_PARAMETERS]: JSON.stringify(invocationParameters),
               [SemanticConventions.LLM_SYSTEM]: LLMSystem.OPENAI,
               [SemanticConventions.LLM_PROVIDER]: getLLMProvider(this),
               ...getServerAttributes(this),
-              ...getLLMInputMessagesAttributes(body),
-              ...getLLMToolsJSONSchema(body),
+              ...safelyGetAttributes(() => {
+                const { messages: _messages, ...invocationParameters } = body;
+                const inputValue = safelyJSONStringify(body);
+                const invocationParametersJSON = safelyJSONStringify(invocationParameters);
+                return {
+                  [SemanticConventions.LLM_MODEL_NAME]: body.model,
+                  [SemanticConventions.LLM_REQUEST_MODEL_NAME]: body.model,
+                  ...(inputValue != null
+                    ? {
+                        [SemanticConventions.INPUT_VALUE]: inputValue,
+                        [SemanticConventions.INPUT_MIME_TYPE]: MimeType.JSON,
+                      }
+                    : {}),
+                  ...(invocationParametersJSON != null
+                    ? {
+                        [SemanticConventions.LLM_INVOCATION_PARAMETERS]: invocationParametersJSON,
+                      }
+                    : {}),
+                  ...safelyGetAttributes(() => getLLMInputMessagesAttributes(body)),
+                  ...safelyGetAttributes(() => getLLMToolsJSONSchema(body)),
+                };
+              }),
             },
           });
           const execContext = getExecContext(span);
@@ -462,26 +477,43 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
               | openai.Chat.Completions.ChatCompletion,
           ) => {
             if (isChatCompletionResponse(result)) {
-              // Record the results
-              span.setAttributes({
-                [SemanticConventions.OUTPUT_VALUE]: JSON.stringify(result),
-                [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
-                // Override the model from the value sent by the server
-                [SemanticConventions.LLM_MODEL_NAME]: result.model,
-                [SemanticConventions.LLM_RESPONSE_MODEL_NAME]: result.model,
-                ...getChatCompletionLLMOutputMessagesAttributes(result),
-                ...getChatCompletionFinishReasonAttributes(result),
-                ...getUsageAttributes(result),
-              });
+              // Record the results without letting malformed fields reject the caller's call.
+              span.setAttributes(
+                safelyGetAttributes(() => {
+                  const outputValue = safelyJSONStringify(result);
+                  return {
+                    ...(outputValue != null
+                      ? {
+                          [SemanticConventions.OUTPUT_VALUE]: outputValue,
+                          [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
+                        }
+                      : {}),
+                    // Override the model from the value sent by the server
+                    [SemanticConventions.LLM_MODEL_NAME]: result.model,
+                    [SemanticConventions.LLM_RESPONSE_MODEL_NAME]: result.model,
+                    ...safelyGetAttributes(() =>
+                      getChatCompletionLLMOutputMessagesAttributes(result),
+                    ),
+                    ...safelyGetAttributes(() => getChatCompletionFinishReasonAttributes(result)),
+                    ...safelyGetAttributes(() => getUsageAttributes(result)),
+                  };
+                }),
+              );
               span.setStatus({ code: SpanStatusCode.OK });
               span.end();
+            } else if (isStream<ChatCompletionChunk>(result)) {
+              // Observe the stream as the caller reads it rather than splitting via tee().
+              instrumentChatCompletionStream({ stream: result, span, recordError });
             } else {
-              // This is a streaming response
-              // handle the chunks and add them to the span
-              // First split the stream via tee
-              const [leftStream, rightStream] = result.tee();
-              void consumeChatCompletionStreamChunks(rightStream, span);
-              result = leftStream;
+              const outputValue = safelyJSONStringify(result);
+              if (outputValue != null) {
+                span.setAttributes({
+                  [SemanticConventions.OUTPUT_VALUE]: outputValue,
+                  [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
+                });
+              }
+              span.setStatus({ code: SpanStatusCode.OK });
+              span.end();
             }
 
             return result;
@@ -503,18 +535,27 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
       (original: CompletionsCreateType): any => {
         return function patchedCreate(this: unknown, ...args: Parameters<CompletionsCreateType>) {
           const body = args[0];
-          const { prompt: _prompt, ...invocationParameters } = body;
           const span = instrumentation.oiTracer.startSpan(`OpenAI Completions`, {
             kind: SpanKind.INTERNAL,
             attributes: {
               [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
-              [SemanticConventions.LLM_MODEL_NAME]: body.model,
-              [SemanticConventions.LLM_REQUEST_MODEL_NAME]: body.model,
-              [SemanticConventions.LLM_INVOCATION_PARAMETERS]: JSON.stringify(invocationParameters),
               [SemanticConventions.LLM_SYSTEM]: LLMSystem.OPENAI,
               [SemanticConventions.LLM_PROVIDER]: getLLMProvider(this),
               ...getServerAttributes(this),
-              ...getCompletionInputValueAndMimeType(body),
+              ...safelyGetAttributes(() => {
+                const { prompt: _prompt, ...invocationParameters } = body;
+                const invocationParametersJSON = safelyJSONStringify(invocationParameters);
+                return {
+                  [SemanticConventions.LLM_MODEL_NAME]: body.model,
+                  [SemanticConventions.LLM_REQUEST_MODEL_NAME]: body.model,
+                  ...(invocationParametersJSON != null
+                    ? {
+                        [SemanticConventions.LLM_INVOCATION_PARAMETERS]: invocationParametersJSON,
+                      }
+                    : {}),
+                  ...safelyGetAttributes(() => getCompletionInputValueAndMimeType(body)),
+                };
+              }),
             },
           });
           const execContext = getExecContext(span);
@@ -535,15 +576,24 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
           const wrappedPromiseThen = (result: Completion | Stream<Completion>) => {
             if (isCompletionResponse(result)) {
               // Record the results
-              span.setAttributes({
-                [SemanticConventions.OUTPUT_VALUE]: JSON.stringify(result),
-                [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
-                // Override the model from the value sent by the server
-                [SemanticConventions.LLM_MODEL_NAME]: result.model,
-                [SemanticConventions.LLM_RESPONSE_MODEL_NAME]: result.model,
-                ...getCompletionOutputValueAndMimeType(result),
-                ...getUsageAttributes(result),
-              });
+              span.setAttributes(
+                safelyGetAttributes(() => {
+                  const outputValue = safelyJSONStringify(result);
+                  return {
+                    ...(outputValue != null
+                      ? {
+                          [SemanticConventions.OUTPUT_VALUE]: outputValue,
+                          [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
+                        }
+                      : {}),
+                    // Override the model from the value sent by the server
+                    [SemanticConventions.LLM_MODEL_NAME]: result.model,
+                    [SemanticConventions.LLM_RESPONSE_MODEL_NAME]: result.model,
+                    ...safelyGetAttributes(() => getCompletionOutputValueAndMimeType(result)),
+                    ...safelyGetAttributes(() => getUsageAttributes(result)),
+                  };
+                }),
+              );
               span.setStatus({ code: SpanStatusCode.OK });
               span.end();
             }
@@ -568,19 +618,30 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
           ...args: Parameters<EmbeddingsCreateType>
         ) {
           const body = args[0];
-          const { input } = body;
-          const isStringInput = typeof input === "string";
           const span = instrumentation.oiTracer.startSpan(`OpenAI Embeddings`, {
             kind: SpanKind.INTERNAL,
             attributes: {
               [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.EMBEDDING,
-              [SemanticConventions.EMBEDDING_MODEL_NAME]: body.model,
-              [SemanticConventions.INPUT_VALUE]: isStringInput ? input : JSON.stringify(input),
-              [SemanticConventions.INPUT_MIME_TYPE]: isStringInput ? MimeType.TEXT : MimeType.JSON,
               [SemanticConventions.LLM_SYSTEM]: LLMSystem.OPENAI,
               [SemanticConventions.LLM_PROVIDER]: getLLMProvider(this),
               ...getServerAttributes(this),
-              ...getEmbeddingTextAttributes(body),
+              ...safelyGetAttributes(() => {
+                const { input } = body;
+                const isStringInput = isString(input);
+                const inputValue = isStringInput ? input : safelyJSONStringify(input);
+                return {
+                  [SemanticConventions.EMBEDDING_MODEL_NAME]: body.model,
+                  ...(inputValue != null
+                    ? {
+                        [SemanticConventions.INPUT_VALUE]: inputValue,
+                        [SemanticConventions.INPUT_MIME_TYPE]: isStringInput
+                          ? MimeType.TEXT
+                          : MimeType.JSON,
+                      }
+                    : {}),
+                  ...safelyGetAttributes(() => getEmbeddingTextAttributes(body)),
+                };
+              }),
             },
           });
           const execContext = getExecContext(span);
@@ -601,11 +662,13 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
           const wrappedPromiseThen = (result: CreateEmbeddingResponse) => {
             if (result) {
               // Record the results
-              span.setAttributes({
-                // Do not record the output data as it can be large
-                ...getEmbeddingEmbeddingsAttributes(result),
-                ...getEmbeddingUsageAttributes(result),
-              });
+              span.setAttributes(
+                safelyGetAttributes(() => ({
+                  // Do not record the output data as it can be large
+                  ...safelyGetAttributes(() => getEmbeddingEmbeddingsAttributes(result)),
+                  ...safelyGetAttributes(() => getEmbeddingUsageAttributes(result)),
+                })),
+              );
             }
             span.setStatus({ code: SpanStatusCode.OK });
             span.end();
@@ -629,22 +692,32 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
         (original: ResponsesCreateType): any => {
           return function patchedCreate(this: unknown, ...args: Parameters<ResponsesCreateType>) {
             const body = args[0];
-            const { input: _messages, ...invocationParameters } = body;
             const span = instrumentation.oiTracer.startSpan(`OpenAI Responses`, {
               kind: SpanKind.INTERNAL,
               attributes: {
                 [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
-                [SemanticConventions.LLM_MODEL_NAME]: body.model,
-                [SemanticConventions.LLM_REQUEST_MODEL_NAME]: body.model,
-                [SemanticConventions.INPUT_VALUE]: stringifyResponseCreateParams(body),
-                [SemanticConventions.INPUT_MIME_TYPE]: MimeType.JSON,
-                [SemanticConventions.LLM_INVOCATION_PARAMETERS]:
-                  JSON.stringify(invocationParameters),
                 [SemanticConventions.LLM_SYSTEM]: LLMSystem.OPENAI,
                 [SemanticConventions.LLM_PROVIDER]: getLLMProvider(this),
                 ...getServerAttributes(this),
-                ...getResponsesInputMessagesAttributes(body),
-                ...getLLMToolsJSONSchema(body),
+                ...safelyGetAttributes(() => {
+                  const { input: _messages, ...invocationParameters } = body;
+                  const invocationParametersJSON = safelyJSONStringify(invocationParameters);
+                  return {
+                    [SemanticConventions.LLM_MODEL_NAME]: body.model,
+                    [SemanticConventions.LLM_REQUEST_MODEL_NAME]: body.model,
+                    ...safelyGetAttributes(() => ({
+                      [SemanticConventions.INPUT_VALUE]: stringifyResponseCreateParams(body),
+                      [SemanticConventions.INPUT_MIME_TYPE]: MimeType.JSON,
+                    })),
+                    ...(invocationParametersJSON != null
+                      ? {
+                          [SemanticConventions.LLM_INVOCATION_PARAMETERS]: invocationParametersJSON,
+                        }
+                      : {}),
+                    ...safelyGetAttributes(() => getResponsesInputMessagesAttributes(body)),
+                    ...safelyGetAttributes(() => getLLMToolsJSONSchema(body)),
+                  };
+                }),
               },
             });
             const execContext = getExecContext(span);
@@ -663,25 +736,37 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
               },
             );
             const wrappedPromiseThen = (result: Stream<ResponseStreamEvent> | ResponseType) => {
-              const recordSpan = (result?: ResponseType) => {
-                if (!result) {
+              const recordSpan = (response?: ResponseType) => {
+                if (!isRecord(response)) {
                   span.setStatus({ code: SpanStatusCode.ERROR });
                   span.end();
                   return;
                 }
-                span.setAttributes({
-                  [SemanticConventions.OUTPUT_VALUE]: stringifyResponse(result),
-                  [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
-                  // Override the model from the value sent by the server
-                  [SemanticConventions.LLM_MODEL_NAME]: result.model,
-                  [SemanticConventions.LLM_RESPONSE_MODEL_NAME]: result.model,
-                  ...getResponsesOutputMessagesAttributes(result),
-                  ...getResponsesOutputImageAttributes({ response: result, body }),
-                  ...getResponsesUsageAttributes(result),
-                });
+                span.setAttributes(
+                  safelyGetAttributes(() => ({
+                    ...safelyGetAttributes(() => ({
+                      [SemanticConventions.OUTPUT_VALUE]: stringifyResponse(response),
+                      [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
+                    })),
+                    // Override the model from the value sent by the server
+                    [SemanticConventions.LLM_MODEL_NAME]: response.model,
+                    [SemanticConventions.LLM_RESPONSE_MODEL_NAME]: response.model,
+                    ...safelyGetAttributes(() => getResponsesOutputMessagesAttributes(response)),
+                    ...safelyGetAttributes(() =>
+                      getResponsesOutputImageAttributes({ response, body }),
+                    ),
+                    ...safelyGetAttributes(() => getResponsesUsageAttributes(response)),
+                  })),
+                );
                 span.setStatus(
-                  result.status === "failed"
-                    ? { code: SpanStatusCode.ERROR, message: result.error?.message }
+                  response.status === "failed"
+                    ? {
+                        code: SpanStatusCode.ERROR,
+                        message:
+                          isRecord(response.error) && isString(response.error.message)
+                            ? response.error.message
+                            : undefined,
+                      }
                     : { code: SpanStatusCode.OK },
                 );
                 span.end();
@@ -689,24 +774,11 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
               if (isResponseCreateResponse(result)) {
                 // Record the results, as we have the final result
                 recordSpan(result);
+              } else if (isStream<ResponseStreamEvent>(result)) {
+                // Observe the stream as the caller reads it rather than splitting via tee().
+                instrumentResponsesStream({ stream: result, span, recordSpan, recordError });
               } else {
-                // This is a streaming response
-                // First split the stream via tee
-                const [leftStream, rightStream] = result.tee();
-                // take the right stream, consuming it and then recording the final chunk
-                // into the span. If reading it fails, the caller gets the same error from
-                // the left stream and the span ends with status ERROR.
-                void consumeResponseStreamEvents(rightStream).then((response) => {
-                  // An aborted request ends the stream without an error or a final
-                  // response, so leave the status unset
-                  if (!response && rightStream.controller.signal.aborted) {
-                    span.end();
-                    return;
-                  }
-                  recordSpan(response);
-                }, recordError);
-                // give the left stream back to the caller
-                result = leftStream;
+                recordSpan(undefined);
               }
 
               return result;
@@ -736,7 +808,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
               kind: SpanKind.INTERNAL,
               attributes: {
                 [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.DECISION,
-                ...getDecisionsRequestAttributes(body),
+                ...safelyGetAttributes(() => getDecisionsRequestAttributes(body)),
                 ...getServerAttributes(this),
               },
             });
@@ -757,7 +829,13 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
             );
             const wrappedPromiseThen = (result: Decision) => {
               span.setAttributes(
-                getDecisionsResponseAttributes({ response: result, requestModelName: body.model }),
+                safelyGetAttributes(() =>
+                  getDecisionsResponseAttributes({
+                    response: result,
+                    requestModelName:
+                      isRecord(body) && isString(body.model) ? body.model : undefined,
+                  }),
+                ),
               );
               span.setStatus({ code: SpanStatusCode.OK });
               span.end();
@@ -787,20 +865,34 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
         body: ImageGenerateParamsBase | ImageEditParamsBase | ImageCreateVariationParams;
         requestBody: Record<string, unknown>;
       }) => {
-        // The prompt is user input: keep it out of the invocation parameters so
-        // hideInputs masking of input.value is not bypassed.
-        const { prompt: _prompt, ...invocationParameters } = requestBody;
         return instrumentation.oiTracer.startSpan(`OpenAI Images`, {
           kind: SpanKind.INTERNAL,
           attributes: {
             [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
-            [SemanticConventions.LLM_MODEL_NAME]: body.model ?? undefined,
-            [SemanticConventions.LLM_REQUEST_MODEL_NAME]: body.model ?? undefined,
-            ...getInputAttributes({ value: JSON.stringify(requestBody), mimeType: MimeType.JSON }),
-            [SemanticConventions.LLM_INVOCATION_PARAMETERS]: JSON.stringify(invocationParameters),
             [SemanticConventions.LLM_SYSTEM]: LLMSystem.OPENAI,
             [SemanticConventions.LLM_PROVIDER]: getLLMProvider(clientInstance),
             ...getServerAttributes(clientInstance),
+            ...safelyGetAttributes(() => {
+              // The prompt is user input: keep it out of the invocation parameters so
+              // hideInputs masking of input.value is not bypassed.
+              const { prompt: _prompt, ...invocationParameters } = requestBody;
+              const inputValue = safelyJSONStringify(requestBody);
+              const invocationParametersJSON = safelyJSONStringify(invocationParameters);
+              return {
+                [SemanticConventions.LLM_MODEL_NAME]: isRecord(body)
+                  ? (body.model ?? undefined)
+                  : undefined,
+                [SemanticConventions.LLM_REQUEST_MODEL_NAME]: isRecord(body)
+                  ? (body.model ?? undefined)
+                  : undefined,
+                ...(inputValue != null
+                  ? getInputAttributes({ value: inputValue, mimeType: MimeType.JSON })
+                  : {}),
+                ...(invocationParametersJSON != null
+                  ? { [SemanticConventions.LLM_INVOCATION_PARAMETERS]: invocationParametersJSON }
+                  : {}),
+              };
+            }),
           },
         });
       };
@@ -849,7 +941,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
         (original: ImagesGenerateType): any => {
           return function patchedGenerate(this: unknown, ...args: Parameters<ImagesGenerateType>) {
             const body = args[0];
-            const requestBody = { ...body };
+            const requestBody = isRecord(body) ? { ...body } : {};
             const getUploadAttributes = (): Attributes => ({});
             const span = startImagesSpan({ clientInstance: this, body, requestBody });
             const execContext = getExecContext(span);
@@ -872,7 +964,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
                 result,
                 span,
                 getUploadAttributes,
-                requestFormat: body.output_format,
+                requestFormat: isRecord(body) ? body.output_format : undefined,
               }),
             );
             endImagesSpanWithoutResult({
@@ -894,7 +986,9 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
         (original: ImagesEditType): any => {
           return function patchedEdit(this: unknown, ...args: Parameters<ImagesEditType>) {
             const body = args[0];
-            const { image, mask, ...requestBody } = body;
+            const { image, mask, ...requestBody } = isRecord(body)
+              ? body
+              : { image: undefined, mask: undefined };
             const span = startImagesSpan({ clientInstance: this, body, requestBody });
             const getUploadAttributes = captureUploadAttributes({
               span,
@@ -921,7 +1015,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
                 result,
                 span,
                 getUploadAttributes,
-                requestFormat: body.output_format,
+                requestFormat: isRecord(body) ? body.output_format : undefined,
               }),
             );
             endImagesSpanWithoutResult({
@@ -946,7 +1040,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
             ...args: Parameters<ImagesCreateVariationType>
           ) {
             const body = args[0];
-            const { image, ...requestBody } = body;
+            const { image, ...requestBody } = isRecord(body) ? body : { image: undefined };
             const span = startImagesSpan({ clientInstance: this, body, requestBody });
             const getUploadAttributes = captureUploadAttributes({ span, uploads: [image] });
             const execContext = getExecContext(span);
@@ -1032,18 +1126,202 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
   }
 }
 
+/**
+ * Runs an attribute extractor so that a malformed request or response can never
+ * make the instrumentation throw into the caller's code. A failure costs only
+ * the attributes that extractor would have produced, and is reported through `diag`.
+ *
+ * @param getAttributes - Extracts a group of span attributes
+ * @returns The extracted attributes, or an empty object if extraction throws
+ */
+function safelyGetAttributes(getAttributes: () => Attributes): Attributes {
+  try {
+    return getAttributes();
+  } catch (error) {
+    diag.warn(`Failed to extract ${MODULE_NAME} span attributes`, error);
+    return {};
+  }
+}
+
+/**
+ * Callbacks invoked as a caller drives an OpenAI SDK stream iterator.
+ */
+interface StreamObserver<Item> {
+  /** Called for each yielded item before it is returned to the caller. */
+  onEvent: (item: Item) => void;
+  /** Called once when the underlying iterator finishes normally (`done: true`). */
+  onDone: () => void;
+  /** Called once when the caller exits iteration early (`break`, `return()`, or `toReadableStream().cancel()`). */
+  onReturn: () => void;
+  /** Called once when the underlying iterator throws or rejects. */
+  onError: (error: unknown) => void;
+}
+
+/**
+ * Type guard for an async iterator returned by the OpenAI SDK stream factory.
+ *
+ * @param value - Value returned by the stream's iterator factory
+ * @returns Whether the value exposes a `next` method
+ */
+function isAsyncIterator<Item>(value: unknown): value is AsyncIterator<Item> {
+  return (
+    isPresent(value) &&
+    typeof value === "object" &&
+    "next" in value &&
+    typeof value.next === "function"
+  );
+}
+
+/**
+ * Narrows the value returned by the SDK stream's iterator factory.
+ *
+ * @param value - Value returned by the stream's iterator factory
+ * @returns The narrowed async iterator
+ */
+function getAsyncIterator<Item>(value: unknown): AsyncIterator<Item> {
+  if (isAsyncIterator<Item>(value)) {
+    return value;
+  }
+  throw new TypeError(`${MODULE_NAME} stream iterator factory did not return an iterator`);
+}
+
+/**
+ * Type guard checking whether a result is an async-iterable SDK stream.
+ *
+ * @param value - Result returned by a wrapped OpenAI SDK method
+ * @returns Whether the value exposes `Symbol.asyncIterator`
+ */
+function isStream<Item>(value: unknown): value is Stream<Item> {
+  return (
+    isPresent(value) &&
+    typeof value === "object" &&
+    Symbol.asyncIterator in value &&
+    typeof value[Symbol.asyncIterator] === "function"
+  );
+}
+
+/**
+ * Wraps a stream iterator so each item, normal completion, early return, and
+ * failure are reported to the observer without changing the iterator's
+ * behavior or buffering ahead of the caller.
+ *
+ * Calls are forwarded to the SDK iterator unchanged so `return()` still aborts
+ * the HTTP request when the caller stops reading early. Settlement callbacks
+ * (`onDone`, `onReturn`, `onError`) run at most once even if a consumer such as
+ * `toReadableStream()` invokes `return()` after `next()` rejects.
+ *
+ * @param params.iterator - The underlying SDK stream iterator
+ * @param params.observer - Callbacks that update and end the span
+ * @returns An async iterator forwarding calls to the underlying iterator
+ */
+function wrapStreamIterator<Item>({
+  iterator,
+  observer,
+}: {
+  iterator: AsyncIterator<Item>;
+  observer: StreamObserver<Item>;
+}): AsyncIterator<Item> {
+  let isSettled = false;
+  const settle = (callback: () => void) => {
+    if (isSettled) {
+      return;
+    }
+    isSettled = true;
+    try {
+      callback();
+    } catch (error) {
+      diag.warn(`Failed to finalize ${MODULE_NAME} stream span`, error);
+    }
+  };
+  return {
+    async next() {
+      let result: IteratorResult<Item>;
+      try {
+        result = await iterator.next();
+      } catch (error) {
+        settle(() => observer.onError(error));
+        throw error;
+      }
+      if (result.done) {
+        settle(() => observer.onDone());
+      } else {
+        try {
+          observer.onEvent(result.value);
+        } catch (error) {
+          diag.warn(`Failed to record a ${MODULE_NAME} stream event`, error);
+        }
+      }
+      return result;
+    },
+    async return(value?: unknown) {
+      try {
+        const result: IteratorResult<Item> = iterator.return
+          ? await iterator.return(value)
+          : { done: true, value };
+        settle(() => observer.onReturn());
+        return result;
+      } catch (error) {
+        settle(() => observer.onError(error));
+        throw error;
+      }
+    },
+  };
+}
+
+/**
+ * Attaches an observer to an OpenAI SDK `Stream` so events are recorded as the
+ * caller reads them instead of splitting the stream with `tee()`.
+ *
+ * The SDK `Stream` builds every iterator it hands out (`for await`, `tee()`,
+ * `toReadableStream()`) from its `iterator` factory, so wrapping that factory
+ * observes all of them while preserving the stream's own `controller`,
+ * early-exit abort, and backpressure.
+ *
+ * Only the first iterator is observed: the response can be read once, so a
+ * later one only gets the SDK's "consumed stream" error, which belongs to that
+ * caller and must not end the span while the first is still reading.
+ *
+ * @param params.stream - The SDK stream returned to the caller
+ * @param params.observer - Callbacks that record stream events and end the span
+ */
+function observeStream<Item>({
+  stream,
+  observer,
+}: {
+  stream: Stream<Item>;
+  observer: StreamObserver<Item>;
+}): void {
+  let isObserving = false;
+  const observeFirst = (iterator: AsyncIterator<Item>): AsyncIterator<Item> => {
+    if (isObserving) {
+      return iterator;
+    }
+    isObserving = true;
+    return wrapStreamIterator({ iterator, observer });
+  };
+
+  const iteratorFactory: unknown = Reflect.get(stream, "iterator");
+  if (typeof iteratorFactory === "function") {
+    Reflect.set(stream, "iterator", () =>
+      observeFirst(getAsyncIterator<Item>(Reflect.apply(iteratorFactory, stream, []))),
+    );
+    return;
+  }
+  // Fall back to the async iterator protocol should the SDK stop building its
+  // iterators from `iterator`.
+  const asyncIterator = stream[Symbol.asyncIterator].bind(stream);
+  Object.defineProperty(stream, Symbol.asyncIterator, {
+    configurable: true,
+    writable: true,
+    value: () => observeFirst(asyncIterator()),
+  });
+}
+
 type ImagesStreamEvent = ImageEditStreamEvent | ImageGenStreamEvent;
 type ImagesResult = ImagesResponse | Stream<ImagesStreamEvent>;
 
 function isImagesStream(result: unknown): result is Stream<ImagesStreamEvent> {
-  return (
-    typeof result === "object" &&
-    result !== null &&
-    "tee" in result &&
-    typeof result.tee === "function" &&
-    Symbol.asyncIterator in result &&
-    typeof result[Symbol.asyncIterator] === "function"
-  );
+  return isStream<ImagesStreamEvent>(result) && "tee" in result && typeof result.tee === "function";
 }
 
 function isCompletedImageEvent(
@@ -1053,11 +1331,14 @@ function isCompletedImageEvent(
 }
 
 /**
- * @param params.stream - The instrumentor's copy of the stream
- * @param params.span - The Images span, ended once the stream is
+ * Observes a streamed Images response as the caller iterates it and ends the span
+ * once iteration finishes, returns early, or fails.
+ *
+ * @param params.stream - The Images SDK stream returned to the caller
+ * @param params.span - The Images span, ended when the stream finishes
  * @param params.getUploadAttributes - Gets the upload attributes read so far
  */
-async function consumeImagesStreamEvents({
+function instrumentImagesStream({
   stream,
   span,
   getUploadAttributes,
@@ -1065,37 +1346,118 @@ async function consumeImagesStreamEvents({
   stream: Stream<ImagesStreamEvent>;
   span: Span;
   getUploadAttributes: () => Attributes;
-}) {
+}): void {
   // A request for several images streams one completed event for each of them.
   const completedEvents: Array<ImageEditCompletedEvent | ImageGenCompletedEvent> = [];
-  try {
-    for await (const event of stream) {
-      if (isCompletedImageEvent(event)) completedEvents.push(event);
-    }
+
+  const recordCompletedImageAttributes = () => {
     const lastCompletedEvent = completedEvents[completedEvents.length - 1];
-    if (lastCompletedEvent !== undefined) {
-      span.setAttributes({
+    if (lastCompletedEvent === undefined) {
+      return false;
+    }
+    span.setAttributes(
+      safelyGetAttributes(() => ({
         ...getOutputAttributes({
           value: stringifyCompletedImageEvent(lastCompletedEvent),
           mimeType: MimeType.JSON,
         }),
         ...getCompletedImageEventAttributes(completedEvents),
-      });
-      span.setStatus({ code: SpanStatusCode.OK });
-    } else if (!stream.controller.signal.aborted) {
-      // An aborted request ends the stream without a completed image, but without an error either
-      span.setStatus({ code: SpanStatusCode.ERROR });
-    }
-  } catch (error) {
-    span.recordException(error instanceof Error ? error : String(error));
-    span.setStatus({
-      code: SpanStatusCode.ERROR,
-      message: error instanceof Error ? error.message : String(error),
-    });
-  } finally {
-    span.setAttributes(getUploadAttributes());
-    span.end();
-  }
+      })),
+    );
+    return true;
+  };
+
+  observeStream({
+    stream,
+    observer: {
+      onEvent: (event) => {
+        if (isPresent(event) && typeof event === "object" && isCompletedImageEvent(event)) {
+          completedEvents.push(event);
+        }
+      },
+      onDone: () => {
+        const hasCompletedImages = recordCompletedImageAttributes();
+        if (hasCompletedImages) {
+          span.setStatus({ code: SpanStatusCode.OK });
+        } else if (!stream.controller?.signal?.aborted) {
+          // An aborted request ends the stream without a completed image, but without an error either
+          span.setStatus({ code: SpanStatusCode.ERROR });
+        }
+        span.setAttributes(getUploadAttributes());
+        span.end();
+      },
+      onReturn: () => {
+        recordCompletedImageAttributes();
+        span.setAttributes(getUploadAttributes());
+        span.end();
+      },
+      onError: (error) => {
+        recordCompletedImageAttributes();
+        span.setAttributes(getUploadAttributes());
+        endSpanWithError(span, error);
+      },
+    },
+  });
+}
+
+/**
+ * Observes a streamed Responses reply as the caller iterates it and records the
+ * final response event onto the span once the stream completes, returns early, or fails.
+ *
+ * @param params.stream - The Responses SDK stream returned to the caller
+ * @param params.span - The Responses span, ended when the stream finishes
+ * @param params.recordSpan - Records a completed/incomplete/failed response and ends the span
+ * @param params.recordError - Records a stream failure and ends the span
+ */
+function instrumentResponsesStream({
+  stream,
+  span,
+  recordSpan,
+  recordError,
+}: {
+  stream: Stream<ResponseStreamEvent>;
+  span: Span;
+  recordSpan: (response?: ResponseType) => void;
+  recordError: (error: unknown) => void;
+}): void {
+  let finalResponse: ResponseType | undefined;
+  observeStream({
+    stream,
+    observer: {
+      onEvent: (event) => {
+        if (!isPresent(event) || typeof event !== "object") {
+          return;
+        }
+        switch (event.type) {
+          // A stream can end on any of these; the incomplete and failed ones still carry the
+          // partial output and the usage.
+          case "response.completed":
+          case "response.incomplete":
+          case "response.failed": {
+            finalResponse = event.response;
+            break;
+          }
+        }
+      },
+      onDone: () => {
+        // An aborted request ends the stream without an error or a final
+        // response, so leave the status unset.
+        if (!finalResponse && stream.controller?.signal?.aborted) {
+          span.end();
+          return;
+        }
+        recordSpan(finalResponse);
+      },
+      onReturn: () => {
+        if (finalResponse) {
+          recordSpan(finalResponse);
+          return;
+        }
+        span.end();
+      },
+      onError: recordError,
+    },
+  });
 }
 
 /**
@@ -1119,11 +1481,8 @@ function recordImagesResult<T extends ImagesResult>({
   // The span is already ended when the caller read the raw response before the parsed one.
   if (!span.isRecording()) return result;
   if (isImagesStream(result)) {
-    const [leftStream, rightStream] = result.tee();
-    void consumeImagesStreamEvents({ stream: rightStream, span, getUploadAttributes });
-    // The tee preserves the stream's event type, which instanceof cannot express for generic T.
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-    return leftStream as T;
+    instrumentImagesStream({ stream: result, span, getUploadAttributes });
+    return result;
   }
   span.setAttributes(getUploadAttributes());
   try {
@@ -1196,7 +1555,7 @@ function endImagesSpanWithoutResult({
 function isResponseCreateResponse(
   response: Stream<ResponseStreamEvent> | ResponseType,
 ): response is ResponseType {
-  return "object" in response && response.object === "response";
+  return isRecord(response) && "object" in response && response.object === "response";
 }
 
 /**
@@ -1205,14 +1564,14 @@ function isResponseCreateResponse(
 function isChatCompletionResponse(
   response: Stream<ChatCompletionChunk> | ChatCompletion,
 ): response is ChatCompletion {
-  return "choices" in response;
+  return isRecord(response) && "choices" in response;
 }
 
 /**
  * type-guard that checks if the response is a completion response
  */
 function isCompletionResponse(response: Stream<Completion> | Completion): response is Completion {
-  return "choices" in response;
+  return isRecord(response) && "choices" in response;
 }
 
 /**
@@ -1512,93 +1871,115 @@ function getEmbeddingUsageAttributes(response: CreateEmbeddingResponse): Attribu
 }
 
 /**
- * Consumes the stream chunks and adds them to the span.
- * The span ends with status OK when the stream is read to the end, with status ERROR when
- * reading it fails, and with the status unset when the request is aborted. In every case it
- * keeps what was streamed so far.
+ * Observes a Chat Completions stream as the caller iterates it and adds the
+ * aggregated output to the span.
+ *
+ * The span ends with status OK when the stream is read to the end, with status
+ * ERROR when reading it fails, and with the status unset when the request is
+ * aborted or the caller exits the loop early. In every case it keeps what was
+ * streamed so far.
+ *
+ * @param params.stream - The Chat Completions SDK stream returned to the caller
+ * @param params.span - The Chat Completions span, ended when the stream finishes
+ * @param params.recordError - Records a stream error on the span and ends it
  */
-async function consumeChatCompletionStreamChunks(stream: Stream<ChatCompletionChunk>, span: Span) {
+function instrumentChatCompletionStream({
+  stream,
+  span,
+  recordError,
+}: {
+  stream: Stream<ChatCompletionChunk>;
+  span: Span;
+  recordError: (error: unknown) => void;
+}): void {
   let streamResponse = "";
-  // Tool and function call attributes can also arrive in the stream
-  // NB: the tools and function calls arrive in partial diffs
-  // So the final tool and function calls need to be aggregated
-  // across chunks
+  // Tool and function call attributes arrive in partial diffs across chunks
+  // and are aggregated into a single assistant output message on the span.
   const toolAndFunctionCallAttributes: Attributes = {};
   const getToolCallIndex = createStreamToolCallIndexResolver();
   let finishReason: string | undefined;
-  // The model that served the stream, which every chunk repeats
+  // The model that served the stream, which every chunk repeats.
   let responseModel: string | undefined;
-  let streamFailed = false;
-  let streamError: unknown;
-  try {
-    for await (const chunk of stream) {
-      if (chunk.model) {
-        responseModel = chunk.model;
-      }
-      // With `stream_options.include_usage`, the final chunk carries the request's
-      // usage and an empty `choices` array, so read it before the guard below.
-      if (chunk.usage) {
-        span.setAttributes(getUsageAttributes(chunk));
-      }
-      if (chunk.choices.length <= 0) {
-        continue;
-      }
-      const choice = chunk.choices[0];
-      if (choice.delta.content) {
-        streamResponse += choice.delta.content;
-      }
-      if (choice.finish_reason) {
-        finishReason = choice.finish_reason;
-      }
-      // Accumulate the tool and function call attributes
-      const toolAndFunctionCallAttributesDiff = getToolAndFunctionCallAttributesFromStreamChunk(
-        chunk,
-        getToolCallIndex,
-      );
-      for (const [key, value] of Object.entries(toolAndFunctionCallAttributesDiff)) {
-        if (isString(toolAndFunctionCallAttributes[key]) && isString(value)) {
-          toolAndFunctionCallAttributes[key] += value;
-        } else if (isString(value)) {
-          toolAndFunctionCallAttributes[key] = value;
-        }
-      }
-    }
-  } catch (error) {
-    // The caller reads the other branch of the tee and gets the same error
-    streamFailed = true;
-    streamError = error;
-  }
-  const messageIndexPrefix = `${SemanticConventions.LLM_OUTPUT_MESSAGES}.0.`;
 
-  // Append the attributes to the span as a message
-  const attributes: Attributes = {
-    [SemanticConventions.OUTPUT_VALUE]: streamResponse,
-    [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.TEXT,
-    [`${messageIndexPrefix}${SemanticConventions.MESSAGE_CONTENT}`]: streamResponse,
-    [`${messageIndexPrefix}${SemanticConventions.MESSAGE_ROLE}`]: "assistant",
+  const recordStreamAttributes = () => {
+    const messageIndexPrefix = `${SemanticConventions.LLM_OUTPUT_MESSAGES}.0.`;
+    const attributes: Attributes = {
+      [SemanticConventions.OUTPUT_VALUE]: streamResponse,
+      [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.TEXT,
+      [`${messageIndexPrefix}${SemanticConventions.MESSAGE_CONTENT}`]: streamResponse,
+      [`${messageIndexPrefix}${SemanticConventions.MESSAGE_ROLE}`]: "assistant",
+    };
+    if (finishReason) {
+      attributes[SemanticConventions.LLM_FINISH_REASON] = finishReason;
+    }
+    if (responseModel) {
+      // Override the model from the value sent by the server
+      attributes[SemanticConventions.LLM_MODEL_NAME] = responseModel;
+      attributes[SemanticConventions.LLM_RESPONSE_MODEL_NAME] = responseModel;
+    }
+    for (const [key, value] of Object.entries(toolAndFunctionCallAttributes)) {
+      attributes[`${messageIndexPrefix}${key}`] = value;
+    }
+    span.setAttributes(attributes);
   };
-  if (finishReason) {
-    attributes[SemanticConventions.LLM_FINISH_REASON] = finishReason;
-  }
-  if (responseModel) {
-    // Override the model from the value sent by the server
-    attributes[SemanticConventions.LLM_MODEL_NAME] = responseModel;
-    attributes[SemanticConventions.LLM_RESPONSE_MODEL_NAME] = responseModel;
-  }
-  // Add the tool and function call attributes
-  for (const [key, value] of Object.entries(toolAndFunctionCallAttributes)) {
-    attributes[`${messageIndexPrefix}${key}`] = value;
-  }
-  span.setAttributes(attributes);
-  if (streamFailed) {
-    endSpanWithError(span, streamError);
-    return;
-  }
-  // An aborted request ends the stream without an error, but did not run to completion
-  if (!stream.controller.signal.aborted) {
-    span.setStatus({ code: SpanStatusCode.OK });
-  }
-  span.end();
+
+  observeStream({
+    stream,
+    observer: {
+      onEvent: (chunk) => {
+        if (!isPresent(chunk) || typeof chunk !== "object") {
+          return;
+        }
+        if (isString(chunk.model) && chunk.model) {
+          responseModel = chunk.model;
+        }
+        // With `stream_options.include_usage`, the final chunk carries the request's
+        // usage and an empty `choices` array, so read it before the guard below.
+        if (chunk.usage) {
+          span.setAttributes(safelyGetAttributes(() => getUsageAttributes(chunk)));
+        }
+        if (!Array.isArray(chunk.choices) || chunk.choices.length <= 0) {
+          return;
+        }
+        const choice = chunk.choices[0];
+        if (!isPresent(choice) || typeof choice !== "object") {
+          return;
+        }
+        if (choice.delta && isString(choice.delta.content) && choice.delta.content) {
+          streamResponse += choice.delta.content;
+        }
+        if (isString(choice.finish_reason) && choice.finish_reason) {
+          finishReason = choice.finish_reason;
+        }
+        const toolAndFunctionCallAttributesDiff = safelyGetAttributes(() =>
+          getToolAndFunctionCallAttributesFromStreamChunk(chunk, getToolCallIndex),
+        );
+        for (const [key, value] of Object.entries(toolAndFunctionCallAttributesDiff)) {
+          if (isString(toolAndFunctionCallAttributes[key]) && isString(value)) {
+            toolAndFunctionCallAttributes[key] += value;
+          } else if (isString(value)) {
+            toolAndFunctionCallAttributes[key] = value;
+          }
+        }
+      },
+      onDone: () => {
+        recordStreamAttributes();
+        // An aborted request ends the stream without an error, but did not run to completion.
+        if (!stream.controller?.signal?.aborted) {
+          span.setStatus({ code: SpanStatusCode.OK });
+        }
+        span.end();
+      },
+      onReturn: () => {
+        recordStreamAttributes();
+        span.end();
+      },
+      onError: (error) => {
+        recordStreamAttributes();
+        recordError(error);
+      },
+    },
+  });
 }
 
 /**
