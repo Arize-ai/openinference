@@ -418,6 +418,52 @@ func TestDecisions_OversizedBase64ImageRedactedWithoutFlags(t *testing.T) {
 	}
 }
 
+func TestDecisions_HideInputImagesRedactsQuestionImages(t *testing.T) {
+	const questionImg = "data:image/png;base64,QUESTION_IMAGE_SECRET"
+	reqBody := `{"model":"gpt-6-luna","input":"Does the product match the reference?",` +
+		`"questions":[{"type":"predicate","name":"matches_ref","instructions":[` +
+		`{"type":"input_text","text":"Compare against reference:"},` +
+		`{"type":"input_image","image_url":"` + questionImg + `"}]}]}`
+
+	t.Run("HideInputImages", func(t *testing.T) {
+		span := runDecision(t, "https://api.openai.com/v1/decisions", reqBody,
+			respondWith(http.StatusOK, decisionResponse),
+			openaiotel.WithTraceConfig(instrumentation.TraceConfig{HideInputImages: true}))
+		input, _ := attrMap(span.Attributes())[semconv.InputValue].(string)
+		if strings.Contains(input, questionImg) {
+			t.Errorf("input.value leaked Decisions question image: %s", input)
+		}
+		if !strings.Contains(input, instrumentation.RedactedValue) || !strings.Contains(input, "Compare against reference:") {
+			t.Errorf("input.value unexpected: %s", input)
+		}
+	})
+
+	t.Run("PositiveControl_NoFlags", func(t *testing.T) {
+		span := runDecision(t, "https://api.openai.com/v1/decisions", reqBody,
+			respondWith(http.StatusOK, decisionResponse),
+			openaiotel.WithTraceConfig(instrumentation.TraceConfig{}))
+		if got := attrMap(span.Attributes())[semconv.InputValue]; got != reqBody {
+			t.Errorf("input.value:\ngot  %v\nwant %v", got, reqBody)
+		}
+	})
+
+	t.Run("OversizedBase64InQuestionRedactedWithoutFlags", func(t *testing.T) {
+		large := "data:image/png;base64," + strings.Repeat("Q", 32_001)
+		bigReq := `{"model":"gpt-6-luna","input":"Check","questions":[{"type":"predicate","name":"q","instructions":[` +
+			`{"type":"input_image","image_url":"` + large + `"}]}]}`
+		span := runDecision(t, "https://api.openai.com/v1/decisions", bigReq,
+			respondWith(http.StatusOK, decisionResponse),
+			openaiotel.WithTraceConfig(instrumentation.TraceConfig{}))
+		input, _ := attrMap(span.Attributes())[semconv.InputValue].(string)
+		if strings.Contains(input, large) {
+			t.Errorf("input.value leaked oversized Decisions question image")
+		}
+		if !strings.Contains(input, instrumentation.RedactedValue) {
+			t.Errorf("input.value missing redaction sentinel: %s", input)
+		}
+	})
+}
+
 func TestDecisions_SuppressedContextEmitsNoSpan(t *testing.T) {
 	server := serveJSON(t, http.StatusOK, decisionResponse, nil)
 
