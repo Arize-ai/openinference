@@ -1206,54 +1206,57 @@ function isStream<Item>(value: unknown): value is Stream<Item> {
  * behavior or buffering ahead of the caller.
  *
  * Calls are forwarded to the SDK iterator unchanged so `return()` still aborts
- * the HTTP request when the caller stops reading early. Settlement callbacks
- * (`onDone`, `onReturn`, `onError`) run at most once even if a consumer such as
- * `toReadableStream()` invokes `return()` after `next()` rejects.
+ * the HTTP request when the caller stops reading early. Settlement and call
+ * tracking are shared with `observeStream` so `abort` events do not pre-empt
+ * an in-flight `next()` that is about to surface a mid-stream error.
  *
  * @param params.iterator - The underlying SDK stream iterator
  * @param params.observer - Callbacks that update and end the span
+ * @param params.settle - Settle-once guard shared with abort handling
+ * @param params.onCallStart - Marks an iterator `next()` or `return()` call as active
+ * @param params.onCallEnd - Marks an iterator `next()` or `return()` call as finished
  * @returns An async iterator forwarding calls to the underlying iterator
  */
 function wrapStreamIterator<Item>({
   iterator,
   observer,
+  settle,
+  onCallStart,
+  onCallEnd,
 }: {
   iterator: AsyncIterator<Item>;
   observer: StreamObserver<Item>;
+  settle: (callback: () => void) => void;
+  onCallStart: () => void;
+  onCallEnd: () => void;
 }): AsyncIterator<Item> {
-  let isSettled = false;
-  const settle = (callback: () => void) => {
-    if (isSettled) {
-      return;
-    }
-    isSettled = true;
-    try {
-      callback();
-    } catch (error) {
-      diag.warn(`Failed to finalize ${MODULE_NAME} stream span`, error);
-    }
-  };
   return {
     async next() {
-      let result: IteratorResult<Item>;
+      onCallStart();
       try {
-        result = await iterator.next();
-      } catch (error) {
-        settle(() => observer.onError(error));
-        throw error;
-      }
-      if (result.done) {
-        settle(() => observer.onDone());
-      } else {
+        let result: IteratorResult<Item>;
         try {
-          observer.onEvent(result.value);
+          result = await iterator.next();
         } catch (error) {
-          diag.warn(`Failed to record a ${MODULE_NAME} stream event`, error);
+          settle(() => observer.onError(error));
+          throw error;
         }
+        if (result.done) {
+          settle(() => observer.onDone());
+        } else {
+          try {
+            observer.onEvent(result.value);
+          } catch (error) {
+            diag.warn(`Failed to record a ${MODULE_NAME} stream event`, error);
+          }
+        }
+        return result;
+      } finally {
+        onCallEnd();
       }
-      return result;
     },
     async return(value?: unknown) {
+      onCallStart();
       try {
         const result: IteratorResult<Item> = iterator.return
           ? await iterator.return(value)
@@ -1263,6 +1266,8 @@ function wrapStreamIterator<Item>({
       } catch (error) {
         settle(() => observer.onError(error));
         throw error;
+      } finally {
+        onCallEnd();
       }
     },
   };
@@ -1272,10 +1277,12 @@ function wrapStreamIterator<Item>({
  * Attaches an observer to an OpenAI SDK `Stream` so events are recorded as the
  * caller reads them instead of splitting the stream with `tee()`.
  *
- * The SDK `Stream` builds every iterator it hands out (`for await`, `tee()`,
- * `toReadableStream()`) from its `iterator` factory, so wrapping that factory
- * observes all of them while preserving the stream's own `controller`,
- * early-exit abort, and backpressure.
+ * Both `iterator` and `Symbol.asyncIterator` are wrapped because `tee()` and
+ * `toReadableStream()` consume `iterator()`, whereas `openai` 7.x Chat
+ * Completions wraps `iterator()` in an own async generator whose `return()`
+ * closes without invoking `iterator()` if called before the first `next()`.
+ * Observing `controller.signal` ensures streams aborted before iteration also
+ * settle their span.
  *
  * Only the first iterator is observed: the response can be read once, so a
  * later one only gets the SDK's "consumed stream" error, which belongs to that
@@ -1291,13 +1298,63 @@ function observeStream<Item>({
   stream: Stream<Item>;
   observer: StreamObserver<Item>;
 }): void {
+  const controllerSignal = stream.controller?.signal;
+  const signal =
+    controllerSignal &&
+    typeof controllerSignal.aborted === "boolean" &&
+    typeof controllerSignal.addEventListener === "function" &&
+    typeof controllerSignal.removeEventListener === "function"
+      ? controllerSignal
+      : undefined;
+
+  let isSettled = false;
+  let inFlightCalls = 0;
+
+  const settle = (callback: () => void) => {
+    if (isSettled) {
+      return;
+    }
+    isSettled = true;
+    signal?.removeEventListener("abort", onAbort);
+    try {
+      callback();
+    } catch (error) {
+      diag.warn(`Failed to finalize ${MODULE_NAME} stream span`, error);
+    }
+  };
+
+  function onAbort() {
+    // OpenAI's SSE iterator aborts controller.signal synchronously in finally
+    // before rejecting on mid-stream errors, so defer settlement while an
+    // iterator call is active.
+    if (inFlightCalls === 0) {
+      settle(() => observer.onReturn());
+    }
+  }
+
+  if (signal?.aborted) {
+    settle(() => observer.onReturn());
+    return;
+  }
+  signal?.addEventListener("abort", onAbort, { once: true });
+
+  const onCallStart = () => {
+    inFlightCalls += 1;
+  };
+  const onCallEnd = () => {
+    inFlightCalls -= 1;
+    if (inFlightCalls === 0 && signal?.aborted) {
+      settle(() => observer.onReturn());
+    }
+  };
+
   let isObserving = false;
   const observeFirst = (iterator: AsyncIterator<Item>): AsyncIterator<Item> => {
     if (isObserving) {
       return iterator;
     }
     isObserving = true;
-    return wrapStreamIterator({ iterator, observer });
+    return wrapStreamIterator({ iterator, observer, settle, onCallStart, onCallEnd });
   };
 
   const iteratorFactory: unknown = Reflect.get(stream, "iterator");
@@ -1305,10 +1362,7 @@ function observeStream<Item>({
     Reflect.set(stream, "iterator", () =>
       observeFirst(getAsyncIterator<Item>(Reflect.apply(iteratorFactory, stream, []))),
     );
-    return;
   }
-  // Fall back to the async iterator protocol should the SDK stop building its
-  // iterators from `iterator`.
   const asyncIterator = stream[Symbol.asyncIterator].bind(stream);
   Object.defineProperty(stream, Symbol.asyncIterator, {
     configurable: true,

@@ -466,6 +466,266 @@ describe("OpenAIInstrumentation - stream lifecycle and malformed payload resilie
       expect(spans).toHaveLength(1);
       expect(spans[0].status.code).toBe(SpanStatusCode.UNSET);
     });
+
+    it("ends the Chat Completions span once with UNSET when aborted before iterating", async () => {
+      const sse = createControllableSSEBody(buildChatSSEFrames(["Hello", " world"]));
+      const client = createClient(
+        async () =>
+          new Response(sse.body, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          }),
+      );
+
+      const stream = await client.chat.completions.create({
+        model: "gpt-4o-mini",
+        messages: [{ role: "user", content: "Hi" }],
+        stream: true,
+      });
+
+      stream.controller.abort();
+
+      expect(sse.getPulledCount()).toBe(0);
+      const spansAfterAbort = memoryExporter.getFinishedSpans();
+      expect(spansAfterAbort).toHaveLength(1);
+      expect(spansAfterAbort[0].status.code).toBe(SpanStatusCode.UNSET);
+
+      stream.controller.abort();
+      for await (const _chunk of stream) {
+        // draining after abort should not emit a second span
+      }
+      expect(memoryExporter.getFinishedSpans()).toHaveLength(1);
+    });
+
+    it("ends the Responses span with UNSET when aborted before iterating", async () => {
+      const sse = createControllableSSEBody([
+        formatSSEFrame({
+          event: "response.output_text.delta",
+          data: { type: "response.output_text.delta", delta: "Hello" },
+        }),
+      ]);
+      const client = createClient(
+        async () =>
+          new Response(sse.body, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          }),
+      );
+
+      const stream = await client.responses.create({
+        model: "gpt-4.1",
+        input: "Hi",
+        stream: true,
+      });
+
+      stream.controller.abort();
+
+      expect(sse.getPulledCount()).toBe(0);
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      expect(spans[0].status.code).toBe(SpanStatusCode.UNSET);
+    });
+
+    it("ends the Images span with UNSET when aborted before iterating", async () => {
+      const sse = createControllableSSEBody([
+        formatSSEFrame({
+          event: "image_generation.partial_image",
+          data: {
+            type: "image_generation.partial_image",
+            b64_json: "cGFydGlhbA==",
+            partial_image_index: 0,
+          },
+        }),
+      ]);
+      const client = createClient(
+        async () =>
+          new Response(sse.body, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          }),
+      );
+
+      const stream = await client.images.generate({
+        prompt: "a lighthouse",
+        stream: true,
+      });
+
+      stream.controller.abort();
+
+      expect(sse.getPulledCount()).toBe(0);
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      expect(spans[0].status.code).toBe(SpanStatusCode.UNSET);
+    });
+
+    it("ends the Chat Completions span with UNSET when return() is called before next()", async () => {
+      const sse = createControllableSSEBody(buildChatSSEFrames(["Hello", " world"]));
+      const client = createClient(
+        async () =>
+          new Response(sse.body, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          }),
+      );
+
+      const stream = await client.chat.completions.create({
+        model: "gpt-4o-mini",
+        messages: [{ role: "user", content: "Hi" }],
+        stream: true,
+      });
+
+      const iterator = stream[Symbol.asyncIterator]();
+      const result = await iterator.return?.();
+
+      expect(result?.done).toBe(true);
+      expect(sse.getPulledCount()).toBe(0);
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      expect(spans[0].status.code).toBe(SpanStatusCode.UNSET);
+    });
+
+    it("ends the Responses span with UNSET when return() is called before next()", async () => {
+      const sse = createControllableSSEBody([
+        formatSSEFrame({
+          event: "response.output_text.delta",
+          data: { type: "response.output_text.delta", delta: "Hello" },
+        }),
+      ]);
+      const client = createClient(
+        async () =>
+          new Response(sse.body, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          }),
+      );
+
+      const stream = await client.responses.create({
+        model: "gpt-4.1",
+        input: "Hi",
+        stream: true,
+      });
+
+      const iterator = stream[Symbol.asyncIterator]();
+      const result = await iterator.return?.();
+
+      expect(result?.done).toBe(true);
+      expect(sse.getPulledCount()).toBe(0);
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      expect(spans[0].status.code).toBe(SpanStatusCode.UNSET);
+    });
+
+    it("ends the Images span with UNSET when return() is called before next()", async () => {
+      const sse = createControllableSSEBody([
+        formatSSEFrame({
+          event: "image_generation.partial_image",
+          data: {
+            type: "image_generation.partial_image",
+            b64_json: "cGFydGlhbA==",
+            partial_image_index: 0,
+          },
+        }),
+      ]);
+      const client = createClient(
+        async () =>
+          new Response(sse.body, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          }),
+      );
+
+      const stream = await client.images.generate({
+        prompt: "a lighthouse",
+        stream: true,
+      });
+
+      const iterator = stream[Symbol.asyncIterator]();
+      const result = await iterator.return?.();
+
+      expect(result?.done).toBe(true);
+      expect(sse.getPulledCount()).toBe(0);
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      expect(spans[0].status.code).toBe(SpanStatusCode.UNSET);
+    });
+
+    it("ends the Chat Completions span with UNSET when controller signal is already aborted on return", async () => {
+      const callerController = new AbortController();
+      const sse = createControllableSSEBody(buildChatSSEFrames(["Hello", " world"]));
+      const client = createClient(async () => {
+        callerController.abort();
+        return new Response(sse.body, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      });
+
+      await client.chat.completions.create(
+        {
+          model: "gpt-4o-mini",
+          messages: [{ role: "user", content: "Hi" }],
+          stream: true,
+        },
+        { signal: callerController.signal },
+      );
+
+      expect(sse.getPulledCount()).toBe(0);
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      expect(spans[0].status.code).toBe(SpanStatusCode.UNSET);
+    });
+
+    it("ends the Chat Completions span with UNSET and partial output when aborted during an in-flight next()", async () => {
+      const encoder = new TextEncoder();
+      const firstFrame = formatSSEFrame({
+        data: {
+          id: "chatcmpl-stalled",
+          object: "chat.completion.chunk",
+          created: 1705535755,
+          model: "gpt-4o-mini",
+          choices: [{ index: 0, delta: { content: "first" }, finish_reason: null }],
+        },
+      });
+      let pullCount = 0;
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            pullCount += 1;
+            if (pullCount === 1) {
+              controller.enqueue(encoder.encode(firstFrame));
+            }
+          },
+        },
+        new CountQueuingStrategy({ highWaterMark: 0 }),
+      );
+      const client = createClient(
+        async () =>
+          new Response(body, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          }),
+      );
+
+      const stream = await client.chat.completions.create({
+        model: "gpt-4o-mini",
+        messages: [{ role: "user", content: "Hi" }],
+        stream: true,
+      });
+
+      const iterator = stream[Symbol.asyncIterator]();
+      const firstResult = await iterator.next();
+      expect(firstResult.done).toBe(false);
+
+      const pendingNext = iterator.next();
+      stream.controller.abort();
+      const abortedResult = await pendingNext;
+
+      expect(abortedResult.done).toBe(true);
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      expect(spans[0].status.code).toBe(SpanStatusCode.UNSET);
+      expect(spans[0].attributes[SemanticConventions.OUTPUT_VALUE]).toBe("first");
+    });
   });
 
   describe("malformed request and response containment", () => {
