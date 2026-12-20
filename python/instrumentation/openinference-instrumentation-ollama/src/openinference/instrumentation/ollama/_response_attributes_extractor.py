@@ -18,7 +18,10 @@ class _ResponseAttributesExtractor:
     def get_attributes(self, response: Any) -> Iterator[Tuple[str, AttributeValue]]:
         # ``ChatResponse`` is a pydantic model; serialize the whole thing as the
         # output value, matching the JSON output of the other instrumentors.
-        yield from get_output_attributes(_output_value(response)).items()
+        value = _output_value(response)
+        if value is _UNSERIALIZABLE:
+            return
+        yield from get_output_attributes(value).items()
 
     def get_extra_attributes(
         self,
@@ -80,6 +83,11 @@ class _ResponseAttributesExtractor:
             yield SpanAttributes.LLM_TOKEN_COUNT_TOTAL, prompt_tokens + completion_tokens
 
 
+# Returned by _output_value when the response cannot be dumped, so no output.value
+# is recorded instead of the string "None".
+_UNSERIALIZABLE = object()
+
+
 def _output_value(response: Any) -> Any:
     """Return what to record as ``output.value`` for ``response``.
 
@@ -97,7 +105,7 @@ def _output_value(response: Any) -> Any:
         value = response.model_dump(mode="json", exclude={"message": {"images"}})
     except Exception:
         logger.exception("Failed to serialize response of type %s", type(response))
-        return None
+        return _UNSERIALIZABLE
     if isinstance(value.get("message"), dict):
         value["message"]["images"] = [_raw_image_value(image) for image in images]
     return value
