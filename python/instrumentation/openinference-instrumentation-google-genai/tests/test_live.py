@@ -2767,19 +2767,100 @@ async def test_using_trace_config_after_connect_masks_only_that_turn(
         await _drain(session)
 
     spans = _spans(in_memory_span_exporter)
-    assert [_kind(span) for span in spans] == ["CHAIN", "LLM", "TOOL", "LLM", "CHAIN", "LLM"]
-    first_chain, first_llm, tool_span, second_llm, second_chain, public_llm = spans
-    assert (first_chain.attributes or {})[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
-    assert (first_chain.attributes or {})[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
-    assert (first_llm.attributes or {})[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
-    assert (first_llm.attributes or {})[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
-    assert (second_llm.attributes or {})[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
-    assert (second_llm.attributes or {})[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
-    assert (tool_span.attributes or {})[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
+    assert [span.name for span in spans] == [
+        "AsyncSession",
+        "AsyncSession.generate",
+        "get_weather",
+        "AsyncSession.generate",
+        "AsyncSession",
+        "AsyncSession.generate",
+    ]
+    first_chain, first_chain_llm, tool_span, second_llm, second_chain, public_llm = spans
+
+    tool_attrs = dict(tool_span.attributes or {})
+    assert tool_attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "TOOL"
+    assert tool_attrs.pop(SpanAttributes.TOOL_NAME) == "get_weather"
+    assert tool_attrs.pop(SpanAttributes.TOOL_ID) == "call-1"
+    assert tool_attrs.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+    assert tool_attrs.pop(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
+    assert not tool_attrs, f"Unexpected attributes on {tool_span.name}: {tool_attrs}"
     assert tool_span.status.description in (None, "")
-    assert (second_chain.attributes or {})[SpanAttributes.INPUT_VALUE] == "public question"
-    assert (second_chain.attributes or {})[SpanAttributes.OUTPUT_VALUE] == "public reply"
-    assert "public question" in str((public_llm.attributes or {})[SpanAttributes.INPUT_VALUE])
+
+    for llm_span in (first_chain_llm, second_llm):
+        llm_attrs = dict(llm_span.attributes or {})
+        assert llm_attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
+        assert llm_attrs.pop(SpanAttributes.LLM_PROVIDER) == "google"
+        assert llm_attrs.pop(SpanAttributes.LLM_MODEL_NAME) == MODEL
+        assert llm_attrs.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+        assert llm_attrs.pop(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
+        assert not llm_attrs, f"Unexpected attributes on {llm_span.name}: {llm_attrs}"
+
+    first_chain_attrs = dict(first_chain.attributes or {})
+    assert first_chain_attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "CHAIN"
+    assert first_chain_attrs.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+    assert first_chain_attrs.pop(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
+    assert not first_chain_attrs, (
+        f"Unexpected attributes on {first_chain.name}: {first_chain_attrs}"
+    )
+
+    public_llm_attrs = dict(public_llm.attributes or {})
+    assert public_llm_attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
+    assert public_llm_attrs.pop(SpanAttributes.LLM_PROVIDER) == "google"
+    assert public_llm_attrs.pop(SpanAttributes.LLM_MODEL_NAME) == MODEL
+    assert public_llm_attrs.pop(SpanAttributes.INPUT_MIME_TYPE) == "application/json"
+    assert json.loads(str(public_llm_attrs.pop(SpanAttributes.INPUT_VALUE))) == {
+        "contents": [{"parts": [{"text": "public question"}], "role": "user"}]
+    }
+    assert public_llm_attrs.pop(SpanAttributes.OUTPUT_MIME_TYPE) == "application/json"
+    assert json.loads(str(public_llm_attrs.pop(SpanAttributes.OUTPUT_VALUE))) == {
+        "parts": [{"text": "public reply"}],
+        "role": "model",
+    }
+    assert (
+        public_llm_attrs.pop(
+            f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_ROLE}"
+        )
+        == "user"
+    )
+    assert (
+        public_llm_attrs.pop(
+            f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"
+        )
+        == "public question"
+    )
+    assert (
+        public_llm_attrs.pop(
+            f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_ROLE}"
+        )
+        == "model"
+    )
+    assert (
+        public_llm_attrs.pop(
+            f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"
+        )
+        == "public reply"
+    )
+    tool_schema = public_llm_attrs.pop(f"{SpanAttributes.LLM_TOOLS}.0.tool.json_schema")
+    assert json.loads(str(tool_schema)) == {
+        "description": "Get weather for a city",
+        "name": "get_weather",
+        "parameters": {
+            "properties": {"city": {"type": "STRING"}},
+            "required": ["city"],
+            "type": "OBJECT",
+        },
+    }
+    assert not public_llm_attrs, f"Unexpected attributes on {public_llm.name}: {public_llm_attrs}"
+
+    second_chain_attrs = dict(second_chain.attributes or {})
+    assert second_chain_attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "CHAIN"
+    assert second_chain_attrs.pop(SpanAttributes.INPUT_MIME_TYPE) == "text/plain"
+    assert second_chain_attrs.pop(SpanAttributes.INPUT_VALUE) == "public question"
+    assert second_chain_attrs.pop(SpanAttributes.OUTPUT_MIME_TYPE) == "text/plain"
+    assert second_chain_attrs.pop(SpanAttributes.OUTPUT_VALUE) == "public reply"
+    assert not second_chain_attrs, (
+        f"Unexpected attributes on {second_chain.name}: {second_chain_attrs}"
+    )
 
 
 async def test_using_trace_config_on_media_input_masks_deferred_turn(
@@ -2798,8 +2879,18 @@ async def test_using_trace_config_on_media_input_masks_deferred_turn(
         )
         await _drain(session)
 
-    chain, llm = _spans(in_memory_span_exporter)
-    assert (chain.attributes or {})[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
-    assert (chain.attributes or {})[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
-    assert (llm.attributes or {})[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
-    assert (llm.attributes or {})[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
+    spans = _spans(in_memory_span_exporter)
+    assert [span.name for span in spans] == ["AsyncSession", "AsyncSession.generate"]
+    chain_attrs = dict(spans[0].attributes or {})
+    assert chain_attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "CHAIN"
+    assert chain_attrs.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+    assert chain_attrs.pop(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
+    assert not chain_attrs, f"Unexpected attributes on {spans[0].name}: {chain_attrs}"
+
+    llm_attrs = dict(spans[1].attributes or {})
+    assert llm_attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
+    assert llm_attrs.pop(SpanAttributes.LLM_PROVIDER) == "google"
+    assert llm_attrs.pop(SpanAttributes.LLM_MODEL_NAME) == MODEL
+    assert llm_attrs.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+    assert llm_attrs.pop(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
+    assert not llm_attrs, f"Unexpected attributes on {spans[1].name}: {llm_attrs}"

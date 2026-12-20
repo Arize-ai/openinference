@@ -256,10 +256,12 @@ def test_start_span_honors_explicit_context_masking_attributes_and_suppression(
     assert summarize.parent is not None
     assert summarize.parent.span_id == finished["alice-parent"].context.span_id
     attrs = dict(summarize.attributes or {})
-    assert attrs[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
-    assert attrs[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
-    assert attrs[SpanAttributes.SESSION_ID] == "alice-session"
-    assert attrs[SpanAttributes.USER_ID] == "bob"
+    assert attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "CHAIN"
+    assert attrs.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+    assert attrs.pop(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
+    assert attrs.pop(SpanAttributes.SESSION_ID) == "alice-session"
+    assert attrs.pop(SpanAttributes.USER_ID) == "bob"
+    assert not attrs, f"Unexpected attributes on summarize: {attrs}"
 
 
 def test_start_span_explicit_empty_context_preserves_ambient_attributes(
@@ -282,10 +284,17 @@ def test_start_span_explicit_empty_context_preserves_ambient_attributes(
     finished = {
         s.name: dict(s.attributes or {}) for s in in_memory_span_exporter.get_finished_spans()
     }
-    assert finished["empty-context"][SpanAttributes.SESSION_ID] == "S1"
-    assert finished["empty-context"][SpanAttributes.USER_ID] == "U1"
-    assert finished["override-context"][SpanAttributes.SESSION_ID] == "S2"
-    assert finished["override-context"][SpanAttributes.USER_ID] == "U1"
+    assert set(finished) == {"empty-context", "override-context"}
+    empty_attrs = finished["empty-context"]
+    assert empty_attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "CHAIN"
+    assert empty_attrs.pop(SpanAttributes.SESSION_ID) == "S1"
+    assert empty_attrs.pop(SpanAttributes.USER_ID) == "U1"
+    assert not empty_attrs, f"Unexpected attributes on empty-context: {empty_attrs}"
+    override_attrs = finished["override-context"]
+    assert override_attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "CHAIN"
+    assert override_attrs.pop(SpanAttributes.SESSION_ID) == "S2"
+    assert override_attrs.pop(SpanAttributes.USER_ID) == "U1"
+    assert not override_attrs, f"Unexpected attributes on override-context: {override_attrs}"
 
 
 def test_start_span_explicit_context_cannot_weaken_ambient_masking_or_suppression(
@@ -305,10 +314,13 @@ def test_start_span_explicit_context_cannot_weaken_ambient_masking_or_suppressio
         suppressed.end()
 
     finished = {s.name: s for s in in_memory_span_exporter.get_finished_spans()}
-    assert "suppressed" not in finished
+    assert set(finished) == {"masked"}
     attrs = dict(finished["masked"].attributes or {})
-    assert attrs[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
-    assert attrs[SpanAttributes.OUTPUT_VALUE] == "visible-out"
+    assert attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "CHAIN"
+    assert attrs.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+    assert attrs.pop(SpanAttributes.OUTPUT_VALUE) == "visible-out"
+    assert attrs.pop(SpanAttributes.OUTPUT_MIME_TYPE) == "text/plain"
+    assert not attrs, f"Unexpected attributes on masked: {attrs}"
 
 
 def test_tracer_llm_and_decision_sync_generators_capture_call_context(
@@ -345,15 +357,17 @@ def test_tracer_llm_and_decision_sync_generators_capture_call_context(
     assert list(suppressed_gen) == ["reply:SUPPRESSED"]
 
     spans = {s.name: s for s in in_memory_span_exporter.get_finished_spans()}
-    for name in ("stream_llm", "stream_decision"):
+    assert set(spans) == {"stream_llm", "stream_decision", "request", "consumer"}
+    for name, kind in (("stream_llm", "LLM"), ("stream_decision", "DECISION")):
         span = spans[name]
         assert span.parent is not None
         assert span.parent.span_id == request_span_id
         attrs = dict(span.attributes or {})
-        assert attrs[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
-        assert attrs[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
-        assert attrs[SpanAttributes.SESSION_ID] == "call-session"
-    assert len(in_memory_span_exporter.get_finished_spans()) == 4
+        assert attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == kind
+        assert attrs.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+        assert attrs.pop(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
+        assert attrs.pop(SpanAttributes.SESSION_ID) == "call-session"
+        assert not attrs, f"Unexpected attributes on {name}: {attrs}"
 
 
 async def test_tracer_llm_and_decision_async_generators_capture_call_context(
@@ -392,15 +406,17 @@ async def test_tracer_llm_and_decision_async_generators_capture_call_context(
     assert [c async for c in suppressed_gen] == ["reply:SUPPRESSED"]
 
     spans = {s.name: s for s in in_memory_span_exporter.get_finished_spans()}
-    for name in ("astream_llm", "astream_decision"):
+    assert set(spans) == {"astream_llm", "astream_decision", "request", "consumer"}
+    for name, kind in (("astream_llm", "LLM"), ("astream_decision", "DECISION")):
         span = spans[name]
         assert span.parent is not None
         assert span.parent.span_id == request_span_id
         attrs = dict(span.attributes or {})
-        assert attrs[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
-        assert attrs[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
-        assert attrs[SpanAttributes.SESSION_ID] == "async-call-session"
-    assert len(in_memory_span_exporter.get_finished_spans()) == 4
+        assert attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == kind
+        assert attrs.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+        assert attrs.pop(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
+        assert attrs.pop(SpanAttributes.SESSION_ID) == "async-call-session"
+        assert not attrs, f"Unexpected attributes on {name}: {attrs}"
 
 
 def test_using_decorators_on_generators_capture_call_context(
@@ -418,9 +434,11 @@ def test_using_decorators_on_generators_capture_call_context(
 
     assert list(gen) == ["ok:SECRET"]
     attrs = _attrs(in_memory_span_exporter)
-    assert attrs[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
-    assert attrs[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
-    assert attrs[SpanAttributes.SESSION_ID] == "deco-session"
+    assert attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
+    assert attrs.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+    assert attrs.pop(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
+    assert attrs.pop(SpanAttributes.SESSION_ID) == "deco-session"
+    assert not attrs, f"Unexpected attributes on stream_stacked: {attrs}"
 
 
 async def test_using_decorators_on_async_generators_capture_call_context(
@@ -439,9 +457,11 @@ async def test_using_decorators_on_async_generators_capture_call_context(
 
     assert [c async for c in gen] == ["ok:SECRET"]
     attrs = _attrs(in_memory_span_exporter)
-    assert attrs[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
-    assert attrs[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
-    assert attrs[SpanAttributes.SESSION_ID] == "async-deco-session"
+    assert attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
+    assert attrs.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+    assert attrs.pop(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
+    assert attrs.pop(SpanAttributes.SESSION_ID) == "async-deco-session"
+    assert not attrs, f"Unexpected attributes on astream_stacked: {attrs}"
 
 
 def test_unconsumed_tracer_llm_generator_does_not_leak_span_or_context(
@@ -499,11 +519,12 @@ def test_tracer_llm_sync_generator_close_throw_and_cross_thread(
     by_session = {dict(s.attributes or {})[SpanAttributes.SESSION_ID]: s for s in spans}
     for session in ("close-session", "throw-session", "thread-session"):
         attrs = dict(by_session[session].attributes or {})
-        assert attrs[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
+        assert attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
+        assert attrs.pop(SpanAttributes.SESSION_ID) == session
+        assert attrs.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
         if session == "thread-session":
-            assert attrs[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
-        else:
-            assert SpanAttributes.OUTPUT_VALUE not in attrs
+            assert attrs.pop(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
+        assert not attrs, f"Unexpected attributes on {session}: {attrs}"
     assert by_session["throw-session"].status.status_code == StatusCode.ERROR
     assert any(e.name == "exception" for e in by_session["throw-session"].events)
 
@@ -581,10 +602,11 @@ async def test_tracer_llm_async_generator_aclose_athrow_cross_task_and_cancel(
     by_session = {dict(s.attributes or {})[SpanAttributes.SESSION_ID]: s for s in spans}
     for session in ("aclose-session", "athrow-session", "call-s", "cancel-session"):
         attrs = dict(by_session[session].attributes or {})
-        assert attrs[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
+        assert attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
+        assert attrs.pop(SpanAttributes.SESSION_ID) == session
+        assert attrs.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
         if session == "call-s":
-            assert attrs[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
-        else:
-            assert SpanAttributes.OUTPUT_VALUE not in attrs
+            assert attrs.pop(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
+        assert not attrs, f"Unexpected attributes on {session}: {attrs}"
     assert by_session["athrow-session"].status.status_code == StatusCode.ERROR
     assert any(e.name == "exception" for e in by_session["athrow-session"].events)

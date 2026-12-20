@@ -15,7 +15,13 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import Tracer
 
-from openinference.instrumentation import REDACTED_VALUE, OITracer, TraceConfig
+from openinference.instrumentation import (
+    REDACTED_VALUE,
+    OITracer,
+    TraceConfig,
+    using_session,
+    using_user,
+)
 from openinference.instrumentation.bedrock import _model_invocation_wrapper
 from openinference.instrumentation.bedrock._wrappers import _InvokeModelWithResponseStream
 from openinference.instrumentation.bedrock.utils.anthropic._attributes import (
@@ -26,6 +32,7 @@ from openinference.instrumentation.bedrock.utils.anthropic._messages import (
     _attributes_from_image_param,
     _attributes_from_request,
 )
+from openinference.semconv.trace import SpanAttributes
 
 _CASSETTES_DIR = Path(__file__).resolve().parent / "cassettes"
 
@@ -513,6 +520,52 @@ class TestClaudeInvokeModelMessageApi:
         assert len(spans) == 1
         assert spans[0].status.is_ok
         _assert_invoke_model_span_attributes(dict(spans[0].attributes or {}), prompt)
+
+    @pytest.mark.order(after="test_async_invoke_model")
+    async def test_async_invoke_model_captures_call_context_attributes(
+        self,
+        in_memory_span_exporter: InMemorySpanExporter,
+        read_aio_cassette: Any,
+    ) -> None:
+        """Context attributes on async invoke_model must reflect call time, not read time."""
+        prompt = {
+            "messages": [
+                {"role": "user", "content": "Hello there."},
+                {"role": "assistant", "content": "Hi, I'm Claude. How can I help you?"},
+                {"role": "user", "content": "Can you explain LLMs in plain English?"},
+            ],
+            "max_tokens": 1000,
+            "temperature": 0.7,
+            "anthropic_version": "bedrock-2023-05-31",
+        }
+        with aioresponses() as m:
+            read_aio_cassette(
+                str(_CASSETTES_DIR / "TestClaudeInvokeModelMessageApi.test_invoke_model.yaml"),
+                m,
+            )
+            session = aioboto3.session.Session()
+            async with session.client(
+                "bedrock-runtime",
+                region_name="us-east-1",
+                aws_access_key_id="123",
+                aws_secret_access_key="321",
+            ) as client:
+                with using_session("alice-session"), using_user("alice"):
+                    response = await client.invoke_model(
+                        modelId="anthropic.claude-3-haiku-20240307-v1:0",
+                        body=json.dumps(prompt),
+                    )
+                with using_session("bob-session"), using_user("bob"):
+                    body = response.get("body")
+                    data = await body.read()
+                    json.loads(data.decode())
+        spans = in_memory_span_exporter.get_finished_spans()
+        assert len(spans) == 1
+        assert spans[0].status.is_ok
+        attrs = dict(spans[0].attributes or {})
+        assert attrs.pop(SpanAttributes.SESSION_ID) == "alice-session"
+        assert attrs.pop(SpanAttributes.USER_ID) == "alice"
+        _assert_invoke_model_span_attributes(attrs, prompt)
 
     @pytest.mark.vcr(
         before_record_request=lambda _: _.headers.clear() or _,

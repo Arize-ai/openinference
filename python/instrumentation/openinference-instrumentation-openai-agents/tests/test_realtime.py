@@ -2205,21 +2205,189 @@ def test_using_trace_config_around_turn_masks_only_that_turn(
     users = spans[_USER_KIND]
     llms = spans[OpenInferenceSpanKindValues.LLM.value]
     assert len(turns) == 3
-    assert turns[0].attributes.get(SpanAttributes.SESSION_ID) == "pin-session"
-    assert SpanAttributes.INPUT_VALUE not in (turns[0].attributes or {})
-    assert SpanAttributes.OUTPUT_VALUE not in (turns[0].attributes or {})
-    assert SpanAttributes.INPUT_VALUE not in (users[0].attributes or {})
-    assert "output.audio.url" not in (llms[0].attributes or {})
-    assert "output.audio.transcript" not in (llms[0].attributes or {})
+    assert len(users) == 3
+    assert len(llms) == 3
 
-    assert turns[1].attributes.get(SpanAttributes.INPUT_VALUE) == "public question"
-    assert turns[1].attributes.get(SpanAttributes.OUTPUT_VALUE) == "Public reply."
-    assert users[1].attributes.get(SpanAttributes.INPUT_VALUE) == "public question"
-    assert (llms[1].attributes or {}).get("output.audio.transcript") == "Public reply."
+    turn0 = dict(turns[0].attributes or {})
+    assert turn0.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == _AUDIO_KIND
+    assert turn0.pop(SpanAttributes.SESSION_ID) == "pin-session"
+    assert turn0.pop(_realtime._END_REASON) == _realtime._END_REASON_COMPLETE
+    assert not turn0, f"Unexpected attributes on turn 0: {turn0}"
 
-    assert SpanAttributes.INPUT_VALUE not in (turns[2].attributes or {})
-    assert SpanAttributes.OUTPUT_VALUE not in (turns[2].attributes or {})
-    assert "input.audio.url" not in (users[2].attributes or {})
-    assert "input.audio.transcript" not in (users[2].attributes or {})
-    assert "output.audio.url" not in (llms[2].attributes or {})
-    assert "output.audio.transcript" not in (llms[2].attributes or {})
+    user0 = dict(users[0].attributes or {})
+    assert user0.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == _USER_KIND
+    assert user0.pop(SpanAttributes.SESSION_ID) == "pin-session"
+    assert not user0, f"Unexpected attributes on user 0: {user0}"
+
+    llm0 = dict(llms[0].attributes or {})
+    assert llm0.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.LLM.value
+    assert llm0.pop(SpanAttributes.SESSION_ID) == "pin-session"
+    assert llm0.pop(SpanAttributes.LLM_SYSTEM) == _realtime._OPENAI_SYSTEM
+    assert llm0.pop(SpanAttributes.LLM_MODEL_NAME) == "gpt-realtime"
+    assert isinstance(llm0.pop(_realtime._TIME_TO_FIRST_TOKEN_MS), int)
+    assert not llm0, f"Unexpected attributes on llm 0: {llm0}"
+
+    turn1 = dict(turns[1].attributes or {})
+    assert turn1.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == _AUDIO_KIND
+    assert turn1.pop(SpanAttributes.INPUT_VALUE) == "public question"
+    assert turn1.pop(SpanAttributes.OUTPUT_VALUE) == "Public reply."
+    assert turn1.pop(_realtime._END_REASON) == _realtime._END_REASON_COMPLETE
+    assert not turn1, f"Unexpected attributes on turn 1: {turn1}"
+
+    user1 = dict(users[1].attributes or {})
+    assert user1.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == _USER_KIND
+    assert user1.pop(SpanAttributes.INPUT_VALUE) == "public question"
+    assert user1.pop(SpanAttributes.INPUT_MIME_TYPE) == "text/plain"
+    assert not user1, f"Unexpected attributes on user 1: {user1}"
+
+    llm1 = dict(llms[1].attributes or {})
+    assert llm1.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.LLM.value
+    assert llm1.pop(SpanAttributes.LLM_SYSTEM) == _realtime._OPENAI_SYSTEM
+    assert llm1.pop(SpanAttributes.LLM_MODEL_NAME) == "gpt-realtime"
+    assert isinstance(llm1.pop(_realtime._TIME_TO_FIRST_TOKEN_MS), int)
+    assert llm1.pop(_realtime._OUTPUT_AUDIO_URL).startswith("data:audio/wav;base64,")
+    assert llm1.pop(_realtime._OUTPUT_AUDIO_MIME_TYPE) == "audio/wav"
+    assert llm1.pop(_realtime._OUTPUT_AUDIO_TRANSCRIPT) == "Public reply."
+    assert not llm1, f"Unexpected attributes on llm 1: {llm1}"
+
+    turn2 = dict(turns[2].attributes or {})
+    assert turn2.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == _AUDIO_KIND
+    assert turn2.pop(_realtime._END_REASON) == _realtime._END_REASON_COMPLETE
+    assert not turn2, f"Unexpected attributes on turn 2: {turn2}"
+
+    user2 = dict(users[2].attributes or {})
+    assert user2.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == _USER_KIND
+    assert not user2, f"Unexpected attributes on user 2: {user2}"
+
+    llm2 = dict(llms[2].attributes or {})
+    assert llm2.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.LLM.value
+    assert llm2.pop(SpanAttributes.LLM_SYSTEM) == _realtime._OPENAI_SYSTEM
+    assert llm2.pop(SpanAttributes.LLM_MODEL_NAME) == "gpt-realtime"
+    assert isinstance(llm2.pop(_realtime._TIME_TO_FIRST_TOKEN_MS), int)
+    assert not llm2, f"Unexpected attributes on llm 2: {llm2}"
+
+
+def test_instrument_and_uninstrument_wraps_and_restores_realtime_send_message(
+    tracer_provider: trace_api.TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    from agents.realtime.agent import RealtimeAgent
+    from agents.realtime.events import RealtimeRawModelEvent
+    from agents.realtime.model_events import RealtimeModelRawServerEvent
+    from agents.realtime.session import RealtimeSession
+
+    from openinference.instrumentation.openai_agents import OpenAIAgentsInstrumentor
+
+    class _FakeModel:
+        def __init__(self) -> None:
+            self.sent_events: list[Any] = []
+            self.closed = False
+
+        async def send_event(self, event: Any) -> None:
+            self.sent_events.append(event)
+
+        def remove_listener(self, listener: Any) -> None:
+            return None
+
+        async def close(self) -> None:
+            self.closed = True
+
+    orig_put_event = RealtimeSession._put_event
+    orig_send_audio = RealtimeSession.send_audio
+    orig_send_message = RealtimeSession.send_message
+    orig_close = RealtimeSession.close
+
+    instrumentor = OpenAIAgentsInstrumentor()
+    model = _FakeModel()
+    session = RealtimeSession(model=model, agent=RealtimeAgent(name="assistant"), context=None)  # type: ignore[arg-type]
+
+    async def _drive_session() -> None:
+        await session._put_event(
+            RealtimeRawModelEvent(
+                data=RealtimeModelRawServerEvent(
+                    data={"type": "session.created", "session": {"id": "sess-1"}}
+                ),
+                info=session._event_info,
+            )
+        )
+        with (
+            using_trace_config(hide_inputs=True, hide_outputs=True),
+            using_session("instrumented-session"),
+        ):
+            await session.send_message("my PIN is 4929")
+        for payload in (
+            {
+                "type": "conversation.item.created",
+                "item": {
+                    "id": "item-1",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "my PIN is 4929"}],
+                },
+            },
+            {
+                "type": "response.created",
+                "response": {"id": "resp-1", "model": "gpt-realtime"},
+            },
+            {
+                "type": "response.output_audio_transcript.done",
+                "response_id": "resp-1",
+                "transcript": "Got your PIN.",
+            },
+            {
+                "type": "response.done",
+                "response": {"id": "resp-1", "model": "gpt-realtime"},
+            },
+        ):
+            await session._put_event(
+                RealtimeRawModelEvent(
+                    data=RealtimeModelRawServerEvent(data=payload),
+                    info=session._event_info,
+                )
+            )
+        await session.close()
+
+    try:
+        instrumentor.instrument(tracer_provider=tracer_provider)
+        assert RealtimeSession._put_event is not orig_put_event
+        assert RealtimeSession.send_audio is not orig_send_audio
+        assert RealtimeSession.send_message is not orig_send_message
+        assert RealtimeSession.close is not orig_close
+
+        asyncio.run(_drive_session())
+    finally:
+        instrumentor.uninstrument()
+
+    assert RealtimeSession._put_event is orig_put_event
+    assert RealtimeSession.send_audio is orig_send_audio
+    assert RealtimeSession.send_message is orig_send_message
+    assert RealtimeSession.close is orig_close
+    assert len(model.sent_events) == 1
+    assert model.closed is True
+
+    spans = _spans_by_kind(in_memory_span_exporter)
+    turns = spans[_AUDIO_KIND]
+    users = spans[_USER_KIND]
+    llms = spans[OpenInferenceSpanKindValues.LLM.value]
+    assert len(turns) == 1
+    assert len(users) == 1
+    assert len(llms) == 1
+
+    turn_attrs = dict(turns[0].attributes or {})
+    assert turn_attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == _AUDIO_KIND
+    assert turn_attrs.pop(SpanAttributes.SESSION_ID) == "instrumented-session"
+    assert turn_attrs.pop(_realtime._END_REASON) == _realtime._END_REASON_COMPLETE
+    assert not turn_attrs, f"Unexpected attributes on turn: {turn_attrs}"
+
+    user_attrs = dict(users[0].attributes or {})
+    assert user_attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == _USER_KIND
+    assert user_attrs.pop(SpanAttributes.SESSION_ID) == "instrumented-session"
+    assert not user_attrs, f"Unexpected attributes on user: {user_attrs}"
+
+    llm_attrs = dict(llms[0].attributes or {})
+    assert llm_attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == (
+        OpenInferenceSpanKindValues.LLM.value
+    )
+    assert llm_attrs.pop(SpanAttributes.SESSION_ID) == "instrumented-session"
+    assert llm_attrs.pop(SpanAttributes.LLM_SYSTEM) == _realtime._OPENAI_SYSTEM
+    assert llm_attrs.pop(SpanAttributes.LLM_MODEL_NAME) == "gpt-realtime"
+    assert not llm_attrs, f"Unexpected attributes on llm: {llm_attrs}"

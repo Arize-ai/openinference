@@ -4,9 +4,13 @@ from typing import Any, Callable, Dict
 import aioboto3
 import boto3
 import pytest
+import vcr  # type: ignore[import-untyped]
 from aioresponses import aioresponses
 from opentelemetry.sdk import trace as trace_sdk
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+from openinference.instrumentation import using_session, using_user
+from openinference.semconv.trace import SpanAttributes
 
 _CASSETTES_DIR = Path(__file__).parent / "cassettes"
 _CLIENT_KWARGS = {
@@ -319,3 +323,59 @@ async def test_async_retrieve_and_generate_stream(
                 events.append(event)
     assert len(events) > 0
     validate_rag_span_attributes(in_memory_span_exporter)
+
+
+def test_retrieve_and_generate_stream_captures_call_context_attributes(
+    tracer_provider: trace_sdk.TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """Context attributes on retrieve_and_generate_stream must reflect call time, not read time."""
+    client = boto3.client("bedrock-agent-runtime", **_CLIENT_KWARGS)
+    cassette = str(_CASSETTES_DIR / "test_retrieve_and_generate_stream.yaml")
+    with vcr.use_cassette(cassette, record_mode="none", decode_compressed_response=True):
+        with using_session("alice-session"), using_user("alice"):
+            response_stream = client.retrieve_and_generate_stream(
+                input=_EXTERNAL_S3_RAG_INPUT,
+                retrieveAndGenerateConfiguration=_EXTERNAL_S3_RAG_CONFIG,
+            )
+        with using_session("bob-session"), using_user("bob"):
+            response = list(response_stream["stream"])
+    assert isinstance(response, list)
+    assert len(response) > 0
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attrs = dict(spans[0].attributes or {})
+    assert attrs.pop(SpanAttributes.SESSION_ID) == "alice-session"
+    assert attrs.pop(SpanAttributes.USER_ID) == "alice"
+    _assert_external_s3_rag_span_attributes(attrs)
+
+
+@pytest.mark.order(after="test_retrieve_and_generate_stream")
+async def test_async_retrieve_and_generate_stream_captures_call_context_attributes(
+    in_memory_span_exporter: InMemorySpanExporter,
+    read_aio_cassette: Any,
+) -> None:
+    """Async retrieve_and_generate_stream captures call-time context attributes."""
+    with aioresponses() as m:
+        read_aio_cassette(
+            str(_CASSETTES_DIR / "test_retrieve_and_generate_stream.yaml"),
+            m,
+        )
+        session = aioboto3.session.Session(region_name=_CLIENT_KWARGS["region_name"])
+        async with session.client("bedrock-agent-runtime", **_CLIENT_KWARGS) as client:
+            with using_session("alice-session"), using_user("alice"):
+                response_stream = await client.retrieve_and_generate_stream(
+                    input=_EXTERNAL_S3_RAG_INPUT,
+                    retrieveAndGenerateConfiguration=_EXTERNAL_S3_RAG_CONFIG,
+                )
+            with using_session("bob-session"), using_user("bob"):
+                events = []
+                async for event in response_stream["stream"]:
+                    events.append(event)
+    assert len(events) > 0
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attrs = dict(spans[0].attributes or {})
+    assert attrs.pop(SpanAttributes.SESSION_ID) == "alice-session"
+    assert attrs.pop(SpanAttributes.USER_ID) == "alice"
+    _assert_external_s3_rag_span_attributes(attrs)

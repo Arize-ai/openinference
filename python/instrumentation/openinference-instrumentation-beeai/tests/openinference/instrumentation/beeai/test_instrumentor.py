@@ -1,3 +1,4 @@
+import json
 from typing import Any
 
 import pytest
@@ -306,13 +307,47 @@ async def test_nested_runs_preserve_trace_config_suppression_and_session(
     await workflow.run(State())
 
     spans = {span.name: span for span in in_memory_span_exporter.get_finished_spans()}
-    assert "suppressed_tool" not in spans
+    assert set(spans) == {"refund_card", "Workflow"}
+
     tool_span = spans["refund_card"]
-    attrs = dict(tool_span.attributes or {})
-    assert attrs[INPUT_VALUE] == REDACTED_VALUE
-    assert attrs[OUTPUT_VALUE] == REDACTED_VALUE
-    assert attrs[SESSION_ID] == "nested-s"
     assert tool_span.parent is not None
+    tool_attrs = dict(tool_span.attributes or {})
+    assert tool_attrs.pop(OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.TOOL.value
+    assert tool_attrs.pop(INPUT_VALUE) == REDACTED_VALUE
+    assert tool_attrs.pop(OUTPUT_VALUE) == REDACTED_VALUE
+    assert tool_attrs.pop(SESSION_ID) == "nested-s"
+    assert tool_attrs.pop(SpanAttributes.TOOL_NAME) == "refund_card"
+    assert tool_attrs.pop(SpanAttributes.TOOL_DESCRIPTION) == "Refund a card."
+    assert json.loads(str(tool_attrs.pop(TOOL_JSON_SCHEMA))) == {
+        "properties": {"card": {"title": "Card", "type": "string"}},
+        "required": ["card"],
+        "title": "refund_card",
+        "type": "object",
+    }
+    assert tool_attrs.pop("metadata.class_name") == "FunctionTool"
+    assert tool_attrs.pop("metadata.output_class") == "StringToolOutput"
+    assert tool_attrs.pop("metadata.is_empty") is False
+    assert not tool_attrs, f"Unexpected attributes on refund_card: {tool_attrs}"
+
+    workflow_attrs = dict(spans["Workflow"].attributes or {})
+    assert workflow_attrs.pop(OPENINFERENCE_SPAN_KIND) == CHAIN
+    assert workflow_attrs.pop(INPUT_VALUE) == '{"state": {"result": ""}, "options": null}'
+    assert workflow_attrs.pop(INPUT_MIME_TYPE) == JSON
+    assert workflow_attrs.pop(OUTPUT_VALUE) == '{"result": "refunded:4929-CANARY"}'
+    assert workflow_attrs.pop(OUTPUT_MIME_TYPE) == JSON
+    assert workflow_attrs.pop("metadata.class_name") == "Workflow"
+    assert workflow_attrs.pop("metadata.name") == "Workflow"
+    assert workflow_attrs.pop("metadata.all_steps") == ("step",)
+    assert workflow_attrs.pop("metadata.schema.properties.result.default") == ""
+    assert workflow_attrs.pop("metadata.schema.properties.result.title") == "Result"
+    assert workflow_attrs.pop("metadata.schema.properties.result.type") == "string"
+    assert workflow_attrs.pop("metadata.schema.title") == "State"
+    assert workflow_attrs.pop("metadata.schema.type") == "object"
+    assert workflow_attrs.pop("metadata.current_step") == "step"
+    assert workflow_attrs.pop("metadata.state.result") == "refunded:4929-CANARY"
+    assert workflow_attrs.pop("metadata.steps.0.name") == "step"
+    assert workflow_attrs.pop("metadata.steps.0.state.result") == "refunded:4929-CANARY"
+    assert not workflow_attrs, f"Unexpected attributes on Workflow: {workflow_attrs}"
 
 
 @pytest.mark.asyncio

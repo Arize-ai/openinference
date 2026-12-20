@@ -97,6 +97,7 @@ class TestTeam:
             RequestUsage,
         )
         from autogen_core.tools import Tool, ToolSchema
+        from pydantic import BaseModel
 
         class _FakeModelClient(ChatCompletionClient):
             def __init__(self) -> None:
@@ -105,6 +106,7 @@ class TestTeam:
                     "function_calling": False,
                     "json_output": False,
                     "family": "unknown",
+                    "structured_output": False,
                 }
 
             async def create(
@@ -112,7 +114,7 @@ class TestTeam:
                 messages: Sequence[LLMMessage],
                 *,
                 tools: Sequence[Tool | ToolSchema] = (),
-                json_output: Optional[bool] = None,
+                json_output: Optional[bool | type[BaseModel]] = None,
                 extra_create_args: Mapping[str, Any] = {},
                 cancellation_token: Optional[CancellationToken] = None,
             ) -> CreateResult:
@@ -193,15 +195,31 @@ class TestTeam:
                 await team.run(task="Refund my card 4929-CANARY-7f3a.")
 
             spans = list(in_memory_span_exporter.get_finished_spans())
-            assert any(s.name == "helper.on_messages_stream" for s in spans)
-            for span in spans:
-                attrs = dict(span.attributes or {})
-                assert attrs.get(SpanAttributes.SESSION_ID) == "bob-session", span.name
-                assert attrs.get(SpanAttributes.USER_ID) == "bob", span.name
-                if SpanAttributes.INPUT_VALUE in attrs:
-                    assert attrs[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE, span.name
-                if SpanAttributes.OUTPUT_VALUE in attrs:
-                    assert attrs[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE, span.name
+            assert [s.name for s in spans] == [
+                "helper.on_messages_stream",
+                "RoundRobinGroupChat.run_stream",
+            ]
+            agent_attrs = dict(spans[0].attributes or {})
+            assert agent_attrs.pop(SpanAttributes.SESSION_ID) == "bob-session"
+            assert agent_attrs.pop(SpanAttributes.USER_ID) == "bob"
+            assert agent_attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "AGENT"
+            assert agent_attrs.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+            assert agent_attrs.pop(SpanAttributes.GRAPH_NODE_ID) == "helper"
+            assert agent_attrs.pop(SpanAttributes.GRAPH_NODE_PARENT_ID) == "start"
+            assert not agent_attrs, f"Unexpected attributes on {spans[0].name}: {agent_attrs}"
+
+            team_attrs = dict(spans[1].attributes or {})
+            assert team_attrs.pop(SpanAttributes.SESSION_ID) == "bob-session"
+            assert team_attrs.pop(SpanAttributes.USER_ID) == "bob"
+            assert team_attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "CHAIN"
+            assert team_attrs.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+            assert team_attrs.pop(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
+            assert isinstance(team_attrs.pop("team_id"), str)
+            assert team_attrs.pop("participant_names") == ("helper",)
+            assert team_attrs.pop("participant_descriptions") == (
+                "An agent that provides assistance with ability to use tools.",
+            )
+            assert not team_attrs, f"Unexpected attributes on {spans[1].name}: {team_attrs}"
 
             in_memory_span_exporter.clear()
             await team.reset()
@@ -232,9 +250,14 @@ class TestTeam:
                 cancellation_token=CancellationToken(),
             )
         _ = [item async for item in stream]
-        spans = in_memory_span_exporter.get_finished_spans()
-        lazy_span = next(s for s in spans if s.name == "lazy.on_messages_stream")
-        assert (lazy_span.attributes or {})[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
+        spans = list(in_memory_span_exporter.get_finished_spans())
+        assert [s.name for s in spans] == ["lazy.on_messages_stream"]
+        attrs = dict(spans[0].attributes or {})
+        assert attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "AGENT"
+        assert attrs.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+        assert attrs.pop(SpanAttributes.GRAPH_NODE_ID) == "lazy"
+        assert attrs.pop(SpanAttributes.GRAPH_NODE_PARENT_ID) == "start"
+        assert not attrs, f"Unexpected attributes on {spans[0].name}: {attrs}"
 
     @pytest.mark.asyncio
     async def test_streams_preserve_consumer_context_between_yields(
@@ -304,15 +327,31 @@ class TestTeam:
         assert team_items > 0
 
         spans = list(in_memory_span_exporter.get_finished_spans())
-        names = {s.name for s in spans}
-        assert "lazy.on_messages_stream" in names
-        assert "RoundRobinGroupChat.run_stream" in names
-        assert "helper.on_messages_stream" in names
-        for span in spans:
+        assert [s.name for s in spans] == [
+            "lazy.on_messages_stream",
+            "helper.on_messages_stream",
+            "RoundRobinGroupChat.run_stream",
+        ]
+        for span, node_id in ((spans[0], "lazy"), (spans[1], "helper")):
             attrs = dict(span.attributes or {})
-            assert attrs.get(SpanAttributes.SESSION_ID) == "call-session", span.name
-            if SpanAttributes.INPUT_VALUE in attrs:
-                assert attrs[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE, span.name
+            assert attrs.pop(SpanAttributes.SESSION_ID) == "call-session"
+            assert attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "AGENT"
+            assert attrs.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+            assert attrs.pop(SpanAttributes.GRAPH_NODE_ID) == node_id
+            assert attrs.pop(SpanAttributes.GRAPH_NODE_PARENT_ID) == "start"
+            assert not attrs, f"Unexpected attributes on {span.name}: {attrs}"
+
+        team_attrs = dict(spans[2].attributes or {})
+        assert team_attrs.pop(SpanAttributes.SESSION_ID) == "call-session"
+        assert team_attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "CHAIN"
+        assert team_attrs.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+        assert team_attrs.pop(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
+        assert isinstance(team_attrs.pop("team_id"), str)
+        assert team_attrs.pop("participant_names") == ("helper",)
+        assert team_attrs.pop("participant_descriptions") == (
+            "An agent that provides assistance with ability to use tools.",
+        )
+        assert not team_attrs, f"Unexpected attributes on {spans[2].name}: {team_attrs}"
 
     @pytest.mark.asyncio
     async def test_streams_preserve_suppression_when_consumed_outside_scope(

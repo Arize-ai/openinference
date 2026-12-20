@@ -24,10 +24,10 @@ from opentelemetry.trace import Span, Status, StatusCode, set_span_in_context
 from openinference.instrumentation import (
     OITracer,
     TraceConfig,
-    get_attributes_from_context,
     get_current_trace_config,
 )
 from openinference.instrumentation.config import _HIDDEN_FIELDS_KEY
+from openinference.instrumentation.context_attributes import CONTEXT_ATTRIBUTES
 from openinference.instrumentation.openai_agents._processor import _map_finish_reason
 from openinference.semconv.trace import (
     OpenInferenceLLMSystemValues,
@@ -329,8 +329,10 @@ class _RealtimeSessionState:
 
     def _merge_context(self, base: Context, override: Context) -> Context:
         merged = base
-        for key, value in get_attributes_from_context(override):
-            merged = set_value(key, value, merged)
+        for key in CONTEXT_ATTRIBUTES:
+            value = get_value(key, override)
+            if value is not None:
+                merged = set_value(key, value, merged)
         base_hidden = cast(Optional[frozenset[str]], get_value(_HIDDEN_FIELDS_KEY, base))
         override_hidden = cast(Optional[frozenset[str]], get_value(_HIDDEN_FIELDS_KEY, override))
         if base_hidden or override_hidden:
@@ -353,7 +355,7 @@ class _RealtimeSessionState:
         when the application sends a message or audio chunk."""
         caller_ctx = context_api.get_current()
         has_hidden = bool(get_value(_HIDDEN_FIELDS_KEY, caller_ctx))
-        has_attrs = any(True for _ in get_attributes_from_context(caller_ctx))
+        has_attrs = any(get_value(key, caller_ctx) is not None for key in CONTEXT_ATTRIBUTES)
         if not has_hidden and not has_attrs:
             return
         turn = self._latest_turn

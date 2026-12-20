@@ -30,6 +30,7 @@ from openinference.semconv.trace import OpenInferenceSpanKindValues
 
 from ._span_helpers import (
     INPUT_MIME_TYPE,
+    INPUT_VALUE,
     LLM_TOKEN_COUNT_TOTAL,
     OPENINFERENCE_SPAN_KIND,
     OUTPUT_MIME_TYPE,
@@ -338,7 +339,7 @@ def test_pending_child_start_keeps_event_masking_attributes_and_suppression(
             _SpanStartSpec(
                 name="gpt-4.llm_call",
                 span_kind=OpenInferenceSpanKindValues.LLM,
-                attributes={"input.value": "secret-prompt"},
+                attributes={INPUT_VALUE: "secret-prompt"},
             ),
         )
 
@@ -362,10 +363,16 @@ def test_pending_child_start_keeps_event_masking_attributes_and_suppression(
         assembler.end_span(_end_event("late-parent"), _SpanEndSpec(output="done"))
 
     spans = {span.name: span for span in _finished_spans(in_memory_span_exporter)}
-    assert "suppressed.tool" not in spans
+    assert set(spans) == {"gpt-4.llm_call", "crew.kickoff"}
     llm_attrs = dict(spans["gpt-4.llm_call"].attributes or {})
-    assert llm_attrs["input.value"] == REDACTED_VALUE
-    assert llm_attrs[OUTPUT_VALUE] == REDACTED_VALUE
-    assert llm_attrs[SESSION_ID] == "alice-session"
+    assert llm_attrs.pop(OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.LLM.value
+    assert llm_attrs.pop(INPUT_VALUE) == REDACTED_VALUE
+    assert llm_attrs.pop(OUTPUT_VALUE) == REDACTED_VALUE
+    assert llm_attrs.pop(SESSION_ID) == "alice-session"
+    assert not llm_attrs, f"Unexpected attributes on gpt-4.llm_call: {llm_attrs}"
     parent_attrs = dict(spans["crew.kickoff"].attributes or {})
-    assert parent_attrs[SESSION_ID] == "bob-session"
+    assert parent_attrs.pop(OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.CHAIN.value
+    assert parent_attrs.pop(OUTPUT_VALUE) == "done"
+    assert parent_attrs.pop(OUTPUT_MIME_TYPE) == TEXT
+    assert parent_attrs.pop(SESSION_ID) == "bob-session"
+    assert not parent_attrs, f"Unexpected attributes on crew.kickoff: {parent_attrs}"

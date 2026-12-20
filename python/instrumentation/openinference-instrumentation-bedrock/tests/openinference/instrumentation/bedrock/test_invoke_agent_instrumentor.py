@@ -10,6 +10,8 @@ from opentelemetry.sdk import trace as trace_sdk
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 
+from openinference.semconv.trace import SpanAttributes
+
 _CASSETTES_DIR = Path(__file__).parent / "cassettes"
 
 
@@ -1699,14 +1701,97 @@ def test_invoke_agent_stream_read_after_using_trace_config_masks_child_spans(
             list(response["completion"])
 
     spans = in_memory_span_exporter.get_finished_spans()
-    assert len(spans) == 5
-    for span in spans:
-        attrs = dict(span.attributes or {})
-        assert attrs.get("session.id") == "alice-session", span.name
-        assert attrs.get("user.id") == "alice", span.name
-        if "input.value" in attrs:
-            assert attrs["input.value"] == REDACTED_VALUE, span.name
-        if "output.value" in attrs:
-            assert attrs["output.value"] == REDACTED_VALUE, span.name
-        assert not any(k.startswith("llm.input_messages.") for k in attrs), span.name
-        assert not any(k.startswith("llm.output_messages.") for k in attrs), span.name
+    assert [s.name for s in spans] == [
+        "LLM",
+        "action_group",
+        "LLM",
+        "orchestrationTrace",
+        "bedrock_agent.invoke_agent",
+    ]
+    expected_invocation_params = {
+        "temperature": 0.0,
+        "topP": 1.0,
+        "topK": 250,
+        "maximumLength": 2048,
+        "stopSequences": ["</invoke>", "</answer>", "</error>"],
+    }
+
+    first_llm = dict(spans[0].attributes or {})
+    assert first_llm.pop(SpanAttributes.SESSION_ID) == "alice-session"
+    assert first_llm.pop(SpanAttributes.USER_ID) == "alice"
+    assert first_llm.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
+    assert first_llm.pop(SpanAttributes.LLM_PROVIDER) == "aws"
+    assert first_llm.pop(SpanAttributes.LLM_MODEL_NAME) == "claude-3-5-sonnet-20240620"
+    assert first_llm.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+    assert first_llm.pop(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
+    assert (
+        json.loads(str(first_llm.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS)))
+        == expected_invocation_params
+    )
+    assert first_llm.pop(SpanAttributes.LLM_TOKEN_COUNT_PROMPT) == 728
+    assert first_llm.pop(SpanAttributes.LLM_TOKEN_COUNT_COMPLETION) == 165
+    assert first_llm.pop(SpanAttributes.LLM_TOKEN_COUNT_TOTAL) == 893
+    first_llm_meta = json.loads(str(first_llm.pop(SpanAttributes.METADATA)))
+    assert first_llm_meta["clientRequestId"] == "5c06e197-ca70-4ab2-89c9-b9f854375bff"
+    assert first_llm_meta["totalTimeMs"] == 3624
+    assert not first_llm, f"Unexpected attributes on {spans[0].name}: {first_llm}"
+
+    action_group = dict(spans[1].attributes or {})
+    assert action_group.pop(SpanAttributes.SESSION_ID) == "alice-session"
+    assert action_group.pop(SpanAttributes.USER_ID) == "alice"
+    assert action_group.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "TOOL"
+    assert action_group.pop(SpanAttributes.TOOL_NAME) == "add_two_numbers"
+    assert action_group.pop(SpanAttributes.TOOL_DESCRIPTION) == ""
+    assert json.loads(str(action_group.pop(SpanAttributes.TOOL_PARAMETERS))) == [
+        {"name": "n1", "type": "number", "value": "10"},
+        {"name": "n2", "type": "number", "value": "20"},
+    ]
+    assert action_group.pop(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
+    action_meta = json.loads(str(action_group.pop(SpanAttributes.METADATA)))
+    assert action_meta["clientRequestId"] == "73759b26-a77d-4087-9c9e-c489bb6515e7"
+    assert action_meta["invocation_type"] == "action_group_invocation"
+    assert action_meta["action_group_name"] == "action_group_quick_start_6gq19"
+    assert action_meta["execution_type"] == "LAMBDA"
+    assert action_meta["totalTimeMs"] == 340
+    assert not action_group, f"Unexpected attributes on {spans[1].name}: {action_group}"
+
+    second_llm = dict(spans[2].attributes or {})
+    assert second_llm.pop(SpanAttributes.SESSION_ID) == "alice-session"
+    assert second_llm.pop(SpanAttributes.USER_ID) == "alice"
+    assert second_llm.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
+    assert second_llm.pop(SpanAttributes.LLM_PROVIDER) == "aws"
+    assert second_llm.pop(SpanAttributes.LLM_MODEL_NAME) == "claude-3-5-sonnet-20240620"
+    assert second_llm.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+    assert second_llm.pop(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
+    assert (
+        json.loads(str(second_llm.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS)))
+        == expected_invocation_params
+    )
+    assert second_llm.pop(SpanAttributes.LLM_TOKEN_COUNT_PROMPT) == 915
+    assert second_llm.pop(SpanAttributes.LLM_TOKEN_COUNT_COMPLETION) == 56
+    assert second_llm.pop(SpanAttributes.LLM_TOKEN_COUNT_TOTAL) == 971
+    second_llm_meta = json.loads(str(second_llm.pop(SpanAttributes.METADATA)))
+    assert second_llm_meta["clientRequestId"] == "edfe2c05-729a-4768-b930-602aece156b0"
+    assert second_llm_meta["totalTimeMs"] == 2106
+    assert not second_llm, f"Unexpected attributes on {spans[2].name}: {second_llm}"
+
+    orchestration = dict(spans[3].attributes or {})
+    assert orchestration.pop(SpanAttributes.SESSION_ID) == "alice-session"
+    assert orchestration.pop(SpanAttributes.USER_ID) == "alice"
+    assert orchestration.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "CHAIN"
+    assert orchestration.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+    assert orchestration.pop(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
+    orch_meta = json.loads(str(orchestration.pop(SpanAttributes.METADATA)))
+    assert orch_meta["clientRequestId"] == "edfe2c05-729a-4768-b930-602aece156b0"
+    assert orch_meta["totalTimeMs"] == 2106
+    assert orch_meta["operationTotalTimeMs"] == 6356
+    assert not orchestration, f"Unexpected attributes on {spans[3].name}: {orchestration}"
+
+    agent = dict(spans[4].attributes or {})
+    assert agent.pop(SpanAttributes.SESSION_ID) == "alice-session"
+    assert agent.pop(SpanAttributes.USER_ID) == "alice"
+    assert agent.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "AGENT"
+    assert agent.pop(SpanAttributes.LLM_PROVIDER) == "aws"
+    assert agent.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+    assert agent.pop(SpanAttributes.OUTPUT_VALUE) == REDACTED_VALUE
+    assert not agent, f"Unexpected attributes on {spans[4].name}: {agent}"
