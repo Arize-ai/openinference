@@ -175,7 +175,7 @@ class _ChatWrapper:
             _finish_span(span, _chat_output(result))
             span.set_status(trace_api.StatusCode.OK)
             return result
-        except Exception as error:
+        except BaseException as error:
             _record_exception(span, error)
             raise
         finally:
@@ -198,7 +198,7 @@ class _ChatWrapper:
             _finish_span(span, _chat_output(result))
             span.set_status(trace_api.StatusCode.OK)
             return result
-        except Exception as error:
+        except BaseException as error:
             _record_exception(span, error)
             raise
         finally:
@@ -241,7 +241,7 @@ class _ReplyWrapper:
             _finish_span(span, result)
             span.set_status(trace_api.StatusCode.OK)
             return result
-        except Exception as error:
+        except BaseException as error:
             _record_exception(span, error)
             raise
         finally:
@@ -264,7 +264,7 @@ class _ReplyWrapper:
             _finish_span(span, result)
             span.set_status(trace_api.StatusCode.OK)
             return result
-        except Exception as error:
+        except BaseException as error:
             _record_exception(span, error)
             raise
         finally:
@@ -372,7 +372,7 @@ class _ToolWrapper:
             _finish_span(span, result)
             self._set_result_status(span, result)
             return result
-        except Exception as error:
+        except BaseException as error:
             _record_exception(span, error)
             raise
         finally:
@@ -397,7 +397,7 @@ class _ToolWrapper:
             _finish_span(span, result)
             self._set_result_status(span, result)
             return result
-        except Exception as error:
+        except BaseException as error:
             _record_exception(span, error)
             raise
         finally:
