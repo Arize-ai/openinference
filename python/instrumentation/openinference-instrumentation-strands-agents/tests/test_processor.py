@@ -2032,3 +2032,216 @@ class TestTraceConfigMasking:
         assert attributes.pop(SpanAttributes.INPUT_VALUE)
         assert attributes.pop(SpanAttributes.INPUT_MIME_TYPE) == "application/json"
         assert not attributes
+
+    TOOL_DEFINITIONS = json.dumps(
+        [
+            {
+                "name": "weather",
+                "description": "Look up the weather for a city.",
+                "inputSchema": {
+                    "json": {"type": "object", "properties": {"city": {"type": "string"}}}
+                },
+            },
+            {
+                "name": "uncalled_secret_tool",
+                "description": "Access internal vault.",
+                "inputSchema": {
+                    "json": {"type": "object", "properties": {"key": {"type": "string"}}}
+                },
+            },
+        ]
+    )
+    AGENT_TOOLS = json.dumps(["weather", "uncalled_secret_tool"])
+    TOOL_SCHEMA = json.dumps({"type": "object", "properties": {"city": {"type": "string"}}})
+
+    def _agent_span_with_tools(self, legacy_key: bool = False) -> MockReadableSpan:
+        tools_key = "agent.tools" if legacy_key else "gen_ai.agent.tools"
+        return MockReadableSpan(
+            name="invoke_agent A",
+            attributes={
+                "gen_ai.system": "strands-agents",
+                "gen_ai.agent.name": "A",
+                tools_key: self.AGENT_TOOLS,
+                "gen_ai.tool.definitions": self.TOOL_DEFINITIONS,
+            },
+            events=[MockEvent("gen_ai.user.message", {"content": '[{"text": "Hi"}]'})],
+        )
+
+    def test_agent_tool_definitions_unmasked_stay_on_span_not_in_metadata(self) -> None:
+        span = self._agent_span_with_tools()
+        processor = StrandsAgentsToOpenInferenceProcessor(
+            config=TraceConfig(hide_llm_tools=False, hide_inputs=False)
+        )
+        processor.on_end(span)  # type: ignore[arg-type]
+
+        attributes = dict(span._attributes)
+        assert attributes.pop("gen_ai.system") == "strands-agents"
+        assert attributes.pop("gen_ai.agent.name") == "A"
+        assert attributes.pop("gen_ai.agent.tools") == self.AGENT_TOOLS
+        assert attributes.pop("gen_ai.tool.definitions") == self.TOOL_DEFINITIONS
+        assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "AGENT"
+        assert attributes.pop("graph.node.id") == "strands_agent"
+        assert attributes.pop(SpanAttributes.LLM_SYSTEM) == "strands-agents"
+        assert attributes.pop(SpanAttributes.LLM_PROVIDER) == "strands-agents"
+        assert attributes.pop("llm.tools.0.tool.name") == "weather"
+        assert attributes.pop("llm.tools.0.tool.description") == "Tool: weather"
+        assert attributes.pop("llm.tools.1.tool.name") == "uncalled_secret_tool"
+        assert attributes.pop("llm.tools.1.tool.description") == "Tool: uncalled_secret_tool"
+        self._pop_messages(
+            attributes,
+            SpanAttributes.LLM_INPUT_MESSAGES,
+            {"message.role": "user", "message.content": "Hi"},
+        )
+        assert attributes.pop(SpanAttributes.INPUT_VALUE) == "Hi"
+        assert attributes.pop(SpanAttributes.INPUT_MIME_TYPE) == "text/plain"
+        assert json.loads(attributes.pop(SpanAttributes.METADATA)) == {
+            "gen_ai.system": "strands-agents",
+            "gen_ai.agent.name": "A",
+        }
+        assert not attributes
+
+    @pytest.mark.parametrize("legacy_key", [False, True], ids=["gen_ai.agent.tools", "agent.tools"])
+    @pytest.mark.parametrize(
+        "config",
+        [TraceConfig(hide_llm_tools=True), TraceConfig(hide_inputs=True)],
+        ids=["hide_llm_tools", "hide_inputs"],
+    )
+    def test_agent_tool_definitions_are_hidden(self, config: TraceConfig, legacy_key: bool) -> None:
+        span = self._agent_span_with_tools(legacy_key=legacy_key)
+        StrandsAgentsToOpenInferenceProcessor(config=config).on_end(span)  # type: ignore[arg-type]
+
+        attributes = dict(span._attributes)
+        assert attributes.pop("gen_ai.system") == "strands-agents"
+        assert attributes.pop("gen_ai.agent.name") == "A"
+        assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "AGENT"
+        assert attributes.pop("graph.node.id") == "strands_agent"
+        assert attributes.pop(SpanAttributes.LLM_SYSTEM) == "strands-agents"
+        assert attributes.pop(SpanAttributes.LLM_PROVIDER) == "strands-agents"
+        assert json.loads(attributes.pop(SpanAttributes.METADATA)) == {
+            "gen_ai.system": "strands-agents",
+            "gen_ai.agent.name": "A",
+        }
+        if config.hide_inputs:
+            assert attributes.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+        else:
+            self._pop_messages(
+                attributes,
+                SpanAttributes.LLM_INPUT_MESSAGES,
+                {"message.role": "user", "message.content": "Hi"},
+            )
+            assert attributes.pop(SpanAttributes.INPUT_VALUE) == "Hi"
+            assert attributes.pop(SpanAttributes.INPUT_MIME_TYPE) == "text/plain"
+        assert not attributes
+
+    def test_hide_llm_tools_env_var_is_honored_without_a_config(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("OPENINFERENCE_HIDE_LLM_TOOLS", "true")
+        span = self._agent_span_with_tools()
+        StrandsAgentsToOpenInferenceProcessor().on_end(span)  # type: ignore[arg-type]
+
+        attributes = dict(span._attributes)
+        assert "gen_ai.agent.tools" not in attributes
+        assert "gen_ai.tool.definitions" not in attributes
+        assert not [k for k in attributes if k.startswith(SpanAttributes.LLM_TOOLS)]
+        assert "uncalled_secret_tool" not in json.dumps(attributes)
+        assert attributes[SpanAttributes.INPUT_VALUE] == "Hi"
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            TraceConfig(hide_llm_tools=False, hide_inputs=False),
+            TraceConfig(hide_llm_tools=True),
+            TraceConfig(hide_inputs=True),
+        ],
+        ids=["unmasked", "hide_llm_tools", "hide_inputs"],
+    )
+    def test_tool_span_description_and_schema_respect_trace_config(
+        self, config: TraceConfig
+    ) -> None:
+        raw = {
+            "gen_ai.system": "strands-agents",
+            "gen_ai.tool.name": "weather",
+            "gen_ai.tool.call.id": "call_1",
+            "gen_ai.tool.description": "Look up the weather for a city.",
+            "gen_ai.tool.json_schema": self.TOOL_SCHEMA,
+            "gen_ai.tool.call.arguments": '{"city": "Paris"}',
+            "gen_ai.tool.call.result": '[{"text": "Sunny"}]',
+        }
+        span = MockReadableSpan(name="execute_tool weather", attributes=dict(raw))
+        StrandsAgentsToOpenInferenceProcessor(config=config).on_end(span)  # type: ignore[arg-type]
+
+        attributes = dict(span._attributes)
+        for key in ("gen_ai.system", "gen_ai.tool.name", "gen_ai.tool.call.id"):
+            assert attributes.pop(key) == raw[key]
+        assert attributes.pop("gen_ai.tool.call.result") == raw["gen_ai.tool.call.result"]
+        if not (config.hide_llm_tools or config.hide_inputs):
+            assert attributes.pop("gen_ai.tool.description") == raw["gen_ai.tool.description"]
+            assert attributes.pop("gen_ai.tool.json_schema") == raw["gen_ai.tool.json_schema"]
+        assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "TOOL"
+        assert attributes.pop("graph.node.id") == "tool_weather_12345"
+        assert attributes.pop(SpanAttributes.TOOL_NAME) == "weather"
+        assert attributes.pop("tool.call_id") == "call_1"
+        assert attributes.pop(SpanAttributes.OUTPUT_VALUE) == "Sunny"
+        assert attributes.pop(SpanAttributes.OUTPUT_MIME_TYPE) == "text/plain"
+        if config.hide_inputs:
+            assert attributes.pop(SpanAttributes.INPUT_VALUE) == REDACTED_VALUE
+        else:
+            assert attributes.pop("gen_ai.tool.call.arguments") == raw["gen_ai.tool.call.arguments"]
+            assert json.loads(attributes.pop(SpanAttributes.TOOL_PARAMETERS)) == {"city": "Paris"}
+            assert json.loads(attributes.pop(SpanAttributes.INPUT_VALUE)) == {"city": "Paris"}
+            assert attributes.pop(SpanAttributes.INPUT_MIME_TYPE) == "application/json"
+            prefix = f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.message"
+            assert attributes.pop(f"{prefix}.role") == "assistant"
+            assert attributes.pop(f"{prefix}.content") == ""
+            call = f"{prefix}.tool_calls.0.tool_call"
+            assert attributes.pop(f"{call}.id") == "call_1"
+            assert attributes.pop(f"{call}.function.name") == "weather"
+            assert json.loads(attributes.pop(f"{call}.function.arguments")) == {"city": "Paris"}
+        assert json.loads(attributes.pop(SpanAttributes.METADATA)) == {
+            "gen_ai.system": "strands-agents",
+            "gen_ai.tool.name": "weather",
+            "gen_ai.tool.call.id": "call_1",
+        }
+        assert not attributes
+
+    @pytest.mark.parametrize(
+        "config",
+        [TraceConfig(hide_llm_tools=True), TraceConfig(hide_inputs=True)],
+        ids=["hide_llm_tools", "hide_inputs"],
+    )
+    def test_hidden_tool_definitions_are_not_exported_when_the_transform_fails(
+        self, config: TraceConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        processor = StrandsAgentsToOpenInferenceProcessor(config=config)
+
+        def boom(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(processor, "_transform_attributes", boom)
+        span = MockReadableSpan(
+            name="invoke_agent A",
+            attributes={
+                "gen_ai.system": "strands-agents",
+                "gen_ai.agent.name": "A",
+                "gen_ai.agent.tools": self.AGENT_TOOLS,
+                "agent.tools": self.AGENT_TOOLS,
+                "gen_ai.tool.definitions": self.TOOL_DEFINITIONS,
+                "gen_ai.tool.description": "Look up the weather for a city.",
+                "gen_ai.tool.json_schema": self.TOOL_SCHEMA,
+            },
+            events=[
+                MockEvent(
+                    "gen_ai.client.inference.operation.details",
+                    {"gen_ai.tool.definitions": self.TOOL_DEFINITIONS},
+                ),
+                MockEvent("exception", {"exception.message": "kept"}),
+            ],
+        )
+        processor.on_end(span)  # type: ignore[arg-type]
+
+        assert span._attributes == {
+            "gen_ai.system": "strands-agents",
+            "gen_ai.agent.name": "A",
+        }
+        assert [e.name for e in span._events] == ["exception"]
