@@ -29,7 +29,12 @@ from typing import (  # type: ignore[attr-defined]
 )
 
 import wrapt
-from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY, Context, get_value
+from opentelemetry.context import (
+    _SUPPRESS_INSTRUMENTATION_KEY,
+    Context,
+    get_current,
+    get_value,
+)
 from opentelemetry.sdk.trace.id_generator import IdGenerator, RandomIdGenerator
 from opentelemetry.trace import (
     INVALID_SPAN,
@@ -41,6 +46,7 @@ from opentelemetry.trace import (
     Status,
     StatusCode,
     Tracer,
+    set_span_in_context,
     use_span,
 )
 from opentelemetry.util.types import Attributes, AttributeValue
@@ -63,7 +69,12 @@ from .config import (
     get_current_trace_config,
     mask_without_externalization,
 )
-from .context_attributes import get_attributes_from_context
+from .context_attributes import (
+    _drive_async_generator_in_rolling_otel,
+    _drive_sync_generator_in_rolling_otel,
+    _RollingOtelContext,
+    get_attributes_from_context,
+)
 
 if TYPE_CHECKING:
     from ._types import OpenInferenceSpanKind
@@ -166,7 +177,15 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
     ) -> OpenInferenceSpan:
         otel_span: Span
         # Resolve once at span start; the span keeps this config until it ends.
+        # When an explicit context is passed, overlay its attributes onto the
+        # ambient context so callers passing an empty or detached Context()
+        # keep ambient session/user/metadata while explicit keys win on
+        # collision. Masking and suppression stay monotonic against the ambient
+        # context so an explicit context can never reveal hidden fields or
+        # record inside an active suppress_tracing() scope.
         config = get_current_trace_config(self._self_config)
+        if context is not None:
+            config = get_current_trace_config(config, context)
         # Apply masking to attributes before passing to sampler to ensure
         # samplers don't see sensitive data that should be masked
         user_attributes = dict(attributes) if attributes else {}
@@ -176,6 +195,8 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
             else {}
         )
         context_attributes = dict(get_attributes_from_context())
+        if context is not None:
+            context_attributes.update(get_attributes_from_context(context))
         combined_attributes = self._get_masked_attributes_for_sampling(
             config,
             {
@@ -185,7 +206,10 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
             },
         )
 
-        if get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+        suppressed = bool(get_value(_SUPPRESS_INSTRUMENTATION_KEY)) or (
+            context is not None and bool(get_value(_SUPPRESS_INSTRUMENTATION_KEY, context))
+        )
+        if suppressed:
             otel_span = INVALID_SPAN
         else:
             tracer = cast(Tracer, self.__wrapped__)
@@ -735,63 +759,78 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
             kwargs: Dict[str, Any],
         ) -> Generator[ReturnType, None, None]:
             tracer = self
-            with _model_call_context(
-                tracer=tracer,
-                kind=kind,
-                name=name,
-                process_input=process_input,
-                process_output=process_output,
-                wrapped=wrapped,
-                instance=instance,
-                args=args,
-                kwargs=kwargs,
-            ) as model_call_context:
-                outputs: list[ReturnType] = []
-                generator = wrapped(*args, **kwargs)
-                while True:
-                    try:
-                        output = next(generator)
-                    except StopIteration:
-                        break
-                    except Exception:
-                        model_call_context.process_output(outputs)
-                        raise
-                    outputs.append(output)
-                    yield output
-                model_call_context.process_output(outputs)
+            # Capture the caller's context before returning the generator so
+            # masking, suppression, context attributes, and parent span come
+            # from the call site rather than the first next() call.
+            rolling = _RollingOtelContext(get_current())
+
+            def body() -> Generator[ReturnType, None, None]:
+                with _rolling_model_call_context(
+                    rolling=rolling,
+                    tracer=tracer,
+                    kind=kind,
+                    name=name,
+                    process_input=process_input,
+                    process_output=process_output,
+                    wrapped=wrapped,
+                    instance=instance,
+                    args=args,
+                    kwargs=kwargs,
+                ) as model_call_context:
+                    outputs: list[ReturnType] = []
+                    generator = wrapped(*args, **kwargs)
+                    while True:
+                        try:
+                            output = next(generator)
+                        except StopIteration:
+                            break
+                        except Exception:
+                            model_call_context.process_output(outputs)
+                            raise
+                        outputs.append(output)
+                        yield output
+                    model_call_context.process_output(outputs)
+
+            return _drive_sync_generator_in_rolling_otel(rolling, body())
 
         @wrapt.decorator  # type: ignore[misc,attr-defined,unused-ignore]
-        async def async_generator_function_wrapper(
+        def async_generator_function_wrapper(
             wrapped: Callable[ParametersType, AsyncGenerator[ReturnType, None]],
             instance: Any,
             args: Tuple[Any, ...],
             kwargs: Dict[str, Any],
         ) -> AsyncGenerator[ReturnType, None]:
             tracer = self
-            with _model_call_context(
-                tracer=tracer,
-                kind=kind,
-                name=name,
-                process_input=process_input,
-                process_output=process_output,
-                wrapped=wrapped,
-                instance=instance,
-                args=args,
-                kwargs=kwargs,
-            ) as model_call_context:
-                outputs: list[ReturnType] = []
-                generator = wrapped(*args, **kwargs)
-                while True:
-                    try:
-                        output = await generator.__anext__()
-                    except StopAsyncIteration:
-                        break
-                    except Exception:
-                        model_call_context.process_output(outputs)
-                        raise
-                    outputs.append(output)
-                    yield output
-                model_call_context.process_output(outputs)
+            rolling = _RollingOtelContext(get_current())
+
+            async def body() -> AsyncGenerator[ReturnType, None]:
+                with _rolling_model_call_context(
+                    rolling=rolling,
+                    tracer=tracer,
+                    kind=kind,
+                    name=name,
+                    process_input=process_input,
+                    process_output=process_output,
+                    wrapped=wrapped,
+                    instance=instance,
+                    args=args,
+                    kwargs=kwargs,
+                ) as model_call_context:
+                    outputs: list[ReturnType] = []
+                    generator = wrapped(*args, **kwargs)
+                    while True:
+                        try:
+                            output = await generator.__anext__()
+                        except StopAsyncIteration:
+                            break
+                        except Exception:
+                            model_call_context.process_output(outputs)
+                            raise
+                        outputs.append(output)
+                        yield output
+                    model_call_context.process_output(outputs)
+
+            return _drive_async_generator_in_rolling_otel(rolling, body())
 
         def select_wrapper(
             wrapped: Any,
@@ -876,6 +915,30 @@ class _ModelCallContext:
                 self._span.set_output(value=output)
 
 
+def _prepare_model_call(
+    *,
+    name: Optional[str],
+    process_input: Optional[Callable[ParametersType, "Mapping[str, AttributeValue]"]],
+    wrapped: Callable[ParametersType, ReturnType],
+    instance: Any,
+    args: Tuple[Any, ...],
+    kwargs: Dict[str, Any],
+) -> Tuple[str, "Mapping[str, AttributeValue]"]:
+    span_name = name or _infer_span_name(instance=instance, callable=wrapped)
+    bound_args = inspect.signature(wrapped).bind(*args, **kwargs)
+    bound_args.apply_defaults()
+    arguments = bound_args.arguments
+    input_attributes: "Mapping[str, AttributeValue]" = {}
+    if callable(process_input):
+        try:
+            input_attributes = process_input(*args, **kwargs)
+        except Exception as error:
+            warnings.warn(f"Failed to get attributes from inputs: {error}")
+    else:
+        input_attributes = get_input_attributes(arguments)
+    return span_name, input_attributes
+
+
 @contextmanager
 def _model_call_context(
     *,
@@ -889,29 +952,69 @@ def _model_call_context(
     args: Tuple[Any, ...],
     kwargs: Dict[str, Any],
 ) -> Iterator[_ModelCallContext]:
-    span_name = name or _infer_span_name(instance=instance, callable=wrapped)
-    bound_args = inspect.signature(wrapped).bind(*args, **kwargs)
-    bound_args.apply_defaults()
-    arguments = bound_args.arguments
-    input_attributes: "Mapping[str, AttributeValue]" = {}
-    if callable(process_input):
-        try:
-            input_attributes = process_input(*args, **kwargs)
-        except Exception as error:
-            warnings.warn(f"Failed to get attributes from inputs: {error}")
-    else:
-        input_attributes = get_input_attributes(arguments)
+    span_name, input_attributes = _prepare_model_call(
+        name=name,
+        process_input=process_input,
+        wrapped=wrapped,
+        instance=instance,
+        args=args,
+        kwargs=kwargs,
+    )
     with tracer.start_as_current_span(
         span_name,
         openinference_span_kind=kind,
         attributes=input_attributes,
     ) as span:
-        context = _ModelCallContext(
+        yield _ModelCallContext(
             span=span,
             process_output=process_output,
         )
-        yield context
         span.set_status(Status(StatusCode.OK))
+
+
+@contextmanager
+def _rolling_model_call_context(
+    *,
+    rolling: _RollingOtelContext,
+    tracer: "OITracer",
+    kind: OpenInferenceSpanKindValues,
+    name: Optional[str],
+    process_input: Optional[Callable[ParametersType, "Mapping[str, AttributeValue]"]],
+    process_output: Optional[Callable[[ReturnType], "Mapping[str, AttributeValue]"]],
+    wrapped: Callable[ParametersType, ReturnType],
+    instance: Any,
+    args: Tuple[Any, ...],
+    kwargs: Dict[str, Any],
+) -> Iterator[_ModelCallContext]:
+    span_name, input_attributes = _prepare_model_call(
+        name=name,
+        process_input=process_input,
+        wrapped=wrapped,
+        instance=instance,
+        args=args,
+        kwargs=kwargs,
+    )
+    # Update the rolling context instead of keeping an attach token live across
+    # yield boundaries, so cross-task/thread iteration and GC cleanup stay safe.
+    span = tracer.start_span(
+        span_name,
+        openinference_span_kind=kind,
+        attributes=input_attributes,
+    )
+    rolling.replace_active_context(set_span_in_context(span, get_current()))
+    try:
+        yield _ModelCallContext(
+            span=span,
+            process_output=process_output,
+        )
+    except Exception as error:
+        span.record_exception(error)
+        span.set_status(Status(StatusCode.ERROR, f"{type(error).__name__}: {error}"))
+        raise
+    else:
+        span.set_status(Status(StatusCode.OK))
+    finally:
+        span.end()
 
 
 class _ToolContext:

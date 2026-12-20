@@ -763,7 +763,9 @@ class OpenInferenceObserver(TurnTrackingObserver):
             span_attributes.update(self._additional_span_attributes)
         self._turn_span = self._tracer.start_span(
             name="pipecat.conversation.turn",
-            context=Context(),  # Empty context ensures this is a true root span
+            # Clear only the parent span so context attributes, masking, and
+            # suppression from the current context remain active.
+            context=trace_api.set_span_in_context(trace_api.INVALID_SPAN),
             attributes=span_attributes,
         )
 

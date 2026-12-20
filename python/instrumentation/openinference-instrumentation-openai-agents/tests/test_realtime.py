@@ -2146,3 +2146,80 @@ def test_response_done_status_sets_llm_finish_reason(
     llm_spans = _spans_by_kind(in_memory_span_exporter)[OpenInferenceSpanKindValues.LLM.value]
     assert len(llm_spans) == 1
     assert llm_spans[0].attributes.get(SpanAttributes.LLM_FINISH_REASON) == expected_finish_reason
+
+
+def test_using_trace_config_around_turn_masks_only_that_turn(
+    tracer_provider: trace_api.TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: Any,
+) -> None:
+    config = TraceConfig()
+    tracer = OITracer(
+        trace_api.get_tracer(__name__, tracer_provider=tracer_provider), config=config
+    )
+    put_wrapper = make_realtime_wrapper(tracer, config)
+    audio_wrapper = make_send_audio_wrapper()
+    send_message_wrapper = _realtime.make_send_message_wrapper()
+
+    class _FakeSession:
+        pass
+
+    session: Any = _FakeSession()
+
+    async def _noop(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    # Session starts unmasked.
+    asyncio.run(put_wrapper(_noop, session, (object(),), {}))
+    state = _session_states[session]
+
+    # Turn 1: send_message inside using_trace_config, events delivered outside (listener task).
+    with using_trace_config(hide_inputs=True, hide_outputs=True), using_session("pin-session"):
+        asyncio.run(send_message_wrapper(_noop, session, ("my PIN is 4929",), {}))
+    state.on_user_text_created("text-1", "my PIN is 4929")
+    state.on_response_created("resp-1", "gpt-realtime")
+    state.on_audio_delta("resp-1", b"\x02\x03" * 64)
+    state.on_asst_transcript_done("resp-1", "Got your PIN.")
+    state.on_response_done("resp-1", None, "gpt-realtime")
+
+    # Turn 2: unmasked turn must stay visible.
+    state.on_user_text_created("text-2", "public question")
+    state.on_response_created("resp-2", "gpt-realtime")
+    state.on_audio_delta("resp-2", b"\x04\x05" * 64)
+    state.on_asst_transcript_done("resp-2", "Public reply.")
+    state.on_response_done("resp-2", None, "gpt-realtime")
+
+    # Turn 3: audio sent inside using_trace_config (after session start).
+    with using_trace_config(hide_inputs=True, hide_outputs=True):
+        asyncio.run(audio_wrapper(_noop, session, (b"\x01\x02" * 64,), {}))
+    state.on_speech_started("speech-3")
+    state.on_user_transcript_completed("speech-3", "secret audio")
+    state.on_response_created("resp-3", "gpt-realtime")
+    state.on_audio_delta("resp-3", b"\x06\x07" * 64)
+    state.on_asst_transcript_done("resp-3", "secret audio reply")
+    state.on_response_done("resp-3", None, "gpt-realtime")
+    state.on_session_close()
+
+    spans = _spans_by_kind(in_memory_span_exporter)
+    turns = spans[_AUDIO_KIND]
+    users = spans[_USER_KIND]
+    llms = spans[OpenInferenceSpanKindValues.LLM.value]
+    assert len(turns) == 3
+    assert turns[0].attributes.get(SpanAttributes.SESSION_ID) == "pin-session"
+    assert SpanAttributes.INPUT_VALUE not in (turns[0].attributes or {})
+    assert SpanAttributes.OUTPUT_VALUE not in (turns[0].attributes or {})
+    assert SpanAttributes.INPUT_VALUE not in (users[0].attributes or {})
+    assert "output.audio.url" not in (llms[0].attributes or {})
+    assert "output.audio.transcript" not in (llms[0].attributes or {})
+
+    assert turns[1].attributes.get(SpanAttributes.INPUT_VALUE) == "public question"
+    assert turns[1].attributes.get(SpanAttributes.OUTPUT_VALUE) == "Public reply."
+    assert users[1].attributes.get(SpanAttributes.INPUT_VALUE) == "public question"
+    assert (llms[1].attributes or {}).get("output.audio.transcript") == "Public reply."
+
+    assert SpanAttributes.INPUT_VALUE not in (turns[2].attributes or {})
+    assert SpanAttributes.OUTPUT_VALUE not in (turns[2].attributes or {})
+    assert "input.audio.url" not in (users[2].attributes or {})
+    assert "input.audio.transcript" not in (users[2].attributes or {})
+    assert "output.audio.url" not in (llms[2].attributes or {})
+    assert "output.audio.transcript" not in (llms[2].attributes or {})

@@ -42,9 +42,14 @@ class AutogenAgentChatInstrumentor(BaseInstrumentor):  # type: ignore[misc,unuse
             _BaseGroupChatRunStreamWrapper,
             _BaseOpenAIChatCompletionClientCreateStreamWrapper,
             _BaseOpenAIChatCompletionClientCreateWrapper,
+            _clear_runtime_contexts,
+            _RuntimeProcessEnvelopeWrapper,
+            _RuntimePublishMessageWrapper,
+            _RuntimeSendMessageWrapper,
         )
 
         self._originals: List[Tuple[Any, Any, Any]] = []
+        self._clear_runtime_contexts = _clear_runtime_contexts
 
         method_wrappers: dict[Any, Any] = {
             AssistantAgent.on_messages_stream: _AssistantAgentOnMessagesStreamWrapper(self._tracer),  # type: ignore[arg-type]
@@ -52,6 +57,24 @@ class AutogenAgentChatInstrumentor(BaseInstrumentor):  # type: ignore[misc,unuse
             BaseGroupChat.run_stream: _BaseGroupChatRunStreamWrapper(self._tracer),  # type: ignore[arg-type]
             AssistantAgent._execute_tool_call: _AssistantAgentExecuteToolCallWrapper(self._tracer),  # type: ignore[arg-type]
         }
+
+        try:
+            from autogen_core import SingleThreadedAgentRuntime
+        except ImportError:
+            logger.debug(
+                "autogen_core.SingleThreadedAgentRuntime unavailable; "
+                "skipping shared-runtime context propagation."
+            )
+        else:
+            process_wrapper = _RuntimeProcessEnvelopeWrapper()
+            for method_name, wrapper in (
+                ("send_message", _RuntimeSendMessageWrapper()),
+                ("publish_message", _RuntimePublishMessageWrapper()),
+                ("_process_send", process_wrapper),
+                ("_process_publish", process_wrapper),
+            ):
+                if (method := getattr(SingleThreadedAgentRuntime, method_name, None)) is not None:
+                    method_wrappers[method] = wrapper
 
         # `autogen_ext.models.openai` imports `openai`; keep non-OpenAI clients usable.
         try:
@@ -77,3 +100,5 @@ class AutogenAgentChatInstrumentor(BaseInstrumentor):  # type: ignore[misc,unuse
     def _uninstrument(self, **kwargs: Any) -> None:
         for parent, attribute, original in getattr(self, "_originals", ()):
             setattr(parent, attribute, original)
+        if clear_contexts := getattr(self, "_clear_runtime_contexts", None):
+            clear_contexts()

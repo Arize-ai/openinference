@@ -6,17 +6,18 @@ import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, cast
 
 from opentelemetry import context as context_api
 from opentelemetry import trace as trace_api
-from opentelemetry.context import Context
+from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY, Context
 
 from openinference.instrumentation import (
     OITracer,
     get_attributes_from_context,
     get_output_attributes,
 )
+from openinference.instrumentation.config import _HIDDEN_FIELDS_KEY
 from openinference.instrumentation.crewai._wrappers import _flatten
 from openinference.semconv.trace import (
     OpenInferenceSpanKindValues,
@@ -108,23 +109,55 @@ class CrewAIEventAssembler:
         return time.monotonic()
 
     def start_span(self, event: Any, spec: _SpanStartSpec) -> None:
+        event_context = context_api.get_current()
         context_attributes = dict(get_attributes_from_context())
 
         def start(parent_context: Context) -> None:
+            # Start in the resolved parent context overlaid with the event's own
+            # context attributes, suppression flag, and additive trace-config
+            # overrides so deferred starts drained by another event's handler
+            # keep their own scope instead of adopting the drainer's.
+            effective_context = parent_context
+            for key, value in context_attributes.items():
+                effective_context = context_api.set_value(key, value, effective_context)
+            parent_hidden = cast(
+                Optional[frozenset[str]], context_api.get_value(_HIDDEN_FIELDS_KEY, parent_context)
+            )
+            event_hidden = cast(
+                Optional[frozenset[str]], context_api.get_value(_HIDDEN_FIELDS_KEY, event_context)
+            )
+            if parent_hidden or event_hidden:
+                effective_context = context_api.set_value(
+                    _HIDDEN_FIELDS_KEY,
+                    (parent_hidden or frozenset()) | (event_hidden or frozenset()),
+                    effective_context,
+                )
+            suppressed = bool(
+                context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY, parent_context)
+            ) or bool(context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY, event_context))
+            if suppressed:
+                effective_context = context_api.set_value(
+                    _SUPPRESS_INSTRUMENTATION_KEY, True, effective_context
+                )
+
             span_attributes = dict(
                 _flatten({SpanAttributes.OPENINFERENCE_SPAN_KIND: spec.span_kind})
             )
             span_attributes.update(spec.attributes)
 
-            span = self._tracer.start_span(
-                name=spec.name,
-                context=parent_context,
-                attributes=span_attributes,
-                start_time=self._get_start_time_ns(event),
-                record_exception=False,
-                set_status_on_exception=False,
-            )
-            span_context = trace_api.set_span_in_context(span, parent_context)
+            token = context_api.attach(effective_context)
+            try:
+                span = self._tracer.start_span(
+                    name=spec.name,
+                    context=effective_context,
+                    attributes=span_attributes,
+                    start_time=self._get_start_time_ns(event),
+                    record_exception=False,
+                    set_status_on_exception=False,
+                )
+            finally:
+                context_api.detach(token)
+            span_context = trace_api.set_span_in_context(span, effective_context)
 
             event_id = getattr(event, "event_id", None)
             if not event_id:

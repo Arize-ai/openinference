@@ -200,7 +200,11 @@ class OpenInferenceTracer(BaseTracer):
                 trace_api.set_span_in_context(parent)
                 if (parent_run_id := run.parent_run_id)
                 and (parent := self._get_parent_span(parent_run_id))
-                else (context_api.Context() if self._separate_trace_from_runtime_context else None)
+                else (
+                    trace_api.set_span_in_context(trace_api.INVALID_SPAN)
+                    if self._separate_trace_from_runtime_context
+                    else None
+                )
             )
         # We can't use real time because the handler may be
         # called in a background thread.

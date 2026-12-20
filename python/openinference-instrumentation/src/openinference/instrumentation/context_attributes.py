@@ -16,6 +16,7 @@ from typing import (
     cast,
 )
 
+import wrapt
 from opentelemetry.context import (
     Context,
     attach,
@@ -45,29 +46,47 @@ CONTEXT_ATTRIBUTES = (
 
 
 class _RollingOtelContext:
-    __slots__ = ("_body_context",)
+    __slots__ = ("_body_context", "_active")
 
     def __init__(self, initial_body_context: Context) -> None:
         self._body_context = initial_body_context
+        self._active = False
+
+    def replace_active_context(self, ctx: Context) -> None:
+        """Update the active rolling context inside a ``run_sync``/``run_async`` step.
+
+        Safe without returning an OTel token because the enclosing rolling step
+        resets the outer ``ContextVar`` token in its ``finally`` block.
+        """
+        if not self._active:
+            raise RuntimeError("Cannot replace context outside an active rolling step")
+        self._body_context = ctx
+        attach(ctx)
 
     def run_sync(self, step: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
         token = attach(self._body_context)
+        prev_active = self._active
+        self._active = True
         try:
             result = step(*args, **kwargs)
             self._body_context = get_current()
             return result
         finally:
+            self._active = prev_active
             detach(token)
 
     async def run_async(
         self, step: Callable[..., Awaitable[Any]], /, *args: Any, **kwargs: Any
     ) -> Any:
         token = attach(self._body_context)
+        prev_active = self._active
+        self._active = True
         try:
             result = await step(*args, **kwargs)
             self._body_context = get_current()
             return result
         finally:
+            self._active = prev_active
             detach(token)
 
 
@@ -106,6 +125,27 @@ class _AwaitRollingOtelStep:
             return await self._awaitable
 
         return await self._rolling.run_async(step)
+
+
+async def _drive_async_generator_in_rolling_otel(
+    rolling: _RollingOtelContext,
+    body: AsyncGenerator[Any, Any],
+) -> AsyncGenerator[Any, Any]:
+    step = partial(_AwaitRollingOtelStep, rolling)
+    try:
+        item = await step(body.asend(None))
+        while True:
+            try:
+                received = yield item
+            except GeneratorExit:
+                await step(body.aclose())
+                raise
+            except BaseException as exception:
+                item = await step(body.athrow(exception))
+            else:
+                item = await step(body.asend(received))
+    except StopAsyncIteration:
+        return
 
 
 class _UsingAttributesContextManager:
@@ -182,41 +222,49 @@ class _UsingAttributesContextManager:
     def __call__(self, decorated_function: DecoratedCallable) -> DecoratedCallable:
         if inspect.isasyncgenfunction(decorated_function):
 
-            @wraps(decorated_function)
-            async def async_generator_wrapper(
-                *args: Any, **kwargs: Any
+            @wrapt.decorator  # type: ignore[misc,attr-defined,unused-ignore]
+            def async_generator_wrapper(
+                wrapped: Callable[..., AsyncGenerator[Any, Any]],
+                instance: Any,
+                args: Tuple[Any, ...],
+                kwargs: Dict[str, Any],
             ) -> AsyncGenerator[Any, Any]:
-                rolling = _RollingOtelContext(self._context_with_attributes())
-                body: AsyncGenerator[Any, Any] = decorated_function(*args, **kwargs)
-                step = partial(_AwaitRollingOtelStep, rolling)
+                # Capture the call-site context eagerly so masking, suppression,
+                # and context attributes reflect where the stream was created
+                # rather than where it is first iterated. Attach it while
+                # invoking `wrapped` so stacked decorators capture it too.
+                initial_context = self._context_with_attributes()
+                token = attach(initial_context)
                 try:
-                    item = await step(body.asend(None))
-                    while True:
-                        try:
-                            received = yield item
-                        except GeneratorExit:
-                            await step(body.aclose())
-                            raise
-                        except BaseException as exception:
-                            item = await step(body.athrow(exception))
-                        else:
-                            item = await step(body.asend(received))
-                except StopAsyncIteration:
-                    return
+                    body = wrapped(*args, **kwargs)
+                finally:
+                    detach(token)
+                return _drive_async_generator_in_rolling_otel(
+                    _RollingOtelContext(initial_context), body
+                )
 
-            return cast(DecoratedCallable, async_generator_wrapper)
+            return cast(DecoratedCallable, async_generator_wrapper(decorated_function))
 
         if inspect.isgeneratorfunction(decorated_function):
 
-            @wraps(decorated_function)
-            def generator_wrapper(*args: Any, **kwargs: Any) -> Generator[Any, Any, Any]:
-                rolling = _RollingOtelContext(self._context_with_attributes())
-                return_value = yield from _drive_sync_generator_in_rolling_otel(
-                    rolling, decorated_function(*args, **kwargs)
+            @wrapt.decorator  # type: ignore[misc,attr-defined,unused-ignore]
+            def generator_wrapper(
+                wrapped: Callable[..., Generator[Any, Any, Any]],
+                instance: Any,
+                args: Tuple[Any, ...],
+                kwargs: Dict[str, Any],
+            ) -> Generator[Any, Any, Any]:
+                initial_context = self._context_with_attributes()
+                token = attach(initial_context)
+                try:
+                    body = wrapped(*args, **kwargs)
+                finally:
+                    detach(token)
+                return _drive_sync_generator_in_rolling_otel(
+                    _RollingOtelContext(initial_context), body
                 )
-                return return_value
 
-            return cast(DecoratedCallable, generator_wrapper)
+            return cast(DecoratedCallable, generator_wrapper(decorated_function))
 
         if inspect.iscoroutinefunction(decorated_function):
 
@@ -460,11 +508,14 @@ class using_attributes(_UsingAttributesContextManager):
         )
 
 
-def get_attributes_from_context() -> Iterator[Tuple[str, AttributeValue]]:
+def get_attributes_from_context(
+    context: Optional[Context] = None,
+) -> Iterator[Tuple[str, AttributeValue]]:
     """
-    Yield the OpenInference context attributes currently attached to the OpenTelemetry
-    context. ``OITracer`` calls this when a span starts to copy them onto the span.
+    Yield the OpenInference context attributes attached to ``context`` (or the
+    current OpenTelemetry context when omitted). ``OITracer`` calls this when a
+    span starts to copy them onto the span.
     """
     for ctx_attr in CONTEXT_ATTRIBUTES:
-        if (val := get_value(ctx_attr)) is not None:
+        if (val := get_value(ctx_attr, context)) is not None:
             yield ctx_attr, cast(AttributeValue, val)

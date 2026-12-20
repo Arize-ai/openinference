@@ -214,6 +214,7 @@ class _RagEventStream:
             idx (int, optional): Starting index for processing. Defaults to 0.
         """
         self._span = span
+        self._context_attributes = dict(get_attributes_from_context())
         self._request_parameters = request
         self.tracer = tracer
         self.output: str = ""
@@ -256,7 +257,8 @@ class _RagEventStream:
                 logger.warning("Failed to process RAG stream event", exc_info=True)
         elif isinstance(obj, (StopIteration, StopAsyncIteration)):
             try:
-                self._span.set_attributes(dict(get_attributes_from_context()))
+                if self._context_attributes:
+                    self._span.set_attributes(self._context_attributes)
                 self._span.set_attributes(
                     AttributeExtractor.extract_bedrock_rag_response_attributes(
                         cast(
@@ -273,7 +275,8 @@ class _RagEventStream:
                 self._span.end()
         elif isinstance(obj, BaseException):
             try:
-                self._span.set_attributes(dict(get_attributes_from_context()))
+                if self._context_attributes:
+                    self._span.set_attributes(self._context_attributes)
                 self._span.record_exception(obj)
                 self._span.set_status(Status(StatusCode.ERROR))
             except Exception:

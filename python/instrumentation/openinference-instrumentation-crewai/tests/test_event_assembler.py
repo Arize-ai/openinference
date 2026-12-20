@@ -10,7 +10,15 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 
-from openinference.instrumentation import using_attributes
+from openinference.instrumentation import (
+    REDACTED_VALUE,
+    OITracer,
+    TraceConfig,
+    suppress_tracing,
+    using_attributes,
+    using_session,
+    using_trace_config,
+)
 from openinference.instrumentation.crewai import _event_assembler as assembler_module
 from openinference.instrumentation.crewai._event_assembler import (
     _MAX_BUFFERED_EVENT_ENTRIES,
@@ -312,3 +320,52 @@ def test_pending_start_chain_drains_iteratively(assembler: CrewAIEventAssembler)
     assert "node-0" in assembler._spans
     assert f"node-{_MAX_BUFFERED_EVENT_ENTRIES}" in assembler._spans
     assert f"node-{_MAX_BUFFERED_EVENT_ENTRIES + 1}" not in assembler._spans
+
+
+def test_pending_child_start_keeps_event_masking_attributes_and_suppression(
+    tracer_provider: trace_api.TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    oi_tracer = OITracer(
+        trace_api.get_tracer(__name__, tracer_provider=tracer_provider),
+        config=TraceConfig(),
+    )
+    assembler = CrewAIEventAssembler(tracer=oi_tracer)
+
+    with using_trace_config(hide_inputs=True, hide_outputs=True), using_session("alice-session"):
+        assembler.start_span(
+            _event("llm-start", parent_event_id="late-parent"),
+            _SpanStartSpec(
+                name="gpt-4.llm_call",
+                span_kind=OpenInferenceSpanKindValues.LLM,
+                attributes={"input.value": "secret-prompt"},
+            ),
+        )
+
+    with suppress_tracing():
+        assembler.start_span(
+            _event("suppressed-child", parent_event_id="late-parent"),
+            _SpanStartSpec(
+                name="suppressed.tool",
+                span_kind=OpenInferenceSpanKindValues.TOOL,
+            ),
+        )
+
+    # Drain under Bob's unmasked context.
+    with using_session("bob-session"):
+        assembler.start_span(
+            _event("late-parent"),
+            _SpanStartSpec(name="crew.kickoff", span_kind=OpenInferenceSpanKindValues.CHAIN),
+        )
+        assembler.end_span(_end_event("llm-start"), _SpanEndSpec(output="secret-completion"))
+        assembler.end_span(_end_event("suppressed-child"), _SpanEndSpec(output="hidden"))
+        assembler.end_span(_end_event("late-parent"), _SpanEndSpec(output="done"))
+
+    spans = {span.name: span for span in _finished_spans(in_memory_span_exporter)}
+    assert "suppressed.tool" not in spans
+    llm_attrs = dict(spans["gpt-4.llm_call"].attributes or {})
+    assert llm_attrs["input.value"] == REDACTED_VALUE
+    assert llm_attrs[OUTPUT_VALUE] == REDACTED_VALUE
+    assert llm_attrs[SESSION_ID] == "alice-session"
+    parent_attrs = dict(spans["crew.kickoff"].attributes or {})
+    assert parent_attrs[SESSION_ID] == "bob-session"

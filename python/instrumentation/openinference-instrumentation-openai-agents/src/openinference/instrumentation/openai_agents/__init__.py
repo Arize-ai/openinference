@@ -24,6 +24,7 @@ logger.addHandler(logging.NullHandler())
 _REALTIME_MODULE = "agents.realtime.session"
 _REALTIME_PUT_EVENT_ATTR = "RealtimeSession._put_event"
 _REALTIME_SEND_AUDIO_ATTR = "RealtimeSession.send_audio"
+_REALTIME_SEND_MESSAGE_ATTR = "RealtimeSession.send_message"
 _REALTIME_CLOSE_ATTR = "RealtimeSession.close"
 
 # Held while reading and then replacing the SDK's processor list, so that two of our own
@@ -178,6 +179,7 @@ class OpenAIAgentsInstrumentor(BaseInstrumentor):  # type: ignore
     __slots__ = (
         "_original_put_event",
         "_original_send_audio",
+        "_original_send_message",
         "_original_close",
         "_original_execute_function_tools",
         "_processor",
@@ -238,6 +240,7 @@ class OpenAIAgentsInstrumentor(BaseInstrumentor):  # type: ignore
             make_close_wrapper,
             make_realtime_wrapper,
             make_send_audio_wrapper,
+            make_send_message_wrapper,
         )
 
         if _load_realtime_events():
@@ -256,6 +259,13 @@ class OpenAIAgentsInstrumentor(BaseInstrumentor):  # type: ignore
                     _REALTIME_SEND_AUDIO_ATTR,
                     make_send_audio_wrapper(),
                 )
+                if hasattr(RealtimeSession, "send_message"):
+                    self._original_send_message = RealtimeSession.send_message
+                    wrap_function_wrapper(
+                        _REALTIME_MODULE,
+                        _REALTIME_SEND_MESSAGE_ATTR,
+                        make_send_message_wrapper(),
+                    )
                 self._original_close = RealtimeSession.close
                 wrap_function_wrapper(
                     _REALTIME_MODULE,
@@ -303,6 +313,10 @@ class OpenAIAgentsInstrumentor(BaseInstrumentor):  # type: ignore
             original = getattr(self, "_original_send_audio", None)
             if original is not None:
                 RealtimeSession.send_audio = original  # type: ignore[method-assign]
+
+            original = getattr(self, "_original_send_message", None)
+            if original is not None:
+                RealtimeSession.send_message = original  # type: ignore[method-assign]
 
             original = getattr(self, "_original_close", None)
             if original is not None:

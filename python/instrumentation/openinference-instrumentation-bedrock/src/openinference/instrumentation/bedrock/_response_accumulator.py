@@ -6,6 +6,7 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, TypeVar, Union, cast
 
+from opentelemetry import context as context_api
 from opentelemetry import trace as trace_api
 from opentelemetry.trace import Span, Status, StatusCode, Tracer
 
@@ -107,6 +108,7 @@ class _ResponseAccumulator:
             idx: Index for the accumulator, useful when handling multiple responses
         """
         self._span = span
+        self._context = context_api.get_current()
         self._final_response: str = ""
         self._request_parameters = request
         self.tracer = tracer
@@ -202,13 +204,22 @@ class _ResponseAccumulator:
             attributes.metadata.get("startTime", None) if attributes.metadata else start_time
         )
 
-        # Create the span with appropriate context
-        span = self.tracer.start_span(
-            name=attributes.name or "LLM",
-            context=trace_api.set_span_in_context(parent_span if parent_span else self._span),
-            start_time=int(start_time) if start_time else None,
-            attributes=get_span_kind_attributes(attributes.span_kind),
+        # Create the child span in the call-time context captured when the
+        # stream was opened so scoped masking and context attributes apply even
+        # when the stream is read, closed, or dropped after the block exits.
+        ctx = trace_api.set_span_in_context(
+            parent_span if parent_span else self._span, self._context
         )
+        token = context_api.attach(ctx)
+        try:
+            span = self.tracer.start_span(
+                name=attributes.name or "LLM",
+                context=ctx,
+                start_time=int(start_time) if start_time else None,
+                attributes=get_span_kind_attributes(attributes.span_kind),
+            )
+        finally:
+            context_api.detach(token)
 
         # Collect and merge metadata from various sources
         metadata = attributes.metadata or {}

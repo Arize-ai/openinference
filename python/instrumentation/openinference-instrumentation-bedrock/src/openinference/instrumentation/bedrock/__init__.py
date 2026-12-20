@@ -209,6 +209,7 @@ class _LazyAsyncInvokeModelBody:
     ) -> None:
         self._real_stream = real_stream
         self._span = span
+        self._context_attributes = dict(get_attributes_from_context())
         self._kwargs = kwargs
         self._response = response
         self._is_claude_message_api = is_claude_message_api
@@ -245,7 +246,8 @@ class _LazyAsyncInvokeModelBody:
                 _extract_invoke_model_attributes.set_response_attributes(
                     self._span, self._kwargs, response_body, self._response
                 )
-            self._span.set_attributes(dict(get_attributes_from_context()))
+            if self._context_attributes:
+                self._span.set_attributes(self._context_attributes)
             self._span.set_status(Status(StatusCode.OK))
         except Exception:
             logger.warning("Failed to extract response attributes", exc_info=True)

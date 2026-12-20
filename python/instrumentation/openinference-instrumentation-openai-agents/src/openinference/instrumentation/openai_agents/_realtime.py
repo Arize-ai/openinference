@@ -14,14 +14,20 @@ import time
 import wave
 from dataclasses import dataclass, field
 from io import BytesIO
-from typing import Any, Dict, Optional, Set
+from typing import Any, Dict, Optional, Set, cast
 from weakref import WeakKeyDictionary
 
 from opentelemetry import context as context_api
-from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY, get_value, set_value
+from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY, Context, get_value, set_value
 from opentelemetry.trace import Span, Status, StatusCode, set_span_in_context
 
-from openinference.instrumentation import OITracer, TraceConfig, get_current_trace_config
+from openinference.instrumentation import (
+    OITracer,
+    TraceConfig,
+    get_attributes_from_context,
+    get_current_trace_config,
+)
+from openinference.instrumentation.config import _HIDDEN_FIELDS_KEY
 from openinference.instrumentation.openai_agents._processor import _map_finish_reason
 from openinference.semconv.trace import (
     OpenInferenceLLMSystemValues,
@@ -251,6 +257,10 @@ class _TurnState:
     # Sticky: once set, never overwritten.
     end_reason: Optional[str] = None
     closed: bool = False
+    # Context and TraceConfig resolved for this turn (session scope merged with
+    # any per-turn scope active on send_message / send_audio / inline events).
+    context: Optional[Context] = None
+    config: Optional[TraceConfig] = None
 
 
 _PRESPEECH_MAX_BYTES = 3 * _SAMPLE_RATE_HZ * _SAMPLE_WIDTH_BYTES  # 3 s of PCM16 mono
@@ -313,6 +323,47 @@ class _RealtimeSessionState:
         # item even after the originating USER has been finalized and removed
         # from _user_states_by_item_id.
         self._seen_text_item_ids: Set[str] = set()
+        # Scope captured when send_message() / send_audio() runs before the next
+        # turn's first server event arrives on the websocket listener task.
+        self._pending_turn_ctx: Optional[Context] = None
+
+    def _merge_context(self, base: Context, override: Context) -> Context:
+        merged = base
+        for key, value in get_attributes_from_context(override):
+            merged = set_value(key, value, merged)
+        base_hidden = cast(Optional[frozenset[str]], get_value(_HIDDEN_FIELDS_KEY, base))
+        override_hidden = cast(Optional[frozenset[str]], get_value(_HIDDEN_FIELDS_KEY, override))
+        if base_hidden or override_hidden:
+            merged = set_value(
+                _HIDDEN_FIELDS_KEY,
+                (base_hidden or frozenset()) | (override_hidden or frozenset()),
+                merged,
+            )
+        return merged
+
+    def _resolve_config(self, ctx: Context) -> TraceConfig:
+        token = context_api.attach(ctx)
+        try:
+            return get_current_trace_config(self._config)
+        finally:
+            context_api.detach(token)
+
+    def on_turn_input_scope(self) -> None:
+        """Capture any per-turn using_trace_config / context attributes active
+        when the application sends a message or audio chunk."""
+        caller_ctx = context_api.get_current()
+        has_hidden = bool(get_value(_HIDDEN_FIELDS_KEY, caller_ctx))
+        has_attrs = any(True for _ in get_attributes_from_context(caller_ctx))
+        if not has_hidden and not has_attrs:
+            return
+        turn = self._latest_turn
+        if turn and not turn.closed and not turn.responses:
+            base_ctx = turn.context if turn.context is not None else self._session_ctx
+            turn.context = self._merge_context(base_ctx, caller_ctx)
+            turn.config = self._resolve_config(turn.context)
+            return
+        base_pending = self._pending_turn_ctx if self._pending_turn_ctx is not None else Context()
+        self._pending_turn_ctx = self._merge_context(base_pending, caller_ctx)
 
     # ------------------------------------------------------------------
     # User-side events
@@ -336,11 +387,11 @@ class _RealtimeSessionState:
 
     def on_speech_started(self, item_id: Optional[str]) -> None:
         turn = self._turn_for_new_user_input()
-        user_ctx = set_span_in_context(turn.turn_span)
         user_span = self._start_span(
             name="user",
-            context=user_ctx,
+            parent_span=turn.turn_span,
             attributes={_OPENINFERENCE_SPAN_KIND: _USER_KIND},
+            turn=turn,
         )
         user = _UserInputState(user_span=user_span, item_id=item_id)
         # Flush pre-speech buffer into the turn so the beginning of the utterance is captured.
@@ -395,11 +446,11 @@ class _RealtimeSessionState:
         if item_id and item_id in self._seen_text_item_ids:
             return
         turn = self._turn_for_new_user_input()
-        user_ctx = set_span_in_context(turn.turn_span)
         user_span = self._start_span(
             name="user",
-            context=user_ctx,
+            parent_span=turn.turn_span,
             attributes={_OPENINFERENCE_SPAN_KIND: _USER_KIND},
+            turn=turn,
         )
         user = _UserInputState(user_span=user_span, user_text=text, text_only=True, item_id=item_id)
         turn.users.append(user)
@@ -437,14 +488,14 @@ class _RealtimeSessionState:
         if response_id in turn.responses:
             return
         logger.debug("realtime: opening LLM span response_id=%s model=%s", response_id, model_name)
-        llm_ctx = set_span_in_context(turn.turn_span)
         llm_span = self._start_span(
             name="assistant",
-            context=llm_ctx,
+            parent_span=turn.turn_span,
             attributes={
                 _OPENINFERENCE_SPAN_KIND: _LLM_KIND,
                 _LLM_SYSTEM: _OPENAI_SYSTEM,
             },
+            turn=turn,
         )
         response = _AssistantResponseState(
             response_id=response_id,
@@ -504,14 +555,15 @@ class _RealtimeSessionState:
             return
         if call_id in response.tool_spans:
             return  # idempotent: SDK can re-emit
-        tool_ctx = set_span_in_context(response.llm_span)
+        turn = self._turn_for_response(response_id)
         attrs: Dict[str, Any] = {_OPENINFERENCE_SPAN_KIND: _TOOL_KIND}
         if tool_name:
             attrs[_TOOL_NAME] = tool_name
         tool_span = self._start_span(
             name=tool_name or "tool",
-            context=tool_ctx,
+            parent_span=response.llm_span,
             attributes=attrs,
+            turn=turn,
         )
         response.tool_spans[call_id] = tool_span
         self._tool_spans_by_call_id[call_id] = tool_span
@@ -583,8 +635,9 @@ class _RealtimeSessionState:
             response_id,
             has_function_call,
         )
+        turn_config = (turn.config if turn else None) or self._config
         _finalize_response(
-            response, self._config, usage=usage, model_name=model_name, status_reason=status
+            response, turn_config, usage=usage, model_name=model_name, status_reason=status
         )
 
         if not turn or turn.closed:
@@ -599,7 +652,7 @@ class _RealtimeSessionState:
             if self._turn_awaiting_followup is turn:
                 self._turn_awaiting_followup = None
             if turn is not self._latest_turn:
-                _finalize_turn(turn, self._config)
+                _finalize_turn(turn, turn_config)
                 self._release_user_state(turn)
 
     def on_error(self, error_message: str) -> None:
@@ -609,7 +662,7 @@ class _RealtimeSessionState:
         status = Status(StatusCode.ERROR, description=error_message)
         for turn in self._open_turns():
             _set_end_reason(turn, _END_REASON_SESSION_CLOSED)
-            _finalize_turn(turn, self._config, status=status)
+            _finalize_turn(turn, turn.config or self._config, status=status)
             self._release_user_state(turn)
         self._turn_awaiting_followup = None
         self._tool_spans_by_call_id.clear()
@@ -634,7 +687,7 @@ class _RealtimeSessionState:
                 len(turn.users),
                 len(turn.responses),
             )
-            _finalize_turn(turn, self._config)
+            _finalize_turn(turn, turn.config or self._config)
             self._release_user_state(turn)
         # All turns are closed; clear stale session-level references so a late
         # event can't resurface them.
@@ -677,6 +730,11 @@ class _RealtimeSessionState:
         return turn.users[-1]
 
     def _start_turn(self) -> _TurnState:
+        turn_ctx = self._merge_context(self._session_ctx, context_api.get_current())
+        if self._pending_turn_ctx is not None:
+            pending, self._pending_turn_ctx = self._pending_turn_ctx, None
+            turn_ctx = self._merge_context(turn_ctx, pending)
+        turn_config = self._resolve_config(turn_ctx)
         attributes: Dict[str, Any] = {_OPENINFERENCE_SPAN_KIND: _AUDIO_KIND}
         if self._session_model:
             attributes[_LLM_MODEL_NAME] = self._session_model
@@ -685,12 +743,13 @@ class _RealtimeSessionState:
                 attributes[_LLM_INVOCATION_PARAMETERS] = json.dumps(self._session_config)
             except (TypeError, ValueError):
                 pass
-        turn_span = self._start_span(
+        turn = _TurnState(turn_span=cast(Span, None), context=turn_ctx, config=turn_config)
+        turn.turn_span = self._start_span(
             name="conversation.turn",
-            context=self._session_ctx,
+            parent_span=None,
             attributes=attributes,
+            turn=turn,
         )
-        turn = _TurnState(turn_span=turn_span)
         self._latest_turn = turn
         logger.debug("realtime: opened AUDIO turn span")
         return turn
@@ -708,7 +767,7 @@ class _RealtimeSessionState:
         if turn.responses:
             if any(not response.closed for response in turn.responses.values()):
                 _set_end_reason(turn, _END_REASON_INTERRUPTED)
-            _finalize_turn(turn, self._config)
+            _finalize_turn(turn, turn.config or self._config)
             self._release_user_state(turn)
             return self._start_turn()
         return turn
@@ -728,15 +787,26 @@ class _RealtimeSessionState:
         turn = self._turn_for_response(response_id)
         return turn.responses.get(response_id) if turn else None
 
-    def _start_span(self, name: str, context: Any, attributes: Dict[str, Any]) -> Span:
-        ctx = self._session_ctx
+    def _start_span(
+        self,
+        name: str,
+        parent_span: Optional[Span],
+        attributes: Dict[str, Any],
+        turn: Optional[_TurnState] = None,
+    ) -> Span:
+        ctx = turn.context if (turn is not None and turn.context is not None) else self._session_ctx
+        ambient_hidden = cast(Optional[frozenset[str]], get_value(_HIDDEN_FIELDS_KEY))
+        if ambient_hidden:
+            existing = cast(Optional[frozenset[str]], get_value(_HIDDEN_FIELDS_KEY, ctx))
+            ctx = set_value(_HIDDEN_FIELDS_KEY, (existing or frozenset()) | ambient_hidden, ctx)
         if self._provider_session_id and get_value(_SESSION_ID, ctx) is None:
             ctx = set_value(_SESSION_ID, self._provider_session_id, ctx)
-        token = context_api.attach(ctx)
+        span_ctx = set_span_in_context(parent_span, ctx) if parent_span is not None else ctx
+        token = context_api.attach(span_ctx)
         try:
             return self._tracer.start_span(
                 name=name,
-                context=context,
+                context=span_ctx,
                 attributes=attributes,
             )
         finally:
@@ -1147,15 +1217,35 @@ def make_send_audio_wrapper() -> Any:
 
         audio = args[0] if args else kwargs.get("audio", b"")
 
-        if instance in _session_states and isinstance(audio, (bytes, bytearray)):
+        if instance in _session_states:
             try:
-                _session_states[instance].on_send_audio(bytes(audio))
+                _session_states[instance].on_turn_input_scope()
+                if isinstance(audio, (bytes, bytearray)):
+                    _session_states[instance].on_send_audio(bytes(audio))
             except Exception:
                 logger.debug("Exception in send_audio instrumentation", exc_info=True)
 
         return await wrapped(*args, **kwargs)
 
     return _send_audio_wrapper
+
+
+def make_send_message_wrapper() -> Any:
+    """Return an async wrapt wrapper for RealtimeSession.send_message."""
+
+    async def _send_message_wrapper(wrapped: Any, instance: Any, args: Any, kwargs: Any) -> Any:
+        if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+            return await wrapped(*args, **kwargs)
+
+        if instance in _session_states:
+            try:
+                _session_states[instance].on_turn_input_scope()
+            except Exception:
+                logger.debug("Exception in send_message instrumentation", exc_info=True)
+
+        return await wrapped(*args, **kwargs)
+
+    return _send_message_wrapper
 
 
 def make_close_wrapper() -> Any:

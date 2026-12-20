@@ -720,15 +720,19 @@ class using_trace_config(_UsingAttributesContextManager):
         return set_value(_HIDDEN_FIELDS_KEY, (outer or frozenset()) | self._hidden, ctx)
 
 
-def get_current_trace_config(default: TraceConfig) -> TraceConfig:
+def get_current_trace_config(
+    default: TraceConfig,
+    context: Optional[Context] = None,
+) -> TraceConfig:
     """
-    Return ``default`` with every field hidden by the active ``using_trace_config``
-    scopes set to ``True``, or ``default`` itself when no scope is active.
+    Return ``default`` with every field hidden by the ``using_trace_config`` scopes
+    in ``context`` (or the current context when omitted) set to ``True``, or
+    ``default`` itself when no scope is active.
 
     Instrumentors call this when a span starts and use the result for everything
     they record on that span.
     """
-    hidden = cast(Optional[FrozenSet[str]], get_value(_HIDDEN_FIELDS_KEY))
+    hidden = cast(Optional[FrozenSet[str]], get_value(_HIDDEN_FIELDS_KEY, context))
     if not hidden:
         return default
     # Copy instead of dataclasses.replace so __post_init__ does not re-read the

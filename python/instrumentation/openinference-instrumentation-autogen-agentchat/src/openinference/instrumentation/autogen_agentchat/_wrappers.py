@@ -2,13 +2,18 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from abc import ABC
+from collections import OrderedDict
+from collections.abc import AsyncGenerator as AsyncGeneratorABC
 from enum import Enum
 from inspect import signature
 from typing import (
     TYPE_CHECKING,
     Any,
     AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
     Callable,
     Dict,
     Iterator,
@@ -17,8 +22,10 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
+    TypeVar,
     Union,
 )
+from weakref import WeakKeyDictionary
 
 from autogen_core.models import (
     CreateResult,
@@ -27,8 +34,6 @@ from autogen_core.models import (
 from autogen_core.tools import Tool
 from opentelemetry import context as context_api
 from opentelemetry import trace as trace_api
-from opentelemetry.context import _RUNTIME_CONTEXT
-from opentelemetry.trace.propagation import _SPAN_KEY
 from opentelemetry.util.types import AttributeValue
 
 from autogen_agentchat.agents import AssistantAgent, BaseChatAgent
@@ -69,6 +74,98 @@ class _WithTracer(ABC):
     ) -> None:
         super().__init__(*args, **kwargs)
         self._tracer = tracer
+
+
+_MAX_BUFFERED_RUNTIME_MESSAGES = 1024
+_runtime_envelope_contexts: "WeakKeyDictionary[Any, OrderedDict[str, context_api.Context]]" = (
+    WeakKeyDictionary()
+)
+
+
+def _store_envelope_context(runtime: Any, message_id: str, ctx: context_api.Context) -> None:
+    try:
+        contexts = _runtime_envelope_contexts.get(runtime)
+        if contexts is None:
+            contexts = OrderedDict()
+            _runtime_envelope_contexts[runtime] = contexts
+        contexts[message_id] = ctx
+        contexts.move_to_end(message_id)
+        while len(contexts) > _MAX_BUFFERED_RUNTIME_MESSAGES:
+            contexts.popitem(last=False)
+    except TypeError:
+        pass
+
+
+def _pop_envelope_context(runtime: Any, message_id: Any) -> Optional[context_api.Context]:
+    if not isinstance(message_id, str):
+        return None
+    try:
+        contexts = _runtime_envelope_contexts.get(runtime)
+    except TypeError:
+        return None
+    return contexts.pop(message_id, None) if contexts is not None else None
+
+
+def _clear_runtime_contexts() -> None:
+    _runtime_envelope_contexts.clear()
+
+
+class _RuntimeSendMessageWrapper:
+    async def __call__(
+        self,
+        wrapped: Callable[..., Any],
+        instance: Any,
+        args: Tuple[Any, ...],
+        kwargs: Mapping[str, Any],
+    ) -> Any:
+        message_id = kwargs.get("message_id")
+        if message_id is None:
+            message_id = str(uuid.uuid4())
+            kwargs = {**kwargs, "message_id": message_id}
+        _store_envelope_context(instance, message_id, context_api.get_current())
+        try:
+            return await wrapped(*args, **kwargs)
+        finally:
+            _pop_envelope_context(instance, message_id)
+
+
+class _RuntimePublishMessageWrapper:
+    async def __call__(
+        self,
+        wrapped: Callable[..., Any],
+        instance: Any,
+        args: Tuple[Any, ...],
+        kwargs: Mapping[str, Any],
+    ) -> Any:
+        message_id = kwargs.get("message_id")
+        if message_id is None:
+            message_id = str(uuid.uuid4())
+            kwargs = {**kwargs, "message_id": message_id}
+        _store_envelope_context(instance, message_id, context_api.get_current())
+        try:
+            return await wrapped(*args, **kwargs)
+        except BaseException:
+            _pop_envelope_context(instance, message_id)
+            raise
+
+
+class _RuntimeProcessEnvelopeWrapper:
+    async def __call__(
+        self,
+        wrapped: Callable[..., Any],
+        instance: Any,
+        args: Tuple[Any, ...],
+        kwargs: Mapping[str, Any],
+    ) -> Any:
+        envelope = args[0] if args else kwargs.get("message_envelope")
+        ctx = _pop_envelope_context(instance, getattr(envelope, "message_id", None))
+        if ctx is None:
+            return await wrapped(*args, **kwargs)
+        token = context_api.attach(ctx)
+        try:
+            return await wrapped(*args, **kwargs)
+        finally:
+            context_api.detach(token)
 
 
 class SafeJSONEncoder(json.JSONEncoder):
@@ -175,6 +272,58 @@ def _get_input_source(args: Tuple[Any, ...], kwargs: Mapping[str, Any]) -> Optio
     return None
 
 
+_StreamItem = TypeVar("_StreamItem")
+
+
+def _iter_async_generator_in_context(
+    generator: AsyncIterator[_StreamItem],
+    ctx: context_api.Context,
+) -> AsyncGenerator[_StreamItem, Any]:
+    """Drive an async iterator/generator with ``ctx`` attached only per step.
+
+    Never keeps an OTel ``attach`` token alive across ``yield``, so the
+    consumer's own session, masking, and baggage remain active between items.
+    """
+    current_ctx = ctx
+
+    async def _run_step(coro: Awaitable[Any]) -> Any:
+        nonlocal current_ctx
+        token = context_api.attach(current_ctx)
+        try:
+            result = await coro
+            current_ctx = context_api.get_current()
+            return result
+        finally:
+            context_api.detach(token)
+
+    async def _drive() -> AsyncGenerator[_StreamItem, Any]:
+        if isinstance(generator, AsyncGeneratorABC):
+            try:
+                item = await _run_step(generator.asend(None))
+                while True:
+                    try:
+                        received = yield item
+                    except GeneratorExit:
+                        await _run_step(generator.aclose())
+                        raise
+                    except BaseException as exc:
+                        item = await _run_step(generator.athrow(exc))
+                    else:
+                        item = await _run_step(generator.asend(received))
+            except StopAsyncIteration:
+                return
+        else:
+            aiter = generator.__aiter__()
+            try:
+                while True:
+                    item = await _run_step(aiter.__anext__())
+                    yield item
+            except StopAsyncIteration:
+                return
+
+    return _drive()
+
+
 class _AssistantAgentOnMessagesStreamWrapper(_WithTracer):
     def __call__(
         self,
@@ -183,9 +332,10 @@ class _AssistantAgentOnMessagesStreamWrapper(_WithTracer):
         args: Tuple[Any, ...],
         kwargs: Mapping[str, Any],
     ) -> Any:
+        call_context = context_api.get_current()
         generator = wrapped(*args, **kwargs)
-        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
-            return generator
+        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY, call_context):
+            return _iter_async_generator_in_context(generator, call_context)
 
         tracer = self._tracer
         agent_name = instance.name if instance else "AssistantAgent"
@@ -206,14 +356,22 @@ class _AssistantAgentOnMessagesStreamWrapper(_WithTracer):
         async def wrapped_generator() -> AsyncGenerator[
             BaseAgentEvent | BaseChatMessage | Response, None
         ]:
-            span = tracer.start_span(
-                name=span_name,
-                attributes=attributes,
-            )
-            span.set_status(trace_api.StatusCode.OK)
-            token = context_api.attach(context_api.set_value(_SPAN_KEY, span))
+            # Start in the call-site context so masking and attributes apply
+            # even when the returned stream is first iterated after the block exits.
+            token = context_api.attach(call_context)
             try:
-                async for event in generator:
+                span = tracer.start_span(
+                    name=span_name,
+                    context=call_context,
+                    attributes=attributes,
+                )
+            finally:
+                context_api.detach(token)
+            span.set_status(trace_api.StatusCode.OK)
+            span_context = trace_api.set_span_in_context(span, call_context)
+            inner = _iter_async_generator_in_context(generator, span_context)
+            try:
+                async for event in inner:
                     yield event
             except GeneratorExit:
                 raise
@@ -222,12 +380,10 @@ class _AssistantAgentOnMessagesStreamWrapper(_WithTracer):
                 span.record_exception(exception)
                 raise
             finally:
-                span.end()
                 try:
-                    _RUNTIME_CONTEXT.detach(token)
-                except Exception:
-                    # If the context is already detached, we can ignore the error.
-                    pass
+                    await inner.aclose()
+                finally:
+                    span.end()
 
         return wrapped_generator()
 
@@ -240,9 +396,10 @@ class _BaseChatAgentOnMessagesStreamWrapper(_WithTracer):
         args: Tuple[Any, ...],
         kwargs: Mapping[str, Any],
     ) -> Any:
+        call_context = context_api.get_current()
         generator = wrapped(*args, **kwargs)
-        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
-            return generator
+        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY, call_context):
+            return _iter_async_generator_in_context(generator, call_context)
 
         tracer = self._tracer
         agent_name = instance.name if instance else "BaseChatAgent"
@@ -259,14 +416,22 @@ class _BaseChatAgentOnMessagesStreamWrapper(_WithTracer):
         async def wrapped_generator() -> AsyncGenerator[
             BaseAgentEvent | BaseChatMessage | Response, None
         ]:
-            span = tracer.start_span(
-                name=span_name,
-                attributes=attributes,
-            )
-            span.set_status(trace_api.StatusCode.OK)
-            token = context_api.attach(context_api.set_value(_SPAN_KEY, span))
+            # Start in the call-site context so masking and attributes apply
+            # even when the returned stream is first iterated after the block exits.
+            token = context_api.attach(call_context)
             try:
-                async for event in generator:
+                span = tracer.start_span(
+                    name=span_name,
+                    context=call_context,
+                    attributes=attributes,
+                )
+            finally:
+                context_api.detach(token)
+            span.set_status(trace_api.StatusCode.OK)
+            span_context = trace_api.set_span_in_context(span, call_context)
+            inner = _iter_async_generator_in_context(generator, span_context)
+            try:
+                async for event in inner:
                     yield event
             except GeneratorExit:
                 raise
@@ -275,47 +440,69 @@ class _BaseChatAgentOnMessagesStreamWrapper(_WithTracer):
                 span.record_exception(exception)
                 raise
             finally:
-                span.end()
                 try:
-                    _RUNTIME_CONTEXT.detach(token)
-                except Exception:
-                    # If the context is already detached, we can ignore the error.
-                    pass
+                    await inner.aclose()
+                finally:
+                    span.end()
 
         return wrapped_generator()
 
 
 class _BaseGroupChatRunStreamWrapper(_WithTracer):
-    async def __call__(
+    def __call__(
         self,
         wrapped: Callable[..., AsyncGenerator[BaseAgentEvent | BaseChatMessage | TaskResult, None]],
         instance: BaseGroupChat,
         args: Tuple[Any, ...],
         kwargs: Mapping[str, Any],
     ) -> Any:
-        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
-            async for res in wrapped(*args, **kwargs):
-                yield res
-            return
+        # Capture call-site context before creating the async generator so
+        # masking, suppression, and context attributes come from the call site
+        # rather than the first __anext__() call.
+        call_context = context_api.get_current()
 
-        span_name = f"{instance.__class__.__name__}.run_stream"
-        with self._tracer.start_as_current_span(
-            span_name,
-            attributes=dict(
-                _flatten(
-                    {
-                        SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.CHAIN,
-                        SpanAttributes.INPUT_VALUE: _get_input_value(
-                            wrapped,
-                            *args,
-                            **kwargs,
-                        ),
-                    }
+        async def wrapped_generator() -> AsyncGenerator[
+            BaseAgentEvent | BaseChatMessage | TaskResult, None
+        ]:
+            if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY, call_context):
+                token = context_api.attach(call_context)
+                try:
+                    inner_stream = wrapped(*args, **kwargs)
+                finally:
+                    context_api.detach(token)
+                inner = _iter_async_generator_in_context(inner_stream, call_context)
+                try:
+                    async for res in inner:
+                        yield res
+                finally:
+                    await inner.aclose()
+                return
+
+            span_name = f"{instance.__class__.__name__}.run_stream"
+            token = context_api.attach(call_context)
+            try:
+                span = self._tracer.start_span(
+                    span_name,
+                    context=call_context,
+                    attributes=dict(
+                        _flatten(
+                            {
+                                SpanAttributes.OPENINFERENCE_SPAN_KIND: (
+                                    OpenInferenceSpanKindValues.CHAIN
+                                ),
+                                SpanAttributes.INPUT_VALUE: _get_input_value(
+                                    wrapped,
+                                    *args,
+                                    **kwargs,
+                                ),
+                            }
+                        )
+                    ),
+                    record_exception=False,
+                    set_status_on_exception=False,
                 )
-            ),
-            record_exception=False,
-            set_status_on_exception=False,
-        ) as span:
+            finally:
+                context_api.detach(token)
             group_chat = instance
             team_id = getattr(group_chat, "_team_id", None)
             participant_names = getattr(group_chat, "_participant_names", None)
@@ -328,17 +515,35 @@ class _BaseGroupChatRunStreamWrapper(_WithTracer):
             if participant_descriptions:
                 span.set_attribute("participant_descriptions", participant_descriptions)
 
+            span_context = trace_api.set_span_in_context(span, call_context)
+            inner_gen: Optional[
+                AsyncGenerator[BaseAgentEvent | BaseChatMessage | TaskResult, Any]
+            ] = None
             try:
-                async for res in wrapped(*args, **kwargs):
-                    if isinstance(res, TaskResult):
-                        span.set_attributes(dict(get_output_attributes(res)))
-                    yield res
-            except Exception as exception:
-                span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
-                span.record_exception(exception)
-                raise
-            span.set_status(trace_api.StatusCode.OK)
-            span.set_attributes(dict(get_attributes_from_context()))
+                try:
+                    token = context_api.attach(span_context)
+                    try:
+                        inner_stream = wrapped(*args, **kwargs)
+                    finally:
+                        context_api.detach(token)
+                    inner_gen = _iter_async_generator_in_context(inner_stream, span_context)
+                    async for res in inner_gen:
+                        if isinstance(res, TaskResult):
+                            span.set_attributes(dict(get_output_attributes(res)))
+                        yield res
+                except Exception as exception:
+                    span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
+                    span.record_exception(exception)
+                    raise
+                span.set_status(trace_api.StatusCode.OK)
+            finally:
+                try:
+                    if inner_gen is not None:
+                        await inner_gen.aclose()
+                finally:
+                    span.end()
+
+        return wrapped_generator()
 
 
 class _AssistantAgentExecuteToolCallWrapper(_WithTracer):

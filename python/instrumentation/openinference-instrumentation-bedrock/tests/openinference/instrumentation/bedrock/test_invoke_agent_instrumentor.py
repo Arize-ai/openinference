@@ -1658,3 +1658,55 @@ async def test_async_invoke_inline_agent(
                 events.append(event)
     spans = in_memory_span_exporter.get_finished_spans()
     _assert_invoke_inline_agent(events, spans)
+
+
+def test_invoke_agent_stream_read_after_using_trace_config_masks_child_spans(
+    tracer_provider: trace_sdk.TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    import vcr  # type: ignore[import-untyped]
+
+    from openinference.instrumentation import (
+        REDACTED_VALUE,
+        using_session,
+        using_trace_config,
+        using_user,
+    )
+
+    client = boto3.client(
+        "bedrock-agent-runtime",
+        region_name="ap-south-1",
+        aws_access_key_id="123",
+        aws_secret_access_key="321",
+    )
+    cassette = str(_CASSETTES_DIR / "test_tool_calls_with_input_params.yaml")
+    with vcr.use_cassette(cassette, record_mode="none", decode_compressed_response=True):
+        with (
+            using_trace_config(hide_inputs=True, hide_outputs=True),
+            using_session("alice-session"),
+            using_user("alice"),
+        ):
+            response = client.invoke_agent(
+                inputText="Find the sum of 10 and 20",
+                agentId="FQBGXINMYT",
+                agentAliasId="PPY9UTNXJL",
+                sessionId="default_session_id",
+                enableTrace=True,
+            )
+
+        # Read stream after the caller's scopes exit and inside another user's context.
+        with using_session("bob-session"), using_user("bob"):
+            list(response["completion"])
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 5
+    for span in spans:
+        attrs = dict(span.attributes or {})
+        assert attrs.get("session.id") == "alice-session", span.name
+        assert attrs.get("user.id") == "alice", span.name
+        if "input.value" in attrs:
+            assert attrs["input.value"] == REDACTED_VALUE, span.name
+        if "output.value" in attrs:
+            assert attrs["output.value"] == REDACTED_VALUE, span.name
+        assert not any(k.startswith("llm.input_messages.") for k in attrs), span.name
+        assert not any(k.startswith("llm.output_messages.") for k in attrs), span.name

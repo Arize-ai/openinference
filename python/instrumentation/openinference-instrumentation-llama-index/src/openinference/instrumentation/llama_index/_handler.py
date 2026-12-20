@@ -37,6 +37,7 @@ from typing import (
 from opentelemetry import context as context_api
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.trace import (
+    INVALID_SPAN,
     Span,
     Status,
     StatusCode,
@@ -1079,7 +1080,11 @@ class _SpanHandler(BaseSpanHandler[_Span], extra="allow"):
             context=(
                 parent.context
                 if parent
-                else (context_api.Context() if self._separate_trace_from_runtime_context else None)
+                else (
+                    set_span_in_context(INVALID_SPAN)
+                    if self._separate_trace_from_runtime_context
+                    else None
+                )
             ),
         )
         span = _Span(

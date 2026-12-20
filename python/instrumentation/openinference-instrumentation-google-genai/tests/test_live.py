@@ -16,10 +16,12 @@ from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from openinference.instrumentation import (
+    REDACTED_VALUE,
     TraceConfig,
     suppress_tracing,
     using_attributes,
     using_session,
+    using_trace_config,
 )
 from openinference.instrumentation.google_genai import GoogleGenAIInstrumentor
 from openinference.semconv.trace import (
@@ -2736,3 +2738,68 @@ async def test_voice_sample_in_config_is_not_recorded(
         "response_modalities": ["AUDIO"],
         "speech_config": {"voice_config": {"replicated_voice_config": {"mime_type": "audio/wav"}}},
     }
+
+
+async def test_using_trace_config_after_connect_masks_only_that_turn(
+    instrument: GoogleGenAIInstrumentor,
+    websocket: FakeWebSocket,
+    client: genai.Client,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    async with client.aio.live.connect(
+        model=MODEL, config=types.LiveConnectConfig(tools=TOOLS)
+    ) as session:
+        with using_trace_config(hide_inputs=True, hide_outputs=True):
+            await session.send_client_content(turns=_user("my diagnosis is ZX-4471"))
+        # Server reply and tool response arrive after the scope exits.
+        websocket.push(_tool_call())
+        await session._receive()
+        await session.send_tool_response(
+            function_responses=types.FunctionResponse(
+                id="call-1", name="get_weather", response={"error": "secret-tool-error"}
+            )
+        )
+        websocket.push(_text("hidden reply"), _turn_complete())
+        await _drain(session)
+
+        await session.send_client_content(turns=_user("public question"))
+        websocket.push(_text("public reply"), _turn_complete())
+        await _drain(session)
+
+    spans = _spans(in_memory_span_exporter)
+    assert [_kind(span) for span in spans] == ["CHAIN", "LLM", "TOOL", "LLM", "CHAIN", "LLM"]
+    first_chain, first_llm, tool_span, second_llm, second_chain, public_llm = spans
+    assert (first_chain.attributes or {})[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
+    assert (first_chain.attributes or {})[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
+    assert (first_llm.attributes or {})[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
+    assert (first_llm.attributes or {})[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
+    assert (second_llm.attributes or {})[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
+    assert (second_llm.attributes or {})[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
+    assert (tool_span.attributes or {})[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
+    assert tool_span.status.description in (None, "")
+    assert (second_chain.attributes or {})[SpanAttributes.INPUT_VALUE] == "public question"
+    assert (second_chain.attributes or {})[SpanAttributes.OUTPUT_VALUE] == "public reply"
+    assert "public question" in str((public_llm.attributes or {})[SpanAttributes.INPUT_VALUE])
+
+
+async def test_using_trace_config_on_media_input_masks_deferred_turn(
+    instrument: GoogleGenAIInstrumentor,
+    websocket: FakeWebSocket,
+    client: genai.Client,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    async with client.aio.live.connect(model=MODEL) as session:
+        with using_trace_config(hide_inputs=True, hide_outputs=True):
+            await session.send_realtime_input(activity_start=types.ActivityStart())
+        websocket.push(
+            {"serverContent": {"inputTranscription": {"text": "secret audio"}}},
+            _text("secret answer"),
+            _turn_complete(),
+        )
+        await _drain(session)
+
+    chain, llm = _spans(in_memory_span_exporter)
+    assert (chain.attributes or {})[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
+    assert (chain.attributes or {})[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
+    assert (llm.attributes or {})[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
+    assert (llm.attributes or {})[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE

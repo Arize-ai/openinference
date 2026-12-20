@@ -31,6 +31,7 @@ from openinference.instrumentation import (
     get_current_trace_config,
     safe_json_dumps,
 )
+from openinference.instrumentation.config import _HIDDEN_FIELDS_KEY
 from openinference.instrumentation.google_genai._image_utils import (
     redact_images_from_output_value,
     redact_images_from_request_parameters,
@@ -297,9 +298,15 @@ class _EndedGeneration:
 
 
 class _ToolCall:
-    __slots__ = ("id", "name", "span", "answered", "error")
+    __slots__ = ("id", "name", "span", "answered", "error", "trace_config")
 
-    def __init__(self, id_: Optional[str], name: Optional[str], span: _WithSpan) -> None:
+    def __init__(
+        self,
+        id_: Optional[str],
+        name: Optional[str],
+        span: _WithSpan,
+        trace_config: Optional[TraceConfig] = None,
+    ) -> None:
         self.id = id_
         self.name = name
         self.span = span
@@ -307,6 +314,7 @@ class _ToolCall:
         self.answered = False
         # what the function reported as its failure, if it did
         self.error: Any = None
+        self.trace_config = trace_config
 
 
 def _find_tool(
@@ -349,6 +357,7 @@ class _Interaction:
         "last_output",
         "pending_usage",
         "input_started_at",
+        "trace_config",
     )
 
     def __init__(
@@ -356,11 +365,13 @@ class _Interaction:
         span: _WithSpan,
         context: context_api.Context,
         input_started_at: Optional[int] = None,
+        trace_config: Optional[TraceConfig] = None,
     ) -> None:
         self.span = span
         self.context = context
         # when audio or video input began; the first generation starts from it as well
         self.input_started_at = input_started_at
+        self.trace_config = trace_config
         self.history: list[Any] = []
         self.user_texts: list[str] = []
         self.input_transcript: list[str] = []
@@ -404,8 +415,10 @@ class _LiveSessionTracer:
         # When audio or video input began. A span is only started once the input leads to
         # something (a server message or a failure), since a microphone may stream silence.
         self._input_started_at: Optional[int] = None
-        # context attributes active when that input began; only valid together with it
+        # context attributes and hidden fields active when that input began;
+        # only valid together with _input_started_at
         self._input_attributes: dict[str, AttributeValue] = {}
+        self._input_hidden_fields: frozenset[str] = frozenset()
         # set while the current turn was started under suppress_tracing(), so that what
         # follows it is not traced whichever context it is sent or received in
         self.suppressed_turn = False
@@ -558,8 +571,9 @@ class _LiveSessionTracer:
 
     def _ensure_interaction(self) -> _Interaction:
         if self._interaction is None:
-            context = self._interaction_context()
+            context, trace_config = self._interaction_scope()
             input_started_at, self._input_started_at = self._input_started_at, None
+            self._input_hidden_fields = frozenset()
             self._interaction = _Interaction(
                 self._start_span(
                     _CHAIN_SPAN_NAME,
@@ -569,12 +583,14 @@ class _LiveSessionTracer:
                 ),
                 context,
                 input_started_at,
+                trace_config=trace_config,
             )
         return self._interaction
 
-    def _interaction_context(self) -> context_api.Context:
-        # Context attributes active when the interaction starts apply on top of those from
-        # connect(), so using_session() and the like can be used per interaction.
+    def _interaction_scope(self) -> tuple[context_api.Context, Optional[TraceConfig]]:
+        # Context attributes and using_trace_config scopes active when the interaction
+        # starts apply on top of those from connect(), so per-turn scopes work even
+        # when replies arrive on another task after the scope exits.
         context = self._parent_context
         attributes = dict(get_attributes_from_context())
         if self._input_started_at is not None:
@@ -588,7 +604,23 @@ class _LiveSessionTracer:
             context = context_api.set_value(
                 SpanAttributes.SESSION_ID, self._provider_session_id, context
             )
-        return context
+        parent_hidden = context_api.get_value(_HIDDEN_FIELDS_KEY, self._parent_context)
+        current_hidden = context_api.get_value(_HIDDEN_FIELDS_KEY)
+        hidden = (
+            (parent_hidden if isinstance(parent_hidden, frozenset) else frozenset())
+            | (current_hidden if isinstance(current_hidden, frozenset) else frozenset())
+            | (self._input_hidden_fields if self._input_started_at is not None else frozenset())
+        )
+        if hidden:
+            context = context_api.set_value(_HIDDEN_FIELDS_KEY, hidden, context)
+        trace_config = self._trace_config
+        if trace_config is not None:
+            token = context_api.attach(context)
+            try:
+                trace_config = get_current_trace_config(trace_config)
+            finally:
+                context_api.detach(token)
+        return context, trace_config
 
     def _ensure_generation(self) -> _Generation:
         interaction = self._ensure_interaction()
@@ -610,15 +642,18 @@ class _LiveSessionTracer:
             )
         return interaction.generation
 
-    def _input_value(self, contents: Sequence[Any]) -> str:
+    def _input_value(
+        self, contents: Sequence[Any], trace_config: Optional[TraceConfig] = None
+    ) -> str:
         request: dict[str, Any] = {
             "contents": [content.model_dump(mode="json", exclude_none=True) for content in contents]
         }
-        if self._trace_config is not None:
+        config = trace_config if trace_config is not None else self._trace_config
+        if config is not None:
             request = redact_images_from_request_parameters(
                 request,
-                hide_input_images=bool(self._trace_config.hide_input_images),
-                base64_image_max_length=int(self._trace_config.base64_image_max_length or 0),
+                hide_input_images=bool(config.hide_input_images),
+                base64_image_max_length=int(config.base64_image_max_length or 0),
             )
         return safe_json_dumps(request)
 
@@ -673,7 +708,9 @@ class _LiveSessionTracer:
             content = generation.content()
             # nothing to record when the user spoke and no transcription is enabled
             if interaction.history:
-                attributes[SpanAttributes.INPUT_VALUE] = self._input_value(interaction.history)
+                attributes[SpanAttributes.INPUT_VALUE] = self._input_value(
+                    interaction.history, interaction.trace_config
+                )
                 attributes[SpanAttributes.INPUT_MIME_TYPE] = OpenInferenceMimeTypeValues.JSON.value
             attributes.update(
                 self._input_message_attributes(generation.system_contents, interaction.history)
@@ -806,6 +843,8 @@ class _LiveSessionTracer:
     def _mark_input_started(self) -> None:
         self._input_started_at = time.time_ns()
         self._input_attributes = dict(get_attributes_from_context())
+        hidden = context_api.get_value(_HIDDEN_FIELDS_KEY)
+        self._input_hidden_fields = hidden if isinstance(hidden, frozenset) else frozenset()
 
     def _fail_input_if_send_fails(self, exception: Optional[BaseException]) -> None:
         # A failure while an interaction is open is handled by the send wrapper.
@@ -920,7 +959,8 @@ class _LiveSessionTracer:
         if tool.error is None:
             return _OK
         # the error is part of the tool's output, so it is hidden along with it
-        hidden = self._trace_config is not None and self._trace_config.hide_outputs
+        config = tool.trace_config if tool.trace_config is not None else self._trace_config
+        hidden = config is not None and config.hide_outputs
         return trace_api.Status(
             status_code=trace_api.StatusCode.ERROR,
             description=(
@@ -1121,6 +1161,7 @@ class _LiveSessionTracer:
                         interaction.context,
                         parent=interaction.span,
                     ),
+                    trace_config=interaction.trace_config,
                 )
             )
 

@@ -6,10 +6,17 @@ from beeai_framework.adapters.openai import OpenAIChatModel
 from beeai_framework.backend import SystemMessage, UserMessage
 from beeai_framework.tools.search.duckduckgo import DuckDuckGoSearchTool
 from beeai_framework.tools.weather import OpenMeteoTool
+from opentelemetry import context as context_api
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,
 )
 
+from openinference.instrumentation import (
+    REDACTED_VALUE,
+    suppress_tracing,
+    using_session,
+    using_trace_config,
+)
 from openinference.semconv.trace import (
     DocumentAttributes,
     EmbeddingAttributes,
@@ -263,6 +270,84 @@ async def test_agent(
     if cached_prompt_tokens is not None:
         assert cached_prompt_tokens == "0"
     assert attrs == {}, f"Unexpected keys found: {attrs}"
+
+
+@pytest.mark.asyncio
+async def test_nested_runs_preserve_trace_config_suppression_and_session(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    from beeai_framework.tools import StringToolOutput, tool
+    from beeai_framework.workflows import Workflow
+    from pydantic import BaseModel
+
+    @tool
+    def refund_card(card: str) -> StringToolOutput:
+        """Refund a card."""
+        return StringToolOutput(f"refunded:{card}")
+
+    @tool
+    def suppressed_tool(note: str) -> StringToolOutput:
+        """Suppressed helper tool."""
+        return StringToolOutput(f"secret:{note}")
+
+    class State(BaseModel):
+        result: str = ""
+
+    async def step(state: State) -> str:
+        with using_trace_config(hide_inputs=True, hide_outputs=True), using_session("nested-s"):
+            out = await refund_card.run({"card": "4929-CANARY"})
+        with suppress_tracing():
+            await suppressed_tool.run({"note": "must-not-export"})
+        state.result = out.result
+        return Workflow.END
+
+    workflow: Workflow[State, Any] = Workflow(State)
+    workflow.add_step("step", step)
+    await workflow.run(State())
+
+    spans = {span.name: span for span in in_memory_span_exporter.get_finished_spans()}
+    assert "suppressed_tool" not in spans
+    tool_span = spans["refund_card"]
+    attrs = dict(tool_span.attributes or {})
+    assert attrs[INPUT_VALUE] == REDACTED_VALUE
+    assert attrs[OUTPUT_VALUE] == REDACTED_VALUE
+    assert attrs[SESSION_ID] == "nested-s"
+    assert tool_span.parent is not None
+
+
+@pytest.mark.asyncio
+async def test_suppressed_parent_suppresses_nested_child_runs(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    from beeai_framework.tools import StringToolOutput, tool
+    from beeai_framework.workflows import Workflow
+    from pydantic import BaseModel
+
+    @tool
+    def child_tool(note: str) -> StringToolOutput:
+        """Child tool invoked with a cleared context inside a suppressed workflow."""
+        return StringToolOutput(f"child:{note}")
+
+    class State(BaseModel):
+        result: str = ""
+
+    async def step(state: State) -> str:
+        # Simulate a child run that captures an unsuppressed Context() while
+        # its enclosing parent run was started under suppress_tracing().
+        token = context_api.attach(context_api.Context())
+        try:
+            out = await child_tool.run({"note": "must-not-export"})
+        finally:
+            context_api.detach(token)
+        state.result = out.result
+        return Workflow.END
+
+    workflow: Workflow[State, Any] = Workflow(State)
+    workflow.add_step("step", step)
+    with suppress_tracing():
+        await workflow.run(State())
+
+    assert in_memory_span_exporter.get_finished_spans() == ()
 
 
 CHAIN = OpenInferenceSpanKindValues.CHAIN.value

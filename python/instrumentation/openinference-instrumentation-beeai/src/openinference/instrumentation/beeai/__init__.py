@@ -1,11 +1,13 @@
 import contextlib
 import logging
 from importlib.metadata import PackageNotFoundError, version
-from typing import TYPE_CHECKING, Any, Callable, Collection, Generator
+from typing import TYPE_CHECKING, Any, Callable, Collection, Generator, Optional, cast
 
+from opentelemetry import context as context_api
 from opentelemetry.trace import StatusCode
 
 from openinference.instrumentation._spans import OpenInferenceSpan
+from openinference.instrumentation.config import _HIDDEN_FIELDS_KEY
 
 if TYPE_CHECKING:
     from beeai_framework.emitter import EventMeta
@@ -34,13 +36,14 @@ except PackageNotFoundError:
 
 
 class BeeAIInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
-    __slots__ = ("_tracer", "_cleanup", "_processes", "_processes_deps")
+    __slots__ = ("_tracer", "_cleanup", "_processes", "_processes_deps", "_process_contexts")
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._cleanup: Callable[[], None] = lambda: None
         self._processes: dict[str, Processor] = {}
         self._processes_deps: dict[str, list[Processor]] = {}
+        self._process_contexts: dict[str, context_api.Context] = {}
 
     def instrumentation_dependencies(self) -> Collection[str]:
         return _instruments
@@ -73,12 +76,52 @@ class BeeAIInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
         self._cleanup()
         self._processes.clear()
         self._processes_deps.clear()
+        self._process_contexts.clear()
 
-    def _build_tree(self, processor: Processor) -> None:
-        with self._build_tree_for_span(processor.span):
-            for child in self._processes_deps.pop(processor.run_id):
-                self._build_tree(child)
-        self._processes.pop(processor.run_id)
+    def _build_tree(self, processor: Processor, *, is_child: bool = False) -> None:
+        # Replay each run in the context captured when it started so scoped
+        # masking, suppression, and session/user attributes survive deferred
+        # tree emission. Keep the enclosing span as parent and keep masking
+        # additive for nested runs.
+        run_context = self._process_contexts.pop(processor.run_id, None)
+        token = None
+        if run_context is not None:
+            if is_child:
+                effective_context = trace_api.set_span_in_context(
+                    trace_api.get_current_span(), run_context
+                )
+                parent_hidden = cast(
+                    Optional[frozenset[str]], context_api.get_value(_HIDDEN_FIELDS_KEY)
+                )
+                run_hidden = cast(
+                    Optional[frozenset[str]],
+                    context_api.get_value(_HIDDEN_FIELDS_KEY, run_context),
+                )
+                if parent_hidden or run_hidden:
+                    effective_context = context_api.set_value(
+                        _HIDDEN_FIELDS_KEY,
+                        (parent_hidden or frozenset()) | (run_hidden or frozenset()),
+                        effective_context,
+                    )
+                if context_api.get_value(
+                    context_api._SUPPRESS_INSTRUMENTATION_KEY
+                ) or context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY, run_context):
+                    effective_context = context_api.set_value(
+                        context_api._SUPPRESS_INSTRUMENTATION_KEY,
+                        True,
+                        effective_context,
+                    )
+            else:
+                effective_context = run_context
+            token = context_api.attach(effective_context)
+        try:
+            with self._build_tree_for_span(processor.span):
+                for child in self._processes_deps.pop(processor.run_id, ()):
+                    self._build_tree(child, is_child=True)
+        finally:
+            if token is not None:
+                context_api.detach(token)
+            self._processes.pop(processor.run_id, None)
 
     @contextlib.contextmanager
     def _build_tree_for_span(self, node: SpanWrapper) -> Generator[OpenInferenceSpan, None, None]:
@@ -120,8 +163,10 @@ class BeeAIInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
             if event.trace.parent_run_id and not parent:
                 raise ValueError(f"Parent run with ID {event.trace.parent_run_id} was not found!")
 
+            node = ProcessorLocator.locate(data, event)
+            self._processes[event.trace.run_id] = node
             self._processes_deps[event.trace.run_id] = []
-            node = self._processes[event.trace.run_id] = ProcessorLocator.locate(data, event)
+            self._process_contexts[event.trace.run_id] = context_api.get_current()
             if parent is not None:
                 self._processes_deps[parent.run_id].append(node)
         else:
