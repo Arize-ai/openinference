@@ -1,13 +1,24 @@
 import logging
 import warnings
-from typing import Any, Dict, Iterable, Iterator, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Dict,
+    Iterable,
+    Iterator,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+    TypeGuard,
+)
 
+from openinference.semconv.trace import OpenInferenceMimeTypeValues, SpanAttributes
 from opentelemetry import trace as trace_api
 from opentelemetry.util.types import AttributeValue
 
 from openinference.instrumentation import safe_json_dumps
 from openinference.instrumentation.together._with_span import _WithSpan
-from openinference.semconv.trace import OpenInferenceMimeTypeValues, SpanAttributes
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -88,12 +99,10 @@ def _finish_tracing(
         logger.exception("Failed to finish tracing")
 
 
-def _is_one_shot_iterable(value: Any) -> bool:
+def _is_one_shot_iterable(value: Any) -> TypeGuard[Iterable[Any]]:
     """Whether a value can only be read once, so reading it for attributes would
     leave nothing for the SDK call."""
-    return isinstance(value, Iterable) and not isinstance(
-        value, (str, bytes, Sequence, Mapping)
-    )
+    return isinstance(value, Iterable) and not isinstance(value, (str, bytes, Sequence, Mapping))
 
 
 def _materialize_content_iterables(kwargs: Mapping[str, Any]) -> Mapping[str, Any]:
