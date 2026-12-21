@@ -472,7 +472,9 @@ def _get_attributes_from_input(
                 f"{prefix}{MessageAttributes.MESSAGE_TOOL_CALLS}.0.",
             )
         elif item["type"] == "custom_tool_call_output":
-            yield from _get_attributes_from_response_custom_tool_call_output_param(item, prefix)
+            # openai 3.74.0 adds ResponsesCustomToolCallOutputItemParam (same call_id/output
+            # keys) to the union; it is absent from older releases, so it can't be named here.
+            yield from _get_attributes_from_response_custom_tool_call_output_param(item, prefix)  # type: ignore[arg-type,unused-ignore]
         elif item["type"] == "reasoning":
             yield from _get_attributes_from_reasoning_item_param(item, prefix)
         elif item["type"] == "item_reference":
@@ -1203,6 +1205,8 @@ def _get_attributes_from_response_output(
         elif item.type == "video_read_call":
             ...  # TODO
         elif item.type == "video_read_call_output":
+            ...  # TODO
+        elif item.type == "configuration_update":
             ...  # TODO
         elif TYPE_CHECKING:
             assert_never(item)
