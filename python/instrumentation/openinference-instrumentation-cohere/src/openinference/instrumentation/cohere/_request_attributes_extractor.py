@@ -1,14 +1,7 @@
 import logging
 from enum import Enum
-from typing import Any, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Iterator, List, Mapping, Optional, Sequence, Tuple
 
-from opentelemetry.util.types import AttributeValue
-
-from openinference.instrumentation import (
-    get_input_attributes,
-    get_reranker_attributes,
-    safe_json_dumps,
-)
 from openinference.semconv.trace import (
     EmbeddingAttributes,
     MessageAttributes,
@@ -18,6 +11,13 @@ from openinference.semconv.trace import (
     SpanAttributes,
     ToolAttributes,
     ToolCallAttributes,
+)
+from opentelemetry.util.types import AttributeValue
+
+from openinference.instrumentation import (
+    get_input_attributes,
+    get_reranker_attributes,
+    safe_json_dumps,
 )
 
 __all__ = ("_RequestAttributesExtractor",)
