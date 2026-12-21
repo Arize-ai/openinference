@@ -21,6 +21,11 @@ from typing import (
     cast,
 )
 
+from openinference.semconv.trace import (
+    OpenInferenceMimeTypeValues,
+    OpenInferenceSpanKindValues,
+    SpanAttributes,
+)
 from opentelemetry import context as context_api
 from opentelemetry import trace as trace_api
 from opentelemetry.util.types import AttributeValue
@@ -31,11 +36,6 @@ from openinference.instrumentation import (
     get_input_attributes,
     get_output_attributes,
     safe_json_dumps,
-)
-from openinference.semconv.trace import (
-    OpenInferenceMimeTypeValues,
-    OpenInferenceSpanKindValues,
-    SpanAttributes,
 )
 
 if TYPE_CHECKING:
@@ -184,7 +184,7 @@ def _contains_cycle(root: Any) -> bool:
     def _children(node: Any) -> Iterator[Any]:
         if isinstance(node, Mapping):
             return iter(node.values())
-        return iter(node)
+        return iter(cast(List[Any], node))
 
     stack: List[Tuple[int, Iterator[Any]]] = [(id(root), _children(root))]
     in_path.add(id(root))
@@ -221,25 +221,30 @@ def _flatten(
             else:
                 for sub_key, sub_value in _flatten(value, seen | {id(value)}):
                     yield f"{key}.{sub_key}", sub_value
-        elif isinstance(value, List) and any(isinstance(item, Mapping) for item in value):
-            seen_with_value = seen | {id(value)}
-            for index, item in enumerate(value):
-                if isinstance(item, Mapping):
-                    if id(item) in seen_with_value:
-                        yield f"{key}.{index}", "<circular reference>"
-                    else:
-                        for sub_key, sub_value in _flatten(item, seen_with_value | {id(item)}):
-                            yield f"{key}.{index}.{sub_key}", sub_value
-                elif isinstance(item, List) and _contains_cycle(item):
-                    yield f"{key}.{index}", "<circular reference>"
-                else:
-                    yield f"{key}.{index}", item
-        elif isinstance(value, List) and any(isinstance(item, str) for item in value):
-            yield key, ", ".join(map(str, value))
-        else:
-            if isinstance(value, List) and _contains_cycle(value):
+        elif isinstance(value, List):
+            if _contains_cycle(value):
                 yield key, "<circular reference>"
                 continue
+            if any(isinstance(item, Mapping) for item in value):
+                seen_with_value = seen | {id(value)}
+                for index, item in enumerate(value):
+                    if item is None:
+                        continue
+                    if isinstance(item, Mapping):
+                        if id(item) in seen_with_value:
+                            yield f"{key}.{index}", "<circular reference>"
+                        else:
+                            for sub_key, sub_value in _flatten(item, seen_with_value | {id(item)}):
+                                yield f"{key}.{index}.{sub_key}", sub_value
+                    elif isinstance(item, List) and _contains_cycle(item):
+                        yield f"{key}.{index}", "<circular reference>"
+                    else:
+                        yield f"{key}.{index}", item
+            elif any(isinstance(item, str) for item in value):
+                yield key, ", ".join(map(str, value))
+            else:
+                yield key, value
+        else:
             if isinstance(value, Enum):
                 value = value.value
             yield key, value
