@@ -94,9 +94,7 @@ class _RequestAttributesExtractor:
         if (tool_call_id := get_attribute(message, "tool_call_id")) is not None:
             yield MessageAttributes.MESSAGE_TOOL_CALL_ID, tool_call_id
 
-        if (tool_calls := get_attribute(message, "tool_calls")) and isinstance(
-            tool_calls, Iterable
-        ):
+        if tool_calls := _replayable_sequence(get_attribute(message, "tool_calls")):
             for index, tool_call in enumerate(tool_calls):
                 if (tool_call_id := get_attribute(tool_call, "id")) is not None:
                     yield (
