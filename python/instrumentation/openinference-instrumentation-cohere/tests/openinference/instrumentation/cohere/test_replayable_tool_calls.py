@@ -10,9 +10,7 @@ def _tool_call(name: str) -> Dict[str, Any]:
 
 
 def _extra_attributes(request_parameters: Dict[str, Any]) -> Dict[str, Any]:
-    return dict(
-        _RequestAttributesExtractor().get_extra_attributes_from_request(request_parameters)
-    )
+    return dict(_RequestAttributesExtractor().get_extra_attributes_from_request(request_parameters))
 
 
 def test_message_tool_calls_generator_is_not_drained() -> None:
