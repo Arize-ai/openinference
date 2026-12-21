@@ -832,6 +832,9 @@ class _ResponsesApiAttributes:
         elif obj.type == "video_read_call_output":
             # TODO: Handle video read call output
             pass
+        elif obj.type == "configuration_update":
+            # TODO: Handle configuration update
+            pass
         elif TYPE_CHECKING:
             assert_never(obj.type)
 
