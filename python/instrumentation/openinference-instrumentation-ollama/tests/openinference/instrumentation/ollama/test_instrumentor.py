@@ -70,13 +70,13 @@ def tracer_provider(in_memory_span_exporter: InMemorySpanExporter) -> TracerProv
 
 @pytest.fixture(autouse=True)
 def instrument(tracer_provider: TracerProvider) -> Iterator[None]:
-    OllamaInstrumentor().instrument(tracer_provider=tracer_provider)  # type: ignore[no-untyped-call]
+    OllamaInstrumentor().instrument(tracer_provider=tracer_provider)  # type: ignore[no-untyped-call,unused-ignore]
     yield
-    OllamaInstrumentor().uninstrument()  # type: ignore[no-untyped-call]
+    OllamaInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
 
 
 def test_oitracer(tracer_provider: TracerProvider) -> None:
-    assert isinstance(OllamaInstrumentor()._tracer, OITracer)  # type: ignore[no-untyped-call]
+    assert isinstance(OllamaInstrumentor()._tracer, OITracer)  # type: ignore[no-untyped-call,unused-ignore]
 
 
 def test_entrypoint_for_opentelemetry_instrument() -> None:
@@ -511,7 +511,7 @@ def test_trace_config_masking(
     in_memory_span_exporter: InMemorySpanExporter,
     tracer_provider: TracerProvider,
 ) -> None:
-    instrumentor = OllamaInstrumentor()  # type: ignore[no-untyped-call]
+    instrumentor = OllamaInstrumentor()  # type: ignore[no-untyped-call,unused-ignore]
     instrumentor.uninstrument()
     instrumentor.instrument(
         tracer_provider=tracer_provider,
@@ -821,7 +821,7 @@ def test_uninstrument_deactivates_captured_aliases(
     )
     # Capture an alias WHILE instrumented: it points at the wrapper.
     captured_chat = ollama.chat
-    OllamaInstrumentor().uninstrument()  # type: ignore[no-untyped-call]
+    OllamaInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
     try:
         captured_chat(
             model=MODEL,
@@ -831,7 +831,7 @@ def test_uninstrument_deactivates_captured_aliases(
         assert len(in_memory_span_exporter.get_finished_spans()) == 0
     finally:
         # Restore for the autouse fixture's teardown symmetry.
-        OllamaInstrumentor().instrument()  # type: ignore[no-untyped-call]
+        OllamaInstrumentor().instrument()  # type: ignore[no-untyped-call,unused-ignore]
 
 
 def test_options_model_recorded_like_mapping(
