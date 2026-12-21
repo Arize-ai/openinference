@@ -13,6 +13,11 @@ from typing import (
     TypeGuard,
 )
 
+from opentelemetry import trace as trace_api
+from opentelemetry.util.types import AttributeValue
+
+from openinference.instrumentation import safe_json_dumps
+from openinference.instrumentation.groq._with_span import _WithSpan
 from openinference.semconv.trace import (
     ImageAttributes,
     MessageAttributes,
@@ -21,11 +26,6 @@ from openinference.semconv.trace import (
     SpanAttributes,
     ToolCallAttributes,
 )
-from opentelemetry import trace as trace_api
-from opentelemetry.util.types import AttributeValue
-
-from openinference.instrumentation import safe_json_dumps
-from openinference.instrumentation.groq._with_span import _WithSpan
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
