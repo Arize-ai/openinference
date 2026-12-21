@@ -46,11 +46,11 @@ requires_task_context = pytest.mark.skipif(
 
 @pytest.fixture(autouse=True)
 def other_instrumentors(tracer_provider: TracerProvider) -> Iterator[None]:
-    OpenAIInstrumentor().instrument(tracer_provider=tracer_provider)  # type: ignore[no-untyped-call]
-    HTTPXClientInstrumentor().instrument(tracer_provider=tracer_provider)  # type: ignore[no-untyped-call]
+    OpenAIInstrumentor().instrument(tracer_provider=tracer_provider)  # type: ignore[no-untyped-call,unused-ignore]
+    HTTPXClientInstrumentor().instrument(tracer_provider=tracer_provider)  # type: ignore[no-untyped-call,unused-ignore]
     yield
-    HTTPXClientInstrumentor().uninstrument()  # type: ignore[no-untyped-call]
-    OpenAIInstrumentor().uninstrument()  # type: ignore[no-untyped-call]
+    HTTPXClientInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    OpenAIInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
 
 
 @pytest.fixture(autouse=True)
