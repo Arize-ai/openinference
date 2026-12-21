@@ -90,25 +90,46 @@ def _finish_tracing(
         logger.exception("Failed to finish tracing")
 
 
+def _is_one_shot_iterable(value: Any) -> bool:
+    """Whether a value can only be read once, so reading it for attributes would
+    leave nothing for the SDK call."""
+    return isinstance(value, Iterable) and not isinstance(
+        value, (str, bytes, Sequence, Mapping)
+    )
+
+
 def _materialize_content_iterables(kwargs: Mapping[str, Any]) -> Mapping[str, Any]:
     """
-    Turns one-shot iterables (e.g. generators) in the chat messages into lists, so the
-    message contents can be recorded on the span and still be sent by the SDK.
+    Turns one-shot iterables (e.g. generators) in the request arguments into lists,
+    so they can be recorded on the span and still be sent by the SDK.
     """
+    changed = False
+    materialized_kwargs = dict(kwargs)
+
+    tools = kwargs.get("tools")
+    if _is_one_shot_iterable(tools):
+        materialized_kwargs["tools"] = list(tools)
+        changed = True
+
     messages = kwargs.get("messages")
-    if not isinstance(messages, Iterable) or isinstance(messages, (str, bytes, Mapping)):
-        return kwargs
-    changed = not isinstance(messages, Sequence)
-    materialized = []
-    for message in messages:
-        if isinstance(message, Mapping):
-            content = message.get("content")
-            if isinstance(content, Iterable) and not isinstance(
-                content, (str, bytes, Sequence, Mapping)
-            ):
-                message = {**message, "content": list(content)}
-                changed = True
-        materialized.append(message)
+    if isinstance(messages, Iterable) and not isinstance(messages, (str, bytes, Mapping)):
+        messages_changed = not isinstance(messages, Sequence)
+        materialized = []
+        for message in messages:
+            if isinstance(message, Mapping):
+                content = message.get("content")
+                if _is_one_shot_iterable(content):
+                    message = {**message, "content": list(content)}
+                    messages_changed = True
+                tool_calls = message.get("tool_calls")
+                if _is_one_shot_iterable(tool_calls):
+                    message = {**message, "tool_calls": list(tool_calls)}
+                    messages_changed = True
+            materialized.append(message)
+        if messages_changed:
+            materialized_kwargs["messages"] = materialized
+            changed = True
+
     if not changed:
         return kwargs
-    return {**kwargs, "messages": materialized}
+    return materialized_kwargs
