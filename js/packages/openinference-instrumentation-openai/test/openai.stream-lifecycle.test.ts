@@ -1,3 +1,6 @@
+import v8 from "node:v8";
+import vm from "node:vm";
+
 import { SpanStatusCode } from "@opentelemetry/api";
 import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
@@ -7,6 +10,41 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { SemanticConventions } from "@arizeai/openinference-semantic-conventions";
 
 import { OpenAIInstrumentation } from "../src";
+
+/**
+ * Exposes V8's garbage collector in Node tests without requiring `--expose-gc`
+ * on the test runner command line.
+ *
+ * @returns A function that triggers a garbage-collection cycle
+ */
+function getGarbageCollector(): () => void {
+  v8.setFlagsFromString("--expose_gc");
+  return vm.runInNewContext("gc") as () => void;
+}
+
+/**
+ * Triggers GC cycles across event-loop turns until `predicate` becomes true so
+ * `FinalizationRegistry` callbacks for abandoned streams can execute.
+ *
+ * @param params.predicate - Condition expected to become true once finalizers run
+ * @param params.maxAttempts - Maximum GC cycles to run before giving up
+ */
+async function collectGarbageUntil({
+  predicate,
+  maxAttempts = 10,
+}: {
+  predicate: () => boolean;
+  maxAttempts?: number;
+}): Promise<void> {
+  const triggerGC = getGarbageCollector();
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (predicate()) {
+      return;
+    }
+    triggerGC();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
 
 /**
  * Encodes an array of SSE frames into a pull-driven `ReadableStream` so tests
@@ -725,6 +763,275 @@ describe("OpenAIInstrumentation - stream lifecycle and malformed payload resilie
       expect(spans).toHaveLength(1);
       expect(spans[0].status.code).toBe(SpanStatusCode.UNSET);
       expect(spans[0].attributes[SemanticConventions.OUTPUT_VALUE]).toBe("first");
+    });
+
+    it("ends the Chat Completions span with UNSET when a stream is dropped without iterating, returning, or aborting", async () => {
+      const sse = createControllableSSEBody(buildChatSSEFrames(["Hello", " world"]));
+      const client = createClient(
+        async () =>
+          new Response(sse.body, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          }),
+      );
+
+      await (async () => {
+        await client.chat.completions.create({
+          model: "gpt-4o-mini",
+          messages: [{ role: "user", content: "Hi" }],
+          stream: true,
+        });
+      })();
+
+      await collectGarbageUntil({
+        predicate: () => memoryExporter.getFinishedSpans().length === 1,
+      });
+
+      expect(sse.getPulledCount()).toBe(0);
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      expect(spans[0].status.code).toBe(SpanStatusCode.UNSET);
+    });
+
+    it("ends the Responses span with UNSET when a stream is dropped without iterating", async () => {
+      const sse = createControllableSSEBody([
+        formatSSEFrame({
+          event: "response.output_text.delta",
+          data: { type: "response.output_text.delta", delta: "Hello" },
+        }),
+      ]);
+      const client = createClient(
+        async () =>
+          new Response(sse.body, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          }),
+      );
+
+      await (async () => {
+        await client.responses.create({
+          model: "gpt-4.1",
+          input: "Hi",
+          stream: true,
+        });
+      })();
+
+      await collectGarbageUntil({
+        predicate: () => memoryExporter.getFinishedSpans().length === 1,
+      });
+
+      expect(sse.getPulledCount()).toBe(0);
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      expect(spans[0].status.code).toBe(SpanStatusCode.UNSET);
+    });
+
+    it("ends the Images span with UNSET when a stream is dropped without iterating", async () => {
+      const sse = createControllableSSEBody([
+        formatSSEFrame({
+          event: "image_generation.partial_image",
+          data: {
+            type: "image_generation.partial_image",
+            b64_json: "cGFydGlhbA==",
+            partial_image_index: 0,
+          },
+        }),
+      ]);
+      const client = createClient(
+        async () =>
+          new Response(sse.body, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          }),
+      );
+
+      await (async () => {
+        await client.images.generate({
+          prompt: "a lighthouse",
+          stream: true,
+        });
+      })();
+
+      await collectGarbageUntil({
+        predicate: () => memoryExporter.getFinishedSpans().length === 1,
+      });
+
+      expect(sse.getPulledCount()).toBe(0);
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      expect(spans[0].status.code).toBe(SpanStatusCode.UNSET);
+    });
+
+    it("ends the Chat Completions span once an abandoned tee() branch is collected after the sibling breaks", async () => {
+      const sse = createControllableSSEBody(buildChatSSEFrames(["first", " second", " third"]));
+      const client = createClient(
+        async () =>
+          new Response(sse.body, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          }),
+      );
+
+      const stream = await client.chat.completions.create({
+        model: "gpt-4o-mini",
+        messages: [{ role: "user", content: "Hi" }],
+        stream: true,
+      });
+
+      let leftBranch: typeof stream | undefined;
+      await (async () => {
+        const [left, _right] = stream.tee();
+        leftBranch = left;
+        for await (const _chunk of left) {
+          break;
+        }
+      })();
+
+      await collectGarbageUntil({
+        predicate: () => memoryExporter.getFinishedSpans().length === 1,
+      });
+
+      // Keep `stream` and `leftBranch` alive across GC to verify that collecting
+      // only the abandoned sibling branch settles the span.
+      expect(leftBranch).toBeDefined();
+      expect(stream.controller.signal.aborted).toBe(false);
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      expect(spans[0].status.code).toBe(SpanStatusCode.UNSET);
+      expect(spans[0].attributes[SemanticConventions.OUTPUT_VALUE]).toBe("first");
+    });
+
+    it("keeps the span open after one tee() branch breaks until the live sibling drains", async () => {
+      const sse = createControllableSSEBody(buildChatSSEFrames(["Hello", " world"]));
+      const client = createClient(
+        async () =>
+          new Response(sse.body, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          }),
+      );
+
+      const stream = await client.chat.completions.create({
+        model: "gpt-4o-mini",
+        messages: [{ role: "user", content: "Hi" }],
+        stream: true,
+      });
+
+      const [left, right] = stream.tee();
+      for await (const _chunk of left) {
+        break;
+      }
+
+      const triggerGC = getGarbageCollector();
+      triggerGC();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(memoryExporter.getFinishedSpans()).toHaveLength(0);
+
+      for await (const _chunk of right) {
+        // drain surviving sibling
+      }
+
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      expect(spans[0].status.code).toBe(SpanStatusCode.OK);
+      expect(spans[0].attributes[SemanticConventions.OUTPUT_VALUE]).toBe("Hello world");
+    });
+
+    it("ends the Chat Completions span immediately with UNSET when both tee() branches break early", async () => {
+      const sse = createControllableSSEBody(buildChatSSEFrames(["first", " second", " third"]));
+      const client = createClient(
+        async () =>
+          new Response(sse.body, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          }),
+      );
+
+      const stream = await client.chat.completions.create({
+        model: "gpt-4o-mini",
+        messages: [{ role: "user", content: "Hi" }],
+        stream: true,
+      });
+
+      const [left, right] = stream.tee();
+      for await (const _chunk of left) {
+        break;
+      }
+      expect(memoryExporter.getFinishedSpans()).toHaveLength(0);
+
+      for await (const _chunk of right) {
+        break;
+      }
+
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      expect(spans[0].status.code).toBe(SpanStatusCode.UNSET);
+      expect(spans[0].attributes[SemanticConventions.OUTPUT_VALUE]).toBe("first");
+    });
+
+    it("does not prematurely end the span when the Stream object is dropped while its iterator is still active", async () => {
+      const sse = createControllableSSEBody(buildChatSSEFrames(["Hello", " world"]));
+      const client = createClient(
+        async () =>
+          new Response(sse.body, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          }),
+      );
+
+      const iterator = await (async () => {
+        const stream = await client.chat.completions.create({
+          model: "gpt-4o-mini",
+          messages: [{ role: "user", content: "Hi" }],
+          stream: true,
+        });
+        return stream[Symbol.asyncIterator]();
+      })();
+
+      const triggerGC = getGarbageCollector();
+      triggerGC();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(memoryExporter.getFinishedSpans()).toHaveLength(0);
+
+      while (!(await iterator.next()).done) {
+        // drain
+      }
+
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      expect(spans[0].status.code).toBe(SpanStatusCode.OK);
+      expect(spans[0].attributes[SemanticConventions.OUTPUT_VALUE]).toBe("Hello world");
+    });
+
+    it("ends the span with partial output when a partially read iterator is dropped without return()", async () => {
+      const sse = createControllableSSEBody(buildChatSSEFrames(["partial", " remaining"]));
+      const client = createClient(
+        async () =>
+          new Response(sse.body, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          }),
+      );
+
+      await (async () => {
+        const stream = await client.chat.completions.create({
+          model: "gpt-4o-mini",
+          messages: [{ role: "user", content: "Hi" }],
+          stream: true,
+        });
+        const iterator = stream[Symbol.asyncIterator]();
+        const first = await iterator.next();
+        expect(first.done).toBe(false);
+      })();
+
+      await collectGarbageUntil({
+        predicate: () => memoryExporter.getFinishedSpans().length === 1,
+      });
+
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      expect(spans[0].status.code).toBe(SpanStatusCode.UNSET);
+      expect(spans[0].attributes[SemanticConventions.OUTPUT_VALUE]).toBe("partial");
     });
   });
 

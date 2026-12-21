@@ -44,6 +44,9 @@ import type { TraceConfigOptions } from "@arizeai/openinference-core";
 import {
   getInputAttributes,
   getOutputAttributes,
+  isArray,
+  isBoolean,
+  isDefined,
   isPresent,
   isRecord,
   OITracer,
@@ -1144,17 +1147,153 @@ function safelyGetAttributes(getAttributes: () => Attributes): Attributes {
 }
 
 /**
+ * Finalization registry that settles spans for streams, iterators, or `tee()`
+ * branches dropped without being drained, closed, or aborted.
+ */
+const abandonedStreamRegistry =
+  typeof FinalizationRegistry === "function"
+    ? new FinalizationRegistry<() => void>((onAbandon) => {
+        onAbandon();
+      })
+    : undefined;
+
+/**
  * Callbacks invoked as a caller drives an OpenAI SDK stream iterator.
  */
 interface StreamObserver<Item> {
   /** Called for each yielded item before it is returned to the caller. */
   onEvent: (item: Item) => void;
   /** Called once when the underlying iterator finishes normally (`done: true`). */
-  onDone: () => void;
-  /** Called once when the caller exits iteration early (`break`, `return()`, or `toReadableStream().cancel()`). */
+  onDone: (params: { isAborted: boolean }) => void;
+  /** Called once when the caller exits iteration early, aborts, or drops the stream. */
   onReturn: () => void;
   /** Called once when the underlying iterator throws or rejects. */
   onError: (error: unknown) => void;
+}
+
+/**
+ * Coordinates settle-once span finalization, abort listening, and GC-based
+ * abandonment tracking for a single observed SDK stream.
+ */
+interface StreamSettlement {
+  /** Ends the span at most once and removes abort and finalization hooks. */
+  settle: (callback: () => void) => void;
+  /** Marks an underlying iterator `next()` or `return()` call as active. */
+  onCallStart: () => void;
+  /** Marks an underlying iterator `next()` or `return()` call as finished. */
+  onCallEnd: () => void;
+  /** Returns whether the stream's `AbortSignal` has been aborted. */
+  isAborted: () => boolean;
+  /** Registers a live consumer handle (stream, iterator, or tee branch) for GC tracking. */
+  registerHandle: (target: object) => object;
+  /** Marks a consumer handle finished or abandoned; settles the span when none remain. */
+  releaseHandle: (token: object) => void;
+  /** Removes a superseded handle (e.g., stream handed off to its iterator or tee branches) without settling. */
+  dropHandle: (token: object) => void;
+}
+
+/**
+ * Creates settlement and abandonment-tracking state for an observed stream in
+ * an isolated lexical scope that never captures the stream, iterator, or tee
+ * branch objects, ensuring `FinalizationRegistry` callbacks cannot retain
+ * registered targets and prevent garbage collection.
+ *
+ * @param params.signal - Optional `AbortSignal` from the stream's `AbortController`
+ * @param params.observer - Callbacks that record stream events and end the span
+ * @returns Settlement and handle-tracking helpers for the stream
+ */
+function createStreamSettlement<Item>({
+  signal,
+  observer,
+}: {
+  signal: AbortSignal | undefined;
+  observer: StreamObserver<Item>;
+}): StreamSettlement {
+  let isSettled = false;
+  let inFlightCalls = 0;
+  const activeHandles = new Set<object>();
+
+  const settle = (callback: () => void) => {
+    if (isSettled) {
+      return;
+    }
+    isSettled = true;
+    signal?.removeEventListener("abort", onAbort);
+    for (const token of activeHandles) {
+      abandonedStreamRegistry?.unregister(token);
+    }
+    activeHandles.clear();
+    try {
+      callback();
+    } catch (error) {
+      diag.warn(`Failed to finalize ${MODULE_NAME} stream span`, error);
+    }
+  };
+
+  function onAbort() {
+    // OpenAI's SSE iterator aborts controller.signal synchronously in finally
+    // before rejecting on mid-stream errors, so defer settlement while an
+    // iterator call is active.
+    if (inFlightCalls === 0) {
+      settle(() => observer.onReturn());
+    }
+  }
+
+  if (signal?.aborted) {
+    settle(() => observer.onReturn());
+  } else {
+    signal?.addEventListener("abort", onAbort, { once: true });
+  }
+
+  const releaseHandle = (token: object) => {
+    if (!activeHandles.delete(token)) {
+      return;
+    }
+    abandonedStreamRegistry?.unregister(token);
+    if (inFlightCalls === 0 && activeHandles.size === 0) {
+      settle(() => observer.onReturn());
+    }
+  };
+
+  const registerHandle = (target: object): object => {
+    if (isSettled) {
+      return {};
+    }
+    const token = {};
+    activeHandles.add(token);
+    abandonedStreamRegistry?.register(target, () => releaseHandle(token), token);
+    return token;
+  };
+
+  const dropHandle = (token: object) => {
+    if (!activeHandles.delete(token)) {
+      return;
+    }
+    abandonedStreamRegistry?.unregister(token);
+  };
+
+  const onCallStart = () => {
+    inFlightCalls += 1;
+  };
+
+  const onCallEnd = () => {
+    inFlightCalls -= 1;
+    if (inFlightCalls === 0 && (signal?.aborted || activeHandles.size === 0)) {
+      settle(() => observer.onReturn());
+    }
+  };
+
+  const isAborted = () => Boolean(signal?.aborted);
+
+  return {
+    settle,
+    onCallStart,
+    onCallEnd,
+    isAborted,
+    registerHandle,
+    releaseHandle,
+    dropHandle,
+  };
 }
 
 /**
@@ -1212,37 +1351,31 @@ function isStream<Item>(value: unknown): value is Stream<Item> {
  *
  * @param params.iterator - The underlying SDK stream iterator
  * @param params.observer - Callbacks that update and end the span
- * @param params.settle - Settle-once guard shared with abort handling
- * @param params.onCallStart - Marks an iterator `next()` or `return()` call as active
- * @param params.onCallEnd - Marks an iterator `next()` or `return()` call as finished
+ * @param params.settlement - Shared settlement and abort state for the stream
  * @returns An async iterator forwarding calls to the underlying iterator
  */
 function wrapStreamIterator<Item>({
   iterator,
   observer,
-  settle,
-  onCallStart,
-  onCallEnd,
+  settlement,
 }: {
   iterator: AsyncIterator<Item>;
   observer: StreamObserver<Item>;
-  settle: (callback: () => void) => void;
-  onCallStart: () => void;
-  onCallEnd: () => void;
+  settlement: StreamSettlement;
 }): AsyncIterator<Item> {
   return {
     async next() {
-      onCallStart();
+      settlement.onCallStart();
       try {
         let result: IteratorResult<Item>;
         try {
           result = await iterator.next();
         } catch (error) {
-          settle(() => observer.onError(error));
+          settlement.settle(() => observer.onError(error));
           throw error;
         }
         if (result.done) {
-          settle(() => observer.onDone());
+          settlement.settle(() => observer.onDone({ isAborted: settlement.isAborted() }));
         } else {
           try {
             observer.onEvent(result.value);
@@ -1252,25 +1385,151 @@ function wrapStreamIterator<Item>({
         }
         return result;
       } finally {
-        onCallEnd();
+        settlement.onCallEnd();
       }
     },
     async return(value?: unknown) {
-      onCallStart();
+      settlement.onCallStart();
       try {
         const result: IteratorResult<Item> = iterator.return
           ? await iterator.return(value)
           : { done: true, value };
-        settle(() => observer.onReturn());
+        settlement.settle(() => observer.onReturn());
         return result;
       } catch (error) {
-        settle(() => observer.onError(error));
+        settlement.settle(() => observer.onError(error));
         throw error;
       } finally {
-        onCallEnd();
+        settlement.onCallEnd();
       }
     },
   };
+}
+
+/**
+ * Wraps a `tee()` branch iterator so normal completion, early return, failure,
+ * or garbage collection releases the branch's active handle in `settlement`.
+ *
+ * @param params.iterator - The branch's underlying async iterator
+ * @param params.settlement - Shared settlement state for the root stream
+ * @returns An async iterator forwarding calls unchanged while tracking branch lifetime
+ */
+function wrapTeeBranchIterator<Item>({
+  iterator,
+  settlement,
+}: {
+  iterator: AsyncIterator<Item>;
+  settlement: StreamSettlement;
+}): AsyncIterator<Item> {
+  const wrappedIterator: AsyncIterator<Item> = {
+    async next() {
+      try {
+        const result = await iterator.next();
+        if (result.done) {
+          settlement.releaseHandle(iteratorToken);
+        }
+        return result;
+      } catch (error) {
+        settlement.releaseHandle(iteratorToken);
+        throw error;
+      }
+    },
+    async return(value?: unknown) {
+      try {
+        return iterator.return ? await iterator.return(value) : { done: true, value };
+      } finally {
+        settlement.releaseHandle(iteratorToken);
+      }
+    },
+  };
+  const iteratorToken = settlement.registerHandle(wrappedIterator);
+  return wrappedIterator;
+}
+
+/**
+ * Tracks a `Stream` branch returned by `tee()` so closing, further splitting,
+ * or garbage-collecting the branch updates the root stream's active handle set
+ * without prematurely ending the span while sibling branches are still alive.
+ *
+ * @param params.branch - A branch stream returned by `Stream.prototype.tee()`
+ * @param params.settlement - Shared settlement state for the root stream
+ */
+function trackTeeBranch<Item>({
+  branch,
+  settlement,
+}: {
+  branch: Stream<Item>;
+  settlement: StreamSettlement;
+}): void {
+  let branchToken: object | undefined = settlement.registerHandle(branch);
+  let isSplitting = false;
+  let isWrappingIterator = false;
+
+  const wrapBranchIterator = (iterator: AsyncIterator<Item>): AsyncIterator<Item> => {
+    if (isSplitting) {
+      return iterator;
+    }
+    const wrappedIterator = wrapTeeBranchIterator({ iterator, settlement });
+    if (isDefined(branchToken)) {
+      settlement.dropHandle(branchToken);
+      branchToken = undefined;
+    }
+    return wrappedIterator;
+  };
+
+  const iteratorFactory: unknown = Reflect.get(branch, "iterator");
+  if (typeof iteratorFactory === "function") {
+    Reflect.set(branch, "iterator", () => {
+      const iterator = getAsyncIterator<Item>(Reflect.apply(iteratorFactory, branch, []));
+      if (isWrappingIterator) {
+        return iterator;
+      }
+      return wrapBranchIterator(iterator);
+    });
+  }
+
+  const asyncIterator = branch[Symbol.asyncIterator].bind(branch);
+  Object.defineProperty(branch, Symbol.asyncIterator, {
+    configurable: true,
+    writable: true,
+    value: () => {
+      isWrappingIterator = true;
+      let iterator: AsyncIterator<Item>;
+      try {
+        iterator = asyncIterator();
+      } finally {
+        isWrappingIterator = false;
+      }
+      return wrapBranchIterator(iterator);
+    },
+  });
+
+  const teeFactory: unknown = Reflect.get(branch, "tee");
+  if (typeof teeFactory === "function") {
+    Reflect.set(branch, "tee", () => {
+      isSplitting = true;
+      let childBranches: unknown;
+      try {
+        childBranches = Reflect.apply(teeFactory, branch, []);
+      } finally {
+        isSplitting = false;
+      }
+      if (
+        isArray(childBranches) &&
+        childBranches.length > 0 &&
+        childBranches.every((child) => isStream<Item>(child))
+      ) {
+        for (const childBranch of childBranches) {
+          trackTeeBranch({ branch: childBranch, settlement });
+        }
+        if (isDefined(branchToken)) {
+          settlement.dropHandle(branchToken);
+          branchToken = undefined;
+        }
+      }
+      return childBranches;
+    });
+  }
 }
 
 /**
@@ -1283,6 +1542,14 @@ function wrapStreamIterator<Item>({
  * closes without invoking `iterator()` if called before the first `next()`.
  * Observing `controller.signal` ensures streams aborted before iteration also
  * settle their span.
+ *
+ * Active consumer handles (the stream itself, its first iterator, and any
+ * branches produced by `tee()`) are registered with `FinalizationRegistry` so
+ * streams or `tee()` branches dropped without being drained, closed, or aborted
+ * still end their span once garbage-collected. Because JS GC timing is
+ * non-deterministic (and `FinalizationRegistry` callbacks may not run before
+ * process exit), callers should still close or abort abandoned streams for
+ * deterministic span completion.
  *
  * Only the first iterator is observed: the response can be read once, so a
  * later one only gets the SDK's "consumed stream" error, which belongs to that
@@ -1301,60 +1568,35 @@ function observeStream<Item>({
   const controllerSignal = stream.controller?.signal;
   const signal =
     controllerSignal &&
-    typeof controllerSignal.aborted === "boolean" &&
+    isBoolean(controllerSignal.aborted) &&
     typeof controllerSignal.addEventListener === "function" &&
     typeof controllerSignal.removeEventListener === "function"
       ? controllerSignal
       : undefined;
 
-  let isSettled = false;
-  let inFlightCalls = 0;
-
-  const settle = (callback: () => void) => {
-    if (isSettled) {
-      return;
-    }
-    isSettled = true;
-    signal?.removeEventListener("abort", onAbort);
-    try {
-      callback();
-    } catch (error) {
-      diag.warn(`Failed to finalize ${MODULE_NAME} stream span`, error);
-    }
-  };
-
-  function onAbort() {
-    // OpenAI's SSE iterator aborts controller.signal synchronously in finally
-    // before rejecting on mid-stream errors, so defer settlement while an
-    // iterator call is active.
-    if (inFlightCalls === 0) {
-      settle(() => observer.onReturn());
-    }
-  }
-
-  if (signal?.aborted) {
-    settle(() => observer.onReturn());
+  const settlement = createStreamSettlement({ signal, observer });
+  if (settlement.isAborted()) {
     return;
   }
-  signal?.addEventListener("abort", onAbort, { once: true });
 
-  const onCallStart = () => {
-    inFlightCalls += 1;
-  };
-  const onCallEnd = () => {
-    inFlightCalls -= 1;
-    if (inFlightCalls === 0 && signal?.aborted) {
-      settle(() => observer.onReturn());
-    }
-  };
-
+  let streamToken: object | undefined = settlement.registerHandle(stream);
   let isObserving = false;
+  let isSplitting = false;
+
   const observeFirst = (iterator: AsyncIterator<Item>): AsyncIterator<Item> => {
     if (isObserving) {
       return iterator;
     }
     isObserving = true;
-    return wrapStreamIterator({ iterator, observer, settle, onCallStart, onCallEnd });
+    const wrappedIterator = wrapStreamIterator({ iterator, observer, settlement });
+    if (!isSplitting) {
+      settlement.registerHandle(wrappedIterator);
+      if (isDefined(streamToken)) {
+        settlement.dropHandle(streamToken);
+        streamToken = undefined;
+      }
+    }
+    return wrappedIterator;
   };
 
   const iteratorFactory: unknown = Reflect.get(stream, "iterator");
@@ -1369,6 +1611,35 @@ function observeStream<Item>({
     writable: true,
     value: () => observeFirst(asyncIterator()),
   });
+
+  const teeFactory: unknown = Reflect.get(stream, "tee");
+  if (typeof teeFactory === "function") {
+    Reflect.set(stream, "tee", () => {
+      const wasObserving = isObserving;
+      isSplitting = !wasObserving;
+      let branches: unknown;
+      try {
+        branches = Reflect.apply(teeFactory, stream, []);
+      } finally {
+        isSplitting = false;
+      }
+      if (
+        !wasObserving &&
+        isArray(branches) &&
+        branches.length > 0 &&
+        branches.every((branch) => isStream<Item>(branch))
+      ) {
+        for (const branch of branches) {
+          trackTeeBranch({ branch, settlement });
+        }
+        if (isDefined(streamToken)) {
+          settlement.dropHandle(streamToken);
+          streamToken = undefined;
+        }
+      }
+      return branches;
+    });
+  }
 }
 
 type ImagesStreamEvent = ImageEditStreamEvent | ImageGenStreamEvent;
@@ -1429,11 +1700,11 @@ function instrumentImagesStream({
           completedEvents.push(event);
         }
       },
-      onDone: () => {
+      onDone: ({ isAborted }) => {
         const hasCompletedImages = recordCompletedImageAttributes();
         if (hasCompletedImages) {
           span.setStatus({ code: SpanStatusCode.OK });
-        } else if (!stream.controller?.signal?.aborted) {
+        } else if (!isAborted) {
           // An aborted request ends the stream without a completed image, but without an error either
           span.setStatus({ code: SpanStatusCode.ERROR });
         }
@@ -1493,10 +1764,10 @@ function instrumentResponsesStream({
           }
         }
       },
-      onDone: () => {
+      onDone: ({ isAborted }) => {
         // An aborted request ends the stream without an error or a final
         // response, so leave the status unset.
-        if (!finalResponse && stream.controller?.signal?.aborted) {
+        if (!finalResponse && isAborted) {
           span.end();
           return;
         }
@@ -2016,10 +2287,10 @@ function instrumentChatCompletionStream({
           }
         }
       },
-      onDone: () => {
+      onDone: ({ isAborted }) => {
         recordStreamAttributes();
         // An aborted request ends the stream without an error, but did not run to completion.
-        if (!stream.controller?.signal?.aborted) {
+        if (!isAborted) {
           span.setStatus({ code: SpanStatusCode.OK });
         }
         span.end();
