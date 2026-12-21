@@ -58,11 +58,10 @@ registerTelemetry(
     providerMetadata: true,
     embedding: true,
     reranking: true,
+    experimental_decision: true,
     runtimeContext: true,
-    headers: true,
     toolChoice: true,
     schema: true,
-    experimental_decision: true,
   }),
 );
 

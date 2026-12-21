@@ -1,7 +1,14 @@
 import { type Context, diag } from "@opentelemetry/api";
 import type { Span } from "@opentelemetry/sdk-trace-base";
 
-import { getAttributesFromContext, withSafety } from "@arizeai/openinference-core";
+import {
+  generateTraceConfig,
+  getAttributesFromContext,
+  type TraceConfig,
+  withSafety,
+} from "@arizeai/openinference-core";
+
+import { applyTraceConfigMaskingToAttributes } from "./masking.js";
 
 /**
  * Copies OpenInference context attributes onto a span at start time.
@@ -26,16 +33,25 @@ import { getAttributesFromContext, withSafety } from "@arizeai/openinference-cor
  * traces group into sessions in Arize / Phoenix. Setting them at `onStart` means children
  * started in the same context inherit them too.
  *
+ * Attributes are masked against `traceConfig` (or `OPENINFERENCE_HIDE_*` env vars)
+ * before being written onto the span so removing rules cannot stamp raw values
+ * ahead of an `OISpan` wrapper.
+ *
  * Wrapped in {@link withSafety} so a malformed context can never break the span pipeline.
  *
  * @param span - the span being started
  * @param parentContext - the context the span was started in
+ * @param traceConfig - optional resolved TraceConfig; falls back to environment variables
  */
 export const propagateContextAttributesToSpan = withSafety({
-  fn: (span: Span, parentContext: Context): void => {
+  fn: (span: Span, parentContext: Context, traceConfig?: TraceConfig): void => {
     const attributes = getAttributesFromContext(parentContext);
     if (Object.keys(attributes).length > 0) {
-      span.setAttributes(attributes);
+      const effectiveConfig = traceConfig ?? generateTraceConfig();
+      const { masked } = applyTraceConfigMaskingToAttributes(attributes, effectiveConfig);
+      if (Object.keys(masked).length > 0) {
+        span.setAttributes(masked);
+      }
     }
   },
   onError: (error) => {
