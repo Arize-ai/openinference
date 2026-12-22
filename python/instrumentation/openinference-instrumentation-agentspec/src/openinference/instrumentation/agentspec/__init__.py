@@ -31,6 +31,8 @@ class AgentSpecInstrumentor(BaseInstrumentor):
             if hasattr(tracer_provider, "resource"):
                 resource = tracer_provider.resource
         mask_sensitive_information = kwargs.get("mask_sensitive_information", False)
+        # The TracerProvider's SpanLimits apply to the spans built from Agent Spec spans
+        span_limits = getattr(tracer_provider, "_span_limits", None)
 
         from pyagentspec.tracing.trace import Trace, get_trace
 
@@ -52,6 +54,7 @@ class AgentSpecInstrumentor(BaseInstrumentor):
                 otel_span_processor=otel_span_processor,
                 resource=resource,
                 mask_sensitive_information=mask_sensitive_information,
+                span_limits=span_limits,
             )
             for otel_span_processor in tp_span_processors
         ]
