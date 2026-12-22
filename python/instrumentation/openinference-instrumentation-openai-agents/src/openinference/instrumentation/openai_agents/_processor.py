@@ -635,11 +635,7 @@ def _get_attributes_from_response_custom_tool_call_output_param(
     if "output" in obj:
         output = obj["output"]
         if output is not None:
-            if isinstance(output, str):
-                output_value = output
-            else:
-                output_value = safe_json_dumps(output)
-            yield f"{prefix}{MessageAttributes.MESSAGE_CONTENT}", output_value
+            yield from _get_attributes_from_tool_call_output_value(output, prefix)
 
 
 def _get_attributes_from_function_call_output(
@@ -651,11 +647,37 @@ def _get_attributes_from_function_call_output(
         yield f"{prefix}{MESSAGE_TOOL_CALL_ID}", call_id
     output = obj["output"]
     if output is not None:
-        if isinstance(output, str):
-            output_value = output
-        else:
-            output_value = safe_json_dumps(output)
-        yield f"{prefix}{MESSAGE_CONTENT}", output_value
+        yield from _get_attributes_from_tool_call_output_value(output, prefix)
+
+
+def _get_attributes_from_tool_call_output_value(
+    output: Any,
+    prefix: str = "",
+) -> Iterator[tuple[str, AttributeValue]]:
+    """Message attributes for the output a function or custom tool returned to the model.
+
+    Images in a list output are recorded as structured image content, where the image
+    masking settings apply, and their data URLs are left out of `message.content`.
+    """
+    if isinstance(output, str):
+        yield f"{prefix}{MESSAGE_CONTENT}", output
+        return
+    if isinstance(output, list):
+        for i, part in enumerate(output):
+            part = _dump_model(part) if _is_image_part(part) else part
+            if (
+                isinstance(part, Mapping)
+                and part.get("type") == "input_image"
+                and isinstance(image_url := part.get("image_url"), str)
+                and image_url
+            ):
+                yield f"{prefix}{MESSAGE_CONTENTS}.{i}.{MESSAGE_CONTENT_TYPE}", "image"
+                yield (
+                    f"{prefix}{MESSAGE_CONTENTS}.{i}.{MESSAGE_CONTENT_IMAGE}.{IMAGE_URL}",
+                    image_url,
+                )
+        output = _without_image_urls_in_parts(output)
+    yield f"{prefix}{MESSAGE_CONTENT}", safe_json_dumps(output)
 
 
 def _dump_model(value: Any) -> Any:
@@ -668,26 +690,67 @@ def _dump_model(value: Any) -> Any:
         return [_dump_model(item) for item in value]
     if callable(dump_fn := getattr(value, "model_dump", None)):
         try:
-            return dump_fn(mode="json", exclude_unset=True)
+            # The SDK builds response objects without validating them, so a value that
+            # doesn't match the installed types would make pydantic warn, quoting it.
+            return dump_fn(mode="json", exclude_unset=True, warnings=False)
         except Exception:
             logger.exception("Failed to dump %s", type(value).__name__)
     return value
 
 
-def _without_computer_screenshot_urls(items: list[Any]) -> list[Any]:
-    """Keep screenshot data exclusively in maskable structured image attributes.
+def _without_image_urls(items: list[Any]) -> list[Any]:
+    """Keep image data exclusively in maskable structured image attributes.
 
-    Only `computer_call_output` items are rewritten; every other item is passed through by
-    reference so the common (no computer tool) case costs a single pass over the list.
+    Leaves the data URLs of computer screenshots, of images in message content and of
+    images returned by tools out of the Responses input items (and Chat Completions
+    messages) recorded in `input.value`. Items without an image are passed through by
+    reference, so the common (no image) case costs a single pass over the list.
     """
     result: list[Any] = []
     for item in items:
-        if isinstance(item, dict) and item.get("type") == "computer_call_output":
-            output = _dump_model(item.get("output"))
-            if isinstance(output, dict) and output.get("type") == "computer_screenshot":
-                item = {**item, "output": {k: v for k, v in output.items() if k != "image_url"}}
+        if isinstance(item, dict):
+            type_ = item.get("type")
+            if type_ == "computer_call_output":
+                output = _dump_model(item.get("output"))
+                if isinstance(output, dict) and output.get("type") == "computer_screenshot":
+                    item = {
+                        **item,
+                        "output": {k: v for k, v in output.items() if k != "image_url"},
+                    }
+            elif type_ in ("function_call_output", "custom_tool_call_output"):
+                output = item.get("output")
+                if (stripped := _without_image_urls_in_parts(output)) is not output:
+                    item = {**item, "output": stripped}
+            elif type_ in (None, "message"):
+                content = item.get("content")
+                if (stripped := _without_image_urls_in_parts(content)) is not content:
+                    item = {**item, "content": stripped}
         result.append(item)
     return result
+
+
+def _is_image_part(part: Any) -> bool:
+    type_ = part.get("type") if isinstance(part, Mapping) else getattr(part, "type", None)
+    return type_ in ("input_image", "image_url")
+
+
+def _without_image_urls_in_parts(parts: Any) -> Any:
+    """`parts` with the data URLs of its image content parts left out, or `parts` itself
+    when it is not a list or holds no image URL."""
+    if not isinstance(parts, list) or not any(_is_image_part(part) for part in parts):
+        return parts
+    changed = False
+    result: list[Any] = []
+    for part in parts:
+        if _is_image_part(part) and isinstance(dumped := _dump_model(part), Mapping):
+            if dumped.get("type") == "input_image" and "image_url" in dumped:
+                part = {k: v for k, v in dumped.items() if k != "image_url"}
+                changed = True
+            elif isinstance(image := dumped.get("image_url"), Mapping) and "url" in image:
+                part = {**dumped, "image_url": {k: v for k, v in image.items() if k != "url"}}
+                changed = True
+        result.append(part)
+    return result if changed else parts
 
 
 def _get_computer_action_arguments(
@@ -764,13 +827,13 @@ def _get_attributes_from_response_span_data(
         elif isinstance(input, list):
             yield from _get_attributes_from_input(input)
             yield INPUT_MIME_TYPE, JSON
-            yield INPUT_VALUE, safe_json_dumps(_without_computer_screenshot_urls(input))
+            yield INPUT_VALUE, safe_json_dumps(_without_image_urls(input))
         elif TYPE_CHECKING:
             assert_never(input)
     if isinstance(response := obj.response, Response):
         yield from _get_attributes_from_response(response)
         yield OUTPUT_MIME_TYPE, JSON
-        yield OUTPUT_VALUE, response.model_dump_json()
+        yield OUTPUT_VALUE, response.model_dump_json(warnings=False)
 
 
 def _get_attributes_from_generation_span_data(
@@ -816,7 +879,8 @@ def _get_attributes_from_chat_completions_input(
         f"{LLM_INPUT_MESSAGES}.",
     )
     try:
-        yield INPUT_VALUE, safe_json_dumps(obj)
+        messages = obj if isinstance(obj, list) else list(obj)
+        yield INPUT_VALUE, safe_json_dumps(_without_image_urls(messages))
         yield INPUT_MIME_TYPE, JSON
     except Exception:
         pass
@@ -887,6 +951,14 @@ def _get_attributes_from_chat_completions_message_content_item(
     if obj.get("type") == "text" and (text := obj.get("text")):
         yield f"{prefix}{MESSAGE_CONTENT_TYPE}", "text"
         yield f"{prefix}{MESSAGE_CONTENT_TEXT}", text
+    elif (
+        obj.get("type") == "image_url"
+        and isinstance(image := obj.get("image_url"), Mapping)
+        and isinstance(url := image.get("url"), str)
+        and url
+    ):
+        yield f"{prefix}{MESSAGE_CONTENT_TYPE}", "image"
+        yield f"{prefix}{MESSAGE_CONTENT_IMAGE}.{IMAGE_URL}", url
 
 
 def _get_attributes_from_chat_completions_tool_call_dict(
@@ -1067,6 +1139,7 @@ def _get_attributes_from_response(obj: Response) -> Iterator[tuple[str, Attribut
     param = obj.model_dump(
         exclude_none=True,
         exclude={"object", "tools", "usage", "output", "error", "status"},
+        warnings=False,
     )
     yield LLM_INVOCATION_PARAMETERS, safe_json_dumps(param)
 
