@@ -1,6 +1,6 @@
 """Span-ending behaviour of OpenInferenceSpan."""
 
-from typing import Any, List
+from typing import Any, Dict, List
 
 import pytest
 from opentelemetry.sdk.trace import SpanLimits
@@ -8,6 +8,7 @@ from opentelemetry.sdk.trace import TracerProvider as SDKTracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.sdk.trace.sampling import ALWAYS_OFF, ParentBased
+from opentelemetry.util.types import AttributeValue
 
 from openinference.instrumentation import (
     OITracer,
@@ -158,6 +159,39 @@ def test_llm_identity_attributes_survive_when_span_exceeds_attribute_limit(
     assert len(attributes) == 128
 
 
+def test_io_and_token_counts_survive_when_span_exceeds_attribute_limit(
+    default_limits_tracer: OITracer,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """Request attributes set before the messages and response attributes set
+    after them both survive, whichever end the SDK drops attributes from."""
+    request_attributes = {
+        SpanAttributes.INPUT_VALUE: "{}",
+        SpanAttributes.INPUT_MIME_TYPE: "application/json",
+        SpanAttributes.LLM_INVOCATION_PARAMETERS: '{"temperature": 0}',
+    }
+    response_attributes: Dict[str, AttributeValue] = {
+        SpanAttributes.OUTPUT_VALUE: "hello",
+        SpanAttributes.OUTPUT_MIME_TYPE: "text/plain",
+        SpanAttributes.LLM_FINISH_REASON: "stop",
+        SpanAttributes.LLM_TOKEN_COUNT_PROMPT: 1,
+        SpanAttributes.LLM_TOKEN_COUNT_COMPLETION: 2,
+        SpanAttributes.LLM_TOKEN_COUNT_TOTAL: 3,
+        SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ: 1,
+    }
+    with default_limits_tracer.start_as_current_span("llm", openinference_span_kind="llm") as span:
+        span.set_attributes(request_attributes)
+        _fill_span_past_attribute_limit(span)
+        span.set_attributes(response_attributes)
+
+    (finished,) = in_memory_span_exporter.get_finished_spans()
+    attributes = dict(finished.attributes or {})
+    assert finished.dropped_attributes > 0
+    expected = {**request_attributes, **response_attributes}
+    assert {k: attributes.get(k) for k in expected} == expected
+    assert len(attributes) == 128
+
+
 def test_replayed_sequence_is_snapshotted_when_set(
     default_limits_tracer: OITracer,
     in_memory_span_exporter: InMemorySpanExporter,
@@ -179,12 +213,15 @@ def test_replayed_sequence_is_snapshotted_when_set(
     [
         pytest.param(SpanAttributes.LLM_MODEL_NAME, "gpt-4o", id="llm-model-name"),
         pytest.param(SpanAttributes.SESSION_ID, "s-1", id="context-session-id"),
+        pytest.param(SpanAttributes.INPUT_VALUE, "hi", id="input-value"),
+        pytest.param(SpanAttributes.OUTPUT_VALUE, "hello", id="output-value"),
+        pytest.param(SpanAttributes.LLM_TOKEN_COUNT_TOTAL, 3, id="llm-token-count-total"),
     ],
 )
 def test_replayed_attribute_set_after_span_is_full_survives(
     in_memory_span_exporter: InMemorySpanExporter,
     key: str,
-    value: str,
+    value: AttributeValue,
 ) -> None:
     """A replayed attribute first set once the span already holds the maximum
     number of attributes must still be on the finished span. Which unprotected

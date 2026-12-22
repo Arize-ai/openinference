@@ -26,17 +26,32 @@ _IMPORTANT_ATTRIBUTES = [
     SpanAttributes.OPENINFERENCE_SPAN_KIND,
 ]
 
-# Context attributes (applied at span start) and the LLM identity attributes
-# (usually set from the request) are among the first attributes on a span, so
-# they are the first the SDK evicts once the span exceeds its attribute count
-# limit. They are set immediately and replayed on end so they survive; on end,
-# room is made for any of them the span no longer holds (see _make_room).
+# Attributes that appear at most once per span, unlike the per-message ones that
+# fill it up. Whether they are set before the messages or after, the SDK can drop
+# them once the span exceeds its attribute count limit. They are set immediately
+# and replayed on end so they survive; on end, room is made for any of them the
+# span no longer holds (see _make_room).
 _REPLAYED_ATTRIBUTES = frozenset(
     (
         *CONTEXT_ATTRIBUTES,
         SpanAttributes.LLM_SYSTEM,
         SpanAttributes.LLM_PROVIDER,
         SpanAttributes.LLM_MODEL_NAME,
+        SpanAttributes.LLM_INVOCATION_PARAMETERS,
+        SpanAttributes.LLM_FINISH_REASON,
+        SpanAttributes.INPUT_VALUE,
+        SpanAttributes.INPUT_MIME_TYPE,
+        SpanAttributes.OUTPUT_VALUE,
+        SpanAttributes.OUTPUT_MIME_TYPE,
+        SpanAttributes.LLM_TOKEN_COUNT_PROMPT,
+        SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_AUDIO,
+        SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_INPUT,
+        SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ,
+        SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE,
+        SpanAttributes.LLM_TOKEN_COUNT_COMPLETION,
+        SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_AUDIO,
+        SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING,
+        SpanAttributes.LLM_TOKEN_COUNT_TOTAL,
     )
 )
 
