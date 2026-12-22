@@ -11,6 +11,7 @@ from opentelemetry.sdk.trace.sampling import ALWAYS_OFF, ParentBased
 from opentelemetry.util.types import AttributeValue
 
 from openinference.instrumentation import (
+    REDACTED_VALUE,
     OITracer,
     TraceConfig,
     TracerProvider,
@@ -169,6 +170,7 @@ def test_io_and_token_counts_survive_when_span_exceeds_attribute_limit(
         SpanAttributes.INPUT_VALUE: "{}",
         SpanAttributes.INPUT_MIME_TYPE: "application/json",
         SpanAttributes.LLM_INVOCATION_PARAMETERS: '{"temperature": 0}',
+        SpanAttributes.LLM_REQUEST_MODEL_NAME: "gpt-4o-mini",
     }
     response_attributes: Dict[str, AttributeValue] = {
         SpanAttributes.OUTPUT_VALUE: "hello",
@@ -178,6 +180,11 @@ def test_io_and_token_counts_survive_when_span_exceeds_attribute_limit(
         SpanAttributes.LLM_TOKEN_COUNT_COMPLETION: 2,
         SpanAttributes.LLM_TOKEN_COUNT_TOTAL: 3,
         SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ: 1,
+        SpanAttributes.LLM_COST_PROMPT: 0.1,
+        SpanAttributes.LLM_COST_COMPLETION: 0.2,
+        SpanAttributes.LLM_COST_TOTAL: 0.3,
+        SpanAttributes.LLM_COST_PROMPT_DETAILS_CACHE_READ: 0.1,
+        SpanAttributes.LLM_RESPONSE_MODEL_NAME: "gpt-4o-mini-2024-07-18",
     }
     with default_limits_tracer.start_as_current_span("llm", openinference_span_kind="llm") as span:
         span.set_attributes(request_attributes)
@@ -190,6 +197,36 @@ def test_io_and_token_counts_survive_when_span_exceeds_attribute_limit(
     expected = {**request_attributes, **response_attributes}
     assert {k: attributes.get(k) for k in expected} == expected
     assert len(attributes) == 128
+
+
+def test_replayed_attributes_stay_masked_when_span_exceeds_attribute_limit(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    provider = SDKTracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(in_memory_span_exporter))
+    config = TraceConfig(hide_inputs=True, hide_outputs=True, hide_llm_invocation_parameters=True)
+    tracer = OITracer(provider.get_tracer(__name__), config=config)
+    hidden_attributes = {
+        SpanAttributes.INPUT_VALUE: "secret",
+        SpanAttributes.INPUT_MIME_TYPE: "text/plain",
+        SpanAttributes.OUTPUT_VALUE: "secret",
+        SpanAttributes.OUTPUT_MIME_TYPE: "text/plain",
+        SpanAttributes.LLM_INVOCATION_PARAMETERS: "secret",
+    }
+    with tracer.start_as_current_span("llm", openinference_span_kind="llm") as span:
+        span.set_attributes(hidden_attributes)
+        # hide_inputs also removes the input messages, so fill the span with other keys.
+        for i in range(140):
+            span.set_attribute(f"filler.{i}", i)
+        span.set_attributes(hidden_attributes)
+
+    (finished,) = in_memory_span_exporter.get_finished_spans()
+    attributes = dict(finished.attributes or {})
+    assert finished.dropped_attributes > 0
+    assert {k: attributes[k] for k in hidden_attributes if k in attributes} == {
+        SpanAttributes.INPUT_VALUE: REDACTED_VALUE,
+        SpanAttributes.OUTPUT_VALUE: REDACTED_VALUE,
+    }
 
 
 def test_replayed_sequence_is_snapshotted_when_set(

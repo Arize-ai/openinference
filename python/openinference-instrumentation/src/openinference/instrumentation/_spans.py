@@ -37,6 +37,8 @@ _REPLAYED_ATTRIBUTES = frozenset(
         SpanAttributes.LLM_SYSTEM,
         SpanAttributes.LLM_PROVIDER,
         SpanAttributes.LLM_MODEL_NAME,
+        SpanAttributes.LLM_REQUEST_MODEL_NAME,
+        SpanAttributes.LLM_RESPONSE_MODEL_NAME,
         SpanAttributes.LLM_INVOCATION_PARAMETERS,
         SpanAttributes.LLM_FINISH_REASON,
         SpanAttributes.INPUT_VALUE,
@@ -52,6 +54,17 @@ _REPLAYED_ATTRIBUTES = frozenset(
         SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_AUDIO,
         SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING,
         SpanAttributes.LLM_TOKEN_COUNT_TOTAL,
+        SpanAttributes.LLM_COST_PROMPT,
+        SpanAttributes.LLM_COST_PROMPT_DETAILS_AUDIO,
+        SpanAttributes.LLM_COST_PROMPT_DETAILS_CACHE_INPUT,
+        SpanAttributes.LLM_COST_PROMPT_DETAILS_CACHE_READ,
+        SpanAttributes.LLM_COST_PROMPT_DETAILS_CACHE_WRITE,
+        SpanAttributes.LLM_COST_PROMPT_DETAILS_INPUT,
+        SpanAttributes.LLM_COST_COMPLETION,
+        SpanAttributes.LLM_COST_COMPLETION_DETAILS_AUDIO,
+        SpanAttributes.LLM_COST_COMPLETION_DETAILS_OUTPUT,
+        SpanAttributes.LLM_COST_COMPLETION_DETAILS_REASONING,
+        SpanAttributes.LLM_COST_TOTAL,
     )
 )
 
