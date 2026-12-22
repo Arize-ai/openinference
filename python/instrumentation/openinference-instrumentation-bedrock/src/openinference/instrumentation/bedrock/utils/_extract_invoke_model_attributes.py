@@ -141,22 +141,24 @@ def _set_token_count_attributes(span: Span, metadata: Dict[str, Any]) -> None:
         Total tokens are calculated as the sum of input and output tokens.
     """
     if headers := metadata.get("HTTPHeaders"):
-        if input_token_count := headers.get("x-amzn-bedrock-input-token-count"):
+        input_token_count = headers.get("x-amzn-bedrock-input-token-count")
+        response_token_count = headers.get("x-amzn-bedrock-output-token-count")
+        if input_token_count is not None:
             input_token_count = int(input_token_count)
             _set_span_attribute(span, SpanAttributes.LLM_TOKEN_COUNT_PROMPT, input_token_count)
-        if response_token_count := headers.get("x-amzn-bedrock-output-token-count"):
+        if response_token_count is not None:
             response_token_count = int(response_token_count)
             _set_span_attribute(
                 span,
                 SpanAttributes.LLM_TOKEN_COUNT_COMPLETION,
                 response_token_count,
             )
-        if total_token_count := (
-            input_token_count + response_token_count
-            if input_token_count and response_token_count
-            else None
-        ):
-            _set_span_attribute(span, SpanAttributes.LLM_TOKEN_COUNT_TOTAL, total_token_count)
+        if input_token_count is not None and response_token_count is not None:
+            _set_span_attribute(
+                span,
+                SpanAttributes.LLM_TOKEN_COUNT_TOTAL,
+                input_token_count + response_token_count,
+            )
 
 
 def _extract_finish_reason(response_body: Dict[str, Any]) -> str | None:
