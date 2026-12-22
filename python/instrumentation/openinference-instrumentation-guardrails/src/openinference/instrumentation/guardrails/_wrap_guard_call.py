@@ -1,4 +1,5 @@
 import json
+import logging
 from abc import ABC
 from enum import Enum
 from inspect import signature
@@ -10,6 +11,9 @@ from opentelemetry.util.types import AttributeValue
 
 from openinference.instrumentation import get_attributes_from_context, safe_json_dumps
 from openinference.semconv.trace import OpenInferenceSpanKindValues, SpanAttributes
+
+logger = logging.getLogger(__name__)
+logger.addHandler(logging.NullHandler())
 
 
 class SafeJSONEncoder(json.JSONEncoder):
@@ -232,7 +236,12 @@ class _PostValidationWrapper(_WithTracer):
             try:
                 validator = args[0]
                 span.set_attribute("validator_name", validator.rail_alias)
-                span.set_attribute("validator_on_fail", validator.on_fail_descriptor.name)
+                # Built-in actions are enum members. Callable handlers are described by a string.
+                on_fail = validator.on_fail_descriptor
+                span.set_attribute(
+                    "validator_on_fail",
+                    on_fail.name if isinstance(on_fail, Enum) else on_fail,
+                )
 
                 validation_result = args[2]
                 if validator.rail_alias == "arize/dataset_embeddings":
@@ -250,6 +259,9 @@ class _PostValidationWrapper(_WithTracer):
                         )
                     )
                 )
+            except Exception:
+                logger.exception("Failed to set validator attributes on span")
+            try:
                 response = wrapped(*args, **kwargs)
             except Exception as exception:
                 span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
