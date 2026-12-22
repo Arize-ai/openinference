@@ -26,6 +26,7 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.observation.ChatModelObservationContext;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.observation.AiOperationMetadata;
 
 class SpringAIInstrumentorFinishReasonTest {
 
@@ -119,6 +120,7 @@ class SpringAIInstrumentorFinishReasonTest {
 
     private SpanData simulateFullCall(ChatResponse response) {
         ChatModelObservationContext context = mock(ChatModelObservationContext.class);
+        when(context.getOperationMetadata()).thenReturn(new AiOperationMetadata("chat", "openai"));
         when(context.getRequest()).thenReturn(new Prompt("Hello"));
         when(context.getResponse()).thenReturn(response);
 
