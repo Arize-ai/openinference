@@ -122,27 +122,9 @@ def _bridge_google_api_key() -> None:
         os.environ["GEMINI_API_KEY"] = google_api_key
 
 
-# Three patches for vcrpy's aiohttp stubs (upstream bug: https://github.com/kevin1024/vcrpy/issues/927).
+# Two patches for vcrpy's aiohttp stubs.
 #
-# Fix #1 — cache the stream per response instance.
-#   google-genai's SSE reader calls `response.content.readline()` inside a
-#   `while True` loop.  The default `content` property creates a brand-new
-#   MockStream (asyncio.StreamReader) on every access, so the loop always reads
-#   the first SSE line and spins forever.  Caching returns the same reader and
-#   lets the loop drain the buffer and exit on EOF.
-#
-# Fix #2 — no-op MockStream.set_exception.
-#   aiohttp calls stream.set_exception(ClientConnectionError) when closing a
-#   response.  That poisons the cached stream and makes the next readline()
-#   raise instead of returning data.
-#
-#   Fixes #1 and #2 are skipped once vcrpy fixes the bug itself
-#   (https://github.com/kevin1024/vcrpy/pull/1055): its MockStream is then aiohttp's
-#   StreamReader, not an asyncio.StreamReader, and `content` is a plain attribute
-#   holding one stream per response, so these patches are not needed and would
-#   break replay.
-#
-# Fix #3 — normalise old-format cassettes before build_response sees them.
+# Fix #1 — normalise old-format cassettes before build_response sees them.
 #   Cassettes recorded with older vcrpy versions use a flat layout:
 #     { content: "...", status_code: 200, http_version: "HTTP/1.1" }
 #   Current vcrpy expects:
@@ -150,18 +132,14 @@ def _bridge_google_api_key() -> None:
 #   We patch build_response to silently upgrade old cassettes on the fly so
 #   they never need to be manually edited or re-recorded.
 #
-# Fix #4 — gzip decoding for aiohttp stubs.
+# Fix #2 — gzip decoding for aiohttp stubs.
 #   VCR's httpcore stubs handle gzip, but aiohttp stubs return raw gzip bytes.
-#   Decompress gzip in text(), read(), and (with Fix #1) the content stream.
+#   Decompress gzip in text() and read().
 try:
-    import asyncio
     import gzip
 
     import vcr.stubs.aiohttp_stubs as _aiohttp_stubs
-    from vcr.stubs.aiohttp_stubs import (
-        MockClientResponse,
-        MockStream,
-    )
+    from vcr.stubs.aiohttp_stubs import MockClientResponse
 
     def _decompress_body(body: bytes) -> bytes:
         if body and body[:2] == b"\x1f\x8b":
@@ -176,23 +154,6 @@ try:
 
     MockClientResponse.text = _patched_text
     MockClientResponse.read = _patched_read
-
-    def _cached_content(self: Any) -> Any:
-        if not hasattr(self, "_content_stream_cache"):
-            s = MockStream()
-            body = _decompress_body(self._body)
-            if body:
-                s.feed_data(body)
-            s.feed_eof()
-            self._content_stream_cache = s
-        return self._content_stream_cache
-
-    def _noop_set_exception(self: Any, exc: Any) -> None:
-        pass
-
-    if issubclass(MockStream, asyncio.StreamReader):
-        MockClientResponse.content = property(_cached_content)
-        MockStream.set_exception = _noop_set_exception
 
     _original_build_response = _aiohttp_stubs.build_response
 
