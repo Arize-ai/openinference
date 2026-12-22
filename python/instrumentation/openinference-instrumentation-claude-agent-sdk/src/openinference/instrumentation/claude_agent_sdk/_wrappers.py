@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator
 from collections.abc import Mapping as MappingABC
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Tuple
 
@@ -1171,6 +1171,38 @@ class _SubagentSpanTracker:
             self.end(key)
 
 
+async def _iterate_in_context(
+    start: Callable[[], AsyncIterable[Any]],
+    context: context_api.Context,
+) -> AsyncGenerator[Any, None]:
+    """Iterates ``start()`` with ``context`` attached only while the SDK's generator runs.
+
+    Holding the token across a ``yield`` would leave the span current in the caller's task when
+    the caller stops early, e.g. a ``break`` on the ResultMessage, because asyncio then closes the
+    generator in another task, where the token cannot be detached.
+    """
+    iterator: AsyncIterator[Any] | None = None
+    try:
+        while True:
+            token = context_api.attach(context)
+            try:
+                if iterator is None:
+                    iterator = start().__aiter__()
+                message = await iterator.__anext__()
+            except StopAsyncIteration:
+                return
+            finally:
+                context_api.detach(token)
+            yield message
+    finally:
+        if isinstance(iterator, AsyncGenerator):
+            token = context_api.attach(context)
+            try:
+                await iterator.aclose()
+            finally:
+                context_api.detach(token)
+
+
 class _QueryWrapper:
     """Wraps the async generator returned by query() to trace the full agent run."""
 
@@ -1205,7 +1237,6 @@ class _QueryWrapper:
         )
 
         ctx = trace_api.set_span_in_context(span)
-        token = context_api.attach(ctx)
 
         has_error = False
         subagent_tracker: _SubagentSpanTracker | None = None
@@ -1228,8 +1259,9 @@ class _QueryWrapper:
 
         output_message_index = 0
         turn_usage = _TurnUsageAccumulator()
+        messages = _iterate_in_context(lambda: wrapped(*args, **kwargs), ctx)
         try:
-            async for message in wrapped(*args, **kwargs):
+            async for message in messages:
                 parent_tool_use_id = _get_field(message, "parent_tool_use_id")
                 if subagent_tracker.process_message(message):
                     _update_tool_spans_from_messages(
@@ -1267,7 +1299,7 @@ class _QueryWrapper:
                     span.set_status(trace_api.StatusCode.OK)
             finally:
                 span.end()
-                context_api.detach(token)
+                await messages.aclose()
 
 
 class _ClientQueryWrapper:
@@ -1344,7 +1376,6 @@ class _ClientReceiveResponseWrapper:
             ),
         )
         ctx = trace_api.set_span_in_context(span)
-        token = context_api.attach(ctx)
 
         has_error = False
         subagent_tracker: _SubagentSpanTracker | None = None
@@ -1369,8 +1400,9 @@ class _ClientReceiveResponseWrapper:
 
         output_message_index = 0
         turn_usage = _TurnUsageAccumulator()
+        messages = _iterate_in_context(lambda: wrapped(*args, **kwargs), ctx)
         try:
-            async for message in wrapped(*args, **kwargs):
+            async for message in messages:
                 parent_tool_use_id = _get_field(message, "parent_tool_use_id")
                 if subagent_tracker.process_message(message):
                     _update_tool_spans_from_messages(
@@ -1410,4 +1442,4 @@ class _ClientReceiveResponseWrapper:
                     span.set_status(trace_api.StatusCode.OK)
             finally:
                 span.end()
-                context_api.detach(token)
+                await messages.aclose()
