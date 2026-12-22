@@ -17,6 +17,7 @@ from typing import (
 
 from opentelemetry.util.types import AttributeValue
 
+from openinference.instrumentation import safe_json_dumps
 from openinference.instrumentation.openai._attributes._responses_api import _ResponsesApiAttributes
 from openinference.instrumentation.openai._image_utils import image_b64_to_data_url
 from openinference.instrumentation.openai._utils import _get_decision_type, _get_openai_version
@@ -301,6 +302,23 @@ class _ResponseAttributesExtractor:
                             f"{MessageAttributes.MESSAGE_TOOL_CALLS}.{index}."
                             f"{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}",
                             arguments,
+                        )
+                elif custom := getattr(tool_call, "custom", None):
+                    # Custom tool calls carry free-form `input` instead of JSON arguments;
+                    # record them the way the Responses API path does.
+                    if name := getattr(custom, "name", None):
+                        yield (
+                            (
+                                f"{MessageAttributes.MESSAGE_TOOL_CALLS}.{index}."
+                                f"{ToolCallAttributes.TOOL_CALL_FUNCTION_NAME}"
+                            ),
+                            name,
+                        )
+                    if (input_data := getattr(custom, "input", None)) is not None:
+                        yield (
+                            f"{MessageAttributes.MESSAGE_TOOL_CALLS}.{index}."
+                            f"{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}",
+                            safe_json_dumps({"input": input_data}),
                         )
 
     def _get_attributes_from_completion_usage(
