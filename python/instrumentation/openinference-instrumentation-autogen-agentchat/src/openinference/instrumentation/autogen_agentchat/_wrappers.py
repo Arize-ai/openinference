@@ -501,6 +501,7 @@ class _BaseOpenAIChatCompletionClientCreateWrapper(_WithTracer):
                 output_message_attributes = dict(_extract_output_message_attributes(result))
                 tool_call_attributes = dict(_extract_output_tool_calls(result))
                 token_attributes = dict(_extract_token_attributes(result))
+                finish_reason_attributes = dict(_extract_finish_reason_attributes(result))
 
                 span.set_attributes(
                     dict(
@@ -509,6 +510,7 @@ class _BaseOpenAIChatCompletionClientCreateWrapper(_WithTracer):
                                 **output_attributes,
                                 **tool_call_attributes,
                                 **token_attributes,
+                                **finish_reason_attributes,
                                 **output_message_attributes,
                             }
                         )
@@ -576,6 +578,7 @@ class _BaseOpenAIChatCompletionClientCreateStreamWrapper(_WithTracer):
                         output_message_attributes = dict(_extract_output_message_attributes(res))
                         tool_call_attributes = dict(_extract_output_tool_calls(res))
                         token_attributes = dict(_extract_token_attributes(res))
+                        finish_reason_attributes = dict(_extract_finish_reason_attributes(res))
                         span.set_attributes(
                             dict(
                                 _flatten(
@@ -583,6 +586,7 @@ class _BaseOpenAIChatCompletionClientCreateStreamWrapper(_WithTracer):
                                         **output_attributes,
                                         **tool_call_attributes,
                                         **token_attributes,
+                                        **finish_reason_attributes,
                                         **output_message_attributes,
                                     }
                                 )
@@ -689,6 +693,12 @@ def _extract_output_tool_calls(result: Any) -> Iterator[Tuple[str, AttributeValu
                 f"{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}",
                 arguments_json,
             )
+
+
+def _extract_finish_reason_attributes(res: Any) -> Iterator[Tuple[str, AttributeValue]]:
+    finish_reason = getattr(res, "finish_reason", None)
+    if isinstance(finish_reason, str) and finish_reason:
+        yield SpanAttributes.LLM_FINISH_REASON, finish_reason
 
 
 def _extract_token_attributes(res: Any) -> "Mapping[str, AttributeValue]":
