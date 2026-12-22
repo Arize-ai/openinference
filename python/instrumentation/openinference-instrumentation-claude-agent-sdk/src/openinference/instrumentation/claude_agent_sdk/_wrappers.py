@@ -1203,6 +1203,12 @@ async def _iterate_in_context(
                 context_api.detach(token)
 
 
+def _record_error(span: trace_api.Span, exc: Exception) -> None:
+    span.record_exception(exc)
+    err_msg = f"{type(exc).__name__}: {exc}"
+    span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, err_msg))
+
+
 class _QueryWrapper:
     """Wraps the async generator returned by query() to trace the full agent run."""
 
@@ -1286,20 +1292,24 @@ class _QueryWrapper:
                     output_message_index += 1
                 yield message
         except Exception as exc:  # noqa: BLE001
-            span.record_exception(exc)
-            err_msg = f"{type(exc).__name__}: {exc}"
-            span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, err_msg))
+            _record_error(span, exc)
             has_error = True
             raise
         finally:
-            tool_tracker.end_all_in_flight()
-            subagent_tracker.end_all()
             try:
-                if span.is_recording() and not has_error:
-                    span.set_status(trace_api.StatusCode.OK)
-            finally:
-                span.end()
                 await messages.aclose()
+            except Exception as exc:  # noqa: BLE001
+                _record_error(span, exc)
+                has_error = True
+                raise
+            finally:
+                tool_tracker.end_all_in_flight()
+                subagent_tracker.end_all()
+                try:
+                    if span.is_recording() and not has_error:
+                        span.set_status(trace_api.StatusCode.OK)
+                finally:
+                    span.end()
 
 
 class _ClientQueryWrapper:
@@ -1427,19 +1437,23 @@ class _ClientReceiveResponseWrapper:
                     output_message_index += 1
                 yield message
         except Exception as exc:  # noqa: BLE001
-            span.record_exception(exc)
-            err_msg = f"{type(exc).__name__}: {exc}"
-            span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, err_msg))
+            _record_error(span, exc)
             has_error = True
             raise
         finally:
-            tool_tracker.end_all_in_flight()
-            subagent_tracker.end_all()
-            if hooks_injected:
-                delegating_tracker.clear_delegate()
             try:
-                if span.is_recording() and not has_error:
-                    span.set_status(trace_api.StatusCode.OK)
-            finally:
-                span.end()
                 await messages.aclose()
+            except Exception as exc:  # noqa: BLE001
+                _record_error(span, exc)
+                has_error = True
+                raise
+            finally:
+                tool_tracker.end_all_in_flight()
+                subagent_tracker.end_all()
+                if hooks_injected:
+                    delegating_tracker.clear_delegate()
+                try:
+                    if span.is_recording() and not has_error:
+                        span.set_status(trace_api.StatusCode.OK)
+                finally:
+                    span.end()

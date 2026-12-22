@@ -1,4 +1,6 @@
 import asyncio
+from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -92,3 +94,27 @@ async def test_error_raised_before_the_first_message_is_recorded(
     (span,) = in_memory_span_exporter.get_finished_spans()
     assert span.status.status_code is trace_api.StatusCode.ERROR
     assert not trace_api.get_current_span().get_span_context().is_valid
+
+
+@pytest.mark.parametrize("wrapper_name", ["_QueryWrapper", "_ClientReceiveResponseWrapper"])
+async def test_error_while_closing_the_sdk_generator_is_recorded(
+    wrapper_name: str,
+    tracer_provider: trace_api.TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    from openinference.instrumentation.claude_agent_sdk import _wrappers
+
+    async def sdk_generator(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        try:
+            yield object()
+        finally:
+            raise RuntimeError("cleanup failed")
+
+    wrapper = getattr(_wrappers, wrapper_name)(tracer_provider.get_tracer(__name__))
+    messages = wrapper(sdk_generator, SimpleNamespace(), (), {})
+    await messages.__anext__()
+    with pytest.raises(RuntimeError, match="cleanup failed"):
+        await messages.aclose()
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    assert span.status.status_code is trace_api.StatusCode.ERROR
+    assert [event.name for event in span.events] == ["exception"]
