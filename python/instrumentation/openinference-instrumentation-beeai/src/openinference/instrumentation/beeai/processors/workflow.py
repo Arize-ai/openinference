@@ -73,7 +73,8 @@ class WorkflowProcessor(Processor):
         self.span.set_attributes(
             _unpack_object(
                 _serialize_state(event.run.state), prefix=f"{SpanAttributes.METADATA}.state"
-            )
+            ),
+            mixed=True,
         )
 
         # update steps
@@ -81,25 +82,23 @@ class WorkflowProcessor(Processor):
             if idx < self._last_step:
                 continue
 
+            prefix = f"{SpanAttributes.METADATA}.steps.{idx}"
+            self.span.set_attribute(f"{prefix}.name", step.name)
             self.span.set_attributes(
-                _unpack_object(
-                    {
-                        "name": step.name,
-                        "state": _serialize_state(step.state),
-                    },
-                    prefix=f"{SpanAttributes.METADATA}.steps.{idx}",
-                )
+                _unpack_object(_serialize_state(step.state), prefix=f"{prefix}.state"),
+                mixed=True,
             )
             self._last_step = idx
 
         if isinstance(event, WorkflowSuccessEvent):
             if event.next == Workflow.END or event.run.result is not None:
                 result = event.run.result if event.run.result is not None else event.state
-                self.span.attributes.update(
-                    {
-                        SpanAttributes.OUTPUT_VALUE: stringify(_serialize_state(result)),
-                        SpanAttributes.OUTPUT_MIME_TYPE: OpenInferenceMimeTypeValues.JSON.value,
-                    }
+                self.span.set_attributes(
+                    {SpanAttributes.OUTPUT_VALUE: stringify(_serialize_state(result))},
+                    mixed=True,
+                )
+                self.span.set_attributes(
+                    {SpanAttributes.OUTPUT_MIME_TYPE: OpenInferenceMimeTypeValues.JSON.value}
                 )
 
 

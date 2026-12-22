@@ -14,15 +14,22 @@ from opentelemetry import trace as trace_api
 from opentelemetry.instrumentation.instrumentor import (  # type: ignore[import-untyped,unused-ignore]
     BaseInstrumentor,
 )
+from opentelemetry.semconv.attributes.exception_attributes import (
+    EXCEPTION_MESSAGE,
+    EXCEPTION_STACKTRACE,
+)
 
 from openinference.instrumentation import (
+    REDACTED_VALUE,
     OITracer,
     TraceConfig,
+    get_current_trace_config,
 )
 from openinference.instrumentation.beeai._span import SpanWrapper
 from openinference.instrumentation.beeai._utils import _datetime_to_span_time, exception_handler
 from openinference.instrumentation.beeai.processors.base import Processor
 from openinference.instrumentation.beeai.processors.locator import ProcessorLocator
+from openinference.semconv.trace import SpanAttributes
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +41,7 @@ except PackageNotFoundError:
 
 
 class BeeAIInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
-    __slots__ = ("_tracer", "_cleanup", "_processes", "_processes_deps")
+    __slots__ = ("_tracer", "_config", "_cleanup", "_processes", "_processes_deps")
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -54,6 +61,7 @@ class BeeAIInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
             else:
                 assert isinstance(config, TraceConfig)
 
+            self._config = config
             self._tracer = OITracer(
                 trace_api.get_tracer(__name__, __version__, tracer_provider),
                 config=config,
@@ -82,10 +90,20 @@ class BeeAIInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
 
     @contextlib.contextmanager
     def _build_tree_for_span(self, node: SpanWrapper) -> Generator[OpenInferenceSpan, None, None]:
+        config = get_current_trace_config(self._config)
+        redact_mixed = bool(config.hide_inputs or config.hide_outputs)
+        attributes = node.attributes
+        if redact_mixed and node.mixed_keys:
+            attributes = {**attributes, **dict.fromkeys(node.mixed_keys, REDACTED_VALUE)}
+            if SpanAttributes.INPUT_VALUE in node.mixed_keys:
+                attributes.pop(SpanAttributes.INPUT_MIME_TYPE, None)
+            if SpanAttributes.OUTPUT_VALUE in node.mixed_keys:
+                attributes.pop(SpanAttributes.OUTPUT_MIME_TYPE, None)
+
         with self._tracer.start_as_current_span(
             name=node.name,
             openinference_span_kind=node.kind,
-            attributes=node.attributes,
+            attributes=attributes,
             start_time=_datetime_to_span_time(node.started_at) if node.started_at else None,
             end_on_exit=False,  # we do it manually
         ) as current_span:
@@ -102,7 +120,16 @@ class BeeAIInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
 
             current_span.set_status(node.status)
             if node.error is not None and node.status == StatusCode.ERROR:
-                current_span.record_exception(node.error)
+                # The error text and traceback can quote the run's input or output.
+                current_span.record_exception(
+                    node.error,
+                    attributes={
+                        EXCEPTION_MESSAGE: REDACTED_VALUE,
+                        EXCEPTION_STACKTRACE: REDACTED_VALUE,
+                    }
+                    if redact_mixed
+                    else None,
+                )
 
             current_span.end(_datetime_to_span_time(node.ended_at) if node.ended_at else None)
 
@@ -130,9 +157,11 @@ class BeeAIInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
         from beeai_framework.context import RunContextFinishEvent
 
         if isinstance(data, RunContextFinishEvent):
-            await node.end(data, event)
-            if event.trace.parent_run_id is None:
-                self._build_tree(node)
+            try:
+                await node.end(data, event)
+            finally:
+                if event.trace.parent_run_id is None:
+                    self._build_tree(node)
         else:
             if event.context.get("internal"):
                 return
