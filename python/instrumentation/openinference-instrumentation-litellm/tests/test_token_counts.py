@@ -172,6 +172,30 @@ def test_text_tokens_are_not_reported_as_cost_or_cache() -> None:
     assert attributes[LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING] == 5
 
 
+def test_zero_token_counts_are_recorded() -> None:
+    """A legitimate count of 0 must be recorded, not dropped as if it were missing."""
+    exporter = InMemorySpanExporter()
+    provider = SDKTracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer(__name__)
+
+    usage = SimpleNamespace(prompt_tokens=7, completion_tokens=0, total_tokens=7)
+    with tracer.start_as_current_span("test") as span:
+        _set_token_counts_from_usage(span, SimpleNamespace(usage=usage))
+    attributes = dict(exporter.get_finished_spans()[0].attributes or {})
+    assert attributes[LLM_TOKEN_COUNT_PROMPT] == 7
+    assert attributes[LLM_TOKEN_COUNT_COMPLETION] == 0
+    assert attributes[LLM_TOKEN_COUNT_TOTAL] == 7
+
+    exporter.clear()
+    usage = SimpleNamespace(prompt_tokens=0, completion_tokens=3, total_tokens=3)
+    with tracer.start_as_current_span("test") as span:
+        _set_token_counts_from_usage(span, SimpleNamespace(usage=usage))
+    attributes = dict(exporter.get_finished_spans()[0].attributes or {})
+    assert attributes[LLM_TOKEN_COUNT_PROMPT] == 0
+    assert attributes[LLM_TOKEN_COUNT_COMPLETION] == 3
+
+
 LLM_TOKEN_COUNT_COMPLETION = SpanAttributes.LLM_TOKEN_COUNT_COMPLETION
 LLM_TOKEN_COUNT_PROMPT = SpanAttributes.LLM_TOKEN_COUNT_PROMPT
 LLM_TOKEN_COUNT_TOTAL = SpanAttributes.LLM_TOKEN_COUNT_TOTAL
