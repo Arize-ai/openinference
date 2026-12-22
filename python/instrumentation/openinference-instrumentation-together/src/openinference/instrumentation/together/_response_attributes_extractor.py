@@ -4,7 +4,12 @@ from typing import Any, Iterable, Iterator, Tuple
 from opentelemetry.util.types import AttributeValue
 
 from openinference.instrumentation.together._utils import _as_output_attributes, _io_value_and_type
-from openinference.semconv.trace import MessageAttributes, SpanAttributes, ToolCallAttributes
+from openinference.semconv.trace import (
+    MessageAttributes,
+    MessageContentAttributes,
+    SpanAttributes,
+    ToolCallAttributes,
+)
 
 __all__ = ("_ResponseAttributesExtractor",)
 
@@ -42,7 +47,22 @@ class _ResponseAttributesExtractor:
     ) -> Iterator[Tuple[str, AttributeValue]]:
         if role := getattr(message, "role", None):
             yield MessageAttributes.MESSAGE_ROLE, role
-        if content := getattr(message, "content", None):
+        content = getattr(message, "content", None)
+        # Reasoning models on Together (e.g. DeepSeek-R1, gpt-oss, Qwen3) return their
+        # reasoning in `message.reasoning`, beside the answer in `message.content`. When it is
+        # present, the message is recorded as ordered content blocks (reasoning, then text),
+        # the way the groq, anthropic and openai instrumentors do; otherwise the plain
+        # `message.content` form is kept.
+        if reasoning := getattr(message, "reasoning", None):
+            content_index = 0
+            for content_type, text in (("reasoning", reasoning), ("text", content)):
+                if not text:
+                    continue
+                prefix = f"{MessageAttributes.MESSAGE_CONTENTS}.{content_index}"
+                yield f"{prefix}.{MessageContentAttributes.MESSAGE_CONTENT_TYPE}", content_type
+                yield f"{prefix}.{MessageContentAttributes.MESSAGE_CONTENT_TEXT}", text
+                content_index += 1
+        elif content:
             yield MessageAttributes.MESSAGE_CONTENT, content
         if function_call := getattr(message, "function_call", None):
             if name := getattr(function_call, "name", None):
