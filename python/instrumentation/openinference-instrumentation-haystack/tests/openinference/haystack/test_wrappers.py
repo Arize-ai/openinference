@@ -1,10 +1,15 @@
 import base64
 import struct
-from typing import Any, List
+from typing import Any, Dict, List
 
 import pytest
+from haystack.dataclasses.chat_message import ChatMessage
 
-from openinference.instrumentation.haystack._wrappers import _decode_embedding_vector
+from openinference.instrumentation.haystack._wrappers import (
+    _decode_embedding_vector,
+    _get_llm_finish_reason_attributes,
+)
+from openinference.semconv.trace import SpanAttributes
 
 
 def _make_base64_vector(floats: List[float]) -> str:
@@ -44,3 +49,30 @@ def test_decode_embedding_vector(value: Any, expected: Any) -> None:
             assert abs(val - expected[i]) < 1e-6
     else:
         assert result == expected
+
+
+@pytest.mark.parametrize(
+    "response, expected",
+    [
+        pytest.param(
+            {"replies": ["cut off"], "meta": [{"model": "fake-model", "finish_reason": "length"}]},
+            {SpanAttributes.LLM_FINISH_REASON: "length"},
+            id="text-generator-meta",
+        ),
+        pytest.param(
+            {"replies": [ChatMessage.from_assistant("hi", meta={"finish_reason": "stop"})]},
+            {SpanAttributes.LLM_FINISH_REASON: "stop"},
+            id="chat-reply-meta",
+        ),
+        pytest.param(
+            {"replies": [ChatMessage.from_assistant("hi", meta={"finish_reason": None})]},
+            {},
+            id="streamed-reply-without-finish-reason",
+        ),
+        pytest.param({"replies": []}, {}, id="no-replies"),
+    ],
+)
+def test_get_llm_finish_reason_attributes(
+    response: Dict[str, Any], expected: Dict[str, Any]
+) -> None:
+    assert dict(_get_llm_finish_reason_attributes(response)) == expected
