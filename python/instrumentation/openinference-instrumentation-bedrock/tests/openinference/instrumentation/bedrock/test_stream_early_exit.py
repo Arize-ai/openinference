@@ -604,6 +604,7 @@ def test_closed_invoke_model_stream_span_attributes(
     assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENTS}.0.{CONTENT_TEXT}") == "one "
     # The message start reports the prompt tokens; the completion count comes at the end.
     assert attributes.pop(LLM_TOKEN_COUNT_PROMPT) == 3
+    assert attributes.pop(LLM_TOKEN_COUNT_TOTAL) == 3
     assert not attributes
 
 
@@ -717,6 +718,7 @@ LLM_OUTPUT_MESSAGES = SpanAttributes.LLM_OUTPUT_MESSAGES
 LLM_PROVIDER = SpanAttributes.LLM_PROVIDER
 LLM_SYSTEM = SpanAttributes.LLM_SYSTEM
 LLM_TOKEN_COUNT_PROMPT = SpanAttributes.LLM_TOKEN_COUNT_PROMPT
+LLM_TOKEN_COUNT_TOTAL = SpanAttributes.LLM_TOKEN_COUNT_TOTAL
 MESSAGE_CONTENT = MessageAttributes.MESSAGE_CONTENT
 MESSAGE_CONTENTS = MessageAttributes.MESSAGE_CONTENTS
 MESSAGE_ROLE = MessageAttributes.MESSAGE_ROLE

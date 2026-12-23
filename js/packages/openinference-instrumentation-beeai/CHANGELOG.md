@@ -1,5 +1,12 @@
 # @arizeai/openinference-instrumentation-beeai
 
+## 1.6.10
+
+### Patch Changes
+
+- Updated dependencies [2cf90a3]
+  - @arizeai/openinference-core@2.9.3
+
 ## 1.6.9
 
 ### Patch Changes

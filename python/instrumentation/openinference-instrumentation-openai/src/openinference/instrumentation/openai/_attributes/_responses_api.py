@@ -601,6 +601,30 @@ class _ResponsesApiAttributes:
         elif obj["type"] == "configuration_update":
             # TODO: Handle configuration update
             pass
+        elif obj["type"] == "reasoning_deadline":
+            # TODO: Handle reasoning deadline
+            pass
+        elif obj["type"] == "current_time_reminder":
+            # TODO: Handle current time reminder
+            pass
+        elif obj["type"] == "clock_call":
+            # TODO: Handle clock call
+            pass
+        elif obj["type"] == "clock_call_output":
+            # TODO: Handle clock call output
+            pass
+        elif obj["type"] == "video_metadata_call":
+            # TODO: Handle video metadata call
+            pass
+        elif obj["type"] == "video_metadata_call_output":
+            # TODO: Handle video metadata call output
+            pass
+        elif obj["type"] == "video_read_call":
+            # TODO: Handle video read call
+            pass
+        elif obj["type"] == "video_read_call_output":
+            # TODO: Handle video read call output
+            pass
         elif TYPE_CHECKING and obj["type"] is not None:
             assert_never(obj["type"])
 
@@ -783,6 +807,33 @@ class _ResponsesApiAttributes:
             pass
         elif obj.type == "program_output":
             # TODO: Handle program output
+            pass
+        elif obj.type == "reasoning_deadline":
+            # TODO: Handle reasoning deadline
+            pass
+        elif obj.type == "current_time_reminder":
+            # TODO: Handle current time reminder
+            pass
+        elif obj.type == "clock_call":
+            # TODO: Handle clock call
+            pass
+        elif obj.type == "clock_call_output":
+            # TODO: Handle clock call output
+            pass
+        elif obj.type == "video_metadata_call":
+            # TODO: Handle video metadata call
+            pass
+        elif obj.type == "video_metadata_call_output":
+            # TODO: Handle video metadata call output
+            pass
+        elif obj.type == "video_read_call":
+            # TODO: Handle video read call
+            pass
+        elif obj.type == "video_read_call_output":
+            # TODO: Handle video read call output
+            pass
+        elif obj.type == "configuration_update":
+            # TODO: Handle configuration update
             pass
         elif TYPE_CHECKING:
             assert_never(obj.type)

@@ -1,5 +1,27 @@
 # Changelog
 
+## [4.7.15](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-llama-index-v4.7.14...python-openinference-instrumentation-llama-index-v4.7.15) (2026-12-17)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.86 ([#4672](https://github.com/Arize-ai/openinference/issues/4672)) ([03e8c4f](https://github.com/Arize-ai/openinference/commit/03e8c4f06a5769da1d0c989a32ba6d1a574aad7a))
+
+## [4.7.14](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-llama-index-v4.7.13...python-openinference-instrumentation-llama-index-v4.7.14) (2026-12-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.85 ([#4657](https://github.com/Arize-ai/openinference/issues/4657)) ([1ea1231](https://github.com/Arize-ai/openinference/commit/1ea1231bdb29fbbbf7e11c79a92e1d5c2bceec1c))
+
+## [4.7.13](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-llama-index-v4.7.12...python-openinference-instrumentation-llama-index-v4.7.13) (2026-12-10)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.84 ([#4511](https://github.com/Arize-ai/openinference/issues/4511)) ([5537269](https://github.com/Arize-ai/openinference/commit/55372693447113b8db83834df23cfe21ed8cd01d))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.48 ([#4512](https://github.com/Arize-ai/openinference/issues/4512)) ([59465ac](https://github.com/Arize-ai/openinference/commit/59465ac9ba9a67bcea97eed490985a8fd8912bad))
+
 ## [4.7.12](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-llama-index-v4.7.11...python-openinference-instrumentation-llama-index-v4.7.12) (2026-12-03)
 
 

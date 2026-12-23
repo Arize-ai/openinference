@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 import threading
 from collections import OrderedDict
 from datetime import datetime, timezone
@@ -125,6 +126,10 @@ class OpenInferenceTracingProcessor(TracingProcessor):
         self._root_spans: dict[str, OtelSpan] = {}
         self._otel_spans: dict[str, OtelSpan] = {}
         self._tokens: dict[str, object] = {}
+        # The exception already being handled when each trace started, if any. It belongs
+        # to the caller (a run started inside an ``except`` block), not to the run, so
+        # on_trace_end must not take it as the run failing.
+        self._trace_start_exceptions: dict[str, Optional[BaseException]] = {}
         # This captures in flight handoff. Once the handoff is complete, the entry is deleted
         # If the handoff does not complete, the entry stays in the dict.
         # Use an OrderedDict and _MAX_HANDOFFS_IN_FLIGHT to cap the size of the dict
@@ -192,6 +197,7 @@ class OpenInferenceTracingProcessor(TracingProcessor):
                 attributes=attributes,
             )
             self._root_spans[trace.trace_id] = otel_span
+            self._trace_start_exceptions[trace.trace_id] = sys.exc_info()[1]
 
     def on_trace_end(self, trace: Trace) -> None:
         """Called when a trace is finished.
@@ -200,8 +206,9 @@ class OpenInferenceTracingProcessor(TracingProcessor):
             trace: The trace that started.
         """
         root_span = self._root_spans.pop(trace.trace_id, None)
+        start_exception = self._trace_start_exceptions.pop(trace.trace_id, None)
         if root_span:
-            root_span.set_status(Status(StatusCode.OK))
+            root_span.set_status(_get_trace_status(start_exception))
             root_span.end()
         self._notify_if_drained()
 
@@ -259,30 +266,9 @@ class OpenInferenceTracingProcessor(TracingProcessor):
         otel_span.update_name(_get_span_name(span))
         data = span.span_data
         if isinstance(data, ResponseSpanData):
-            # The SDK caps spans at 128 attributes and evicts the oldest first, so set the
-            # attributes whose count grows with the request (input messages, then the
-            # response's tools) before the fixed-size ones (token counts, model name,
-            # output.value), which are set last and survive a long conversation.
-            if input := data.input:
-                if isinstance(input, str):
-                    otel_span.set_attribute(INPUT_VALUE, input)
-                elif isinstance(input, list):
-                    for k, v in _get_attributes_from_input(input):
-                        otel_span.set_attribute(k, v)
-                    otel_span.set_attribute(INPUT_MIME_TYPE, JSON)
-                    otel_span.set_attribute(
-                        INPUT_VALUE, safe_json_dumps(_without_computer_screenshot_urls(input))
-                    )
-                elif TYPE_CHECKING:
-                    assert_never(input)
-            if isinstance(response := data.response, Response):
-                for k, v in _get_attributes_from_response(response):
-                    otel_span.set_attribute(k, v)
-                otel_span.set_attribute(OUTPUT_MIME_TYPE, JSON)
-                otel_span.set_attribute(OUTPUT_VALUE, response.model_dump_json())
+            _set_attributes_within_limit(otel_span, _get_attributes_from_response_span_data(data))
         elif isinstance(data, GenerationSpanData):
-            for k, v in _get_attributes_from_generation_span_data(data):
-                otel_span.set_attribute(k, v)
+            _set_attributes_within_limit(otel_span, _get_attributes_from_generation_span_data(data))
         elif isinstance(data, FunctionSpanData):
             for k, v in _get_attributes_from_function_span_data(data):
                 otel_span.set_attribute(k, v)
@@ -345,6 +331,35 @@ class OpenInferenceTracingProcessor(TracingProcessor):
         """Called when the application stops."""
         # TODO
         pass
+
+
+def _set_attributes_within_limit(
+    otel_span: OtelSpan,
+    attributes: Iterable[tuple[str, AttributeValue]],
+) -> None:
+    """Set ``attributes`` on ``otel_span``, leaving out the earliest ones when they would
+    not all fit under the span attribute count limit (OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT,
+    128 by default).
+
+    Callers put the attributes whose count grows with the request (input messages, offered
+    tools) first and the fixed-size ones (model name, token counts, output) last. Once a
+    span is full, older OTel SDKs evict its oldest attribute while newer ones (API 1.46+)
+    drop the new one instead, so leaving the excess to the SDK keeps the fixed-size
+    attributes under one policy only. Leaving it out here keeps them under both, and
+    input.value still holds the whole conversation.
+    """
+    items = dict(attributes)
+    excess = 0
+    try:
+        limit = getattr(getattr(otel_span, "_limits", None), "max_span_attributes", None)
+        if isinstance(limit, int):
+            # Keys already on the span are overwritten in place and take no extra room.
+            others = sum(1 for k in getattr(otel_span, "attributes", None) or () if k not in items)
+            excess = max(0, len(items) - max(0, limit - others))
+    except Exception:
+        logger.debug("could not read the span attribute limit", exc_info=True)
+    for k, v in list(items.items())[excess:]:
+        otel_span.set_attribute(k, v)
 
 
 def _as_utc_nano(dt: datetime) -> int:
@@ -413,7 +428,9 @@ def _get_attributes_from_input(
                     prefix,
                 )
         elif item["type"] == "message":
-            yield from _get_attributes_from_message_param(item, prefix)
+            # openai 3.68.0 adds ResponseMediaUserMessageParam (role + content parts) to the
+            # message union; it is absent from older releases, so it can't be named here.
+            yield from _get_attributes_from_message_param(item, prefix)  # type: ignore[arg-type,unused-ignore]
         elif item["type"] == "file_search_call":
             yield f"{prefix}{MESSAGE_ROLE}", "assistant"
             yield from _get_attributes_from_response_file_search_tool_call(
@@ -455,7 +472,9 @@ def _get_attributes_from_input(
                 f"{prefix}{MessageAttributes.MESSAGE_TOOL_CALLS}.0.",
             )
         elif item["type"] == "custom_tool_call_output":
-            yield from _get_attributes_from_response_custom_tool_call_output_param(item, prefix)
+            # openai 3.74.0 adds ResponsesCustomToolCallOutputItemParam (same call_id/output
+            # keys) to the union; it is absent from older releases, so it can't be named here.
+            yield from _get_attributes_from_response_custom_tool_call_output_param(item, prefix)  # type: ignore[arg-type,unused-ignore]
         elif item["type"] == "reasoning":
             yield from _get_attributes_from_reasoning_item_param(item, prefix)
         elif item["type"] == "item_reference":
@@ -511,6 +530,30 @@ def _get_attributes_from_input(
             continue
         elif item["type"] == "configuration_update":
             # TODO: Handle configuration update
+            continue
+        elif item["type"] == "reasoning_deadline":
+            # TODO: Handle reasoning deadline
+            continue
+        elif item["type"] == "current_time_reminder":
+            # TODO: Handle current time reminder
+            continue
+        elif item["type"] == "clock_call":
+            # TODO: Handle clock call
+            continue
+        elif item["type"] == "clock_call_output":
+            # TODO: Handle clock call output
+            continue
+        elif item["type"] == "video_metadata_call":
+            # TODO: Handle video metadata call
+            continue
+        elif item["type"] == "video_metadata_call_output":
+            # TODO: Handle video metadata call output
+            continue
+        elif item["type"] == "video_read_call":
+            # TODO: Handle video read call
+            continue
+        elif item["type"] == "video_read_call_output":
+            # TODO: Handle video read call output
             continue
         elif TYPE_CHECKING and item["type"] is not None:
             assert_never(item["type"])
@@ -709,12 +752,32 @@ def _get_attributes_from_computer_call_output(
     )
 
 
+def _get_attributes_from_response_span_data(
+    obj: ResponseSpanData,
+) -> Iterator[tuple[str, AttributeValue]]:
+    # The attributes whose count grows with the request (input messages, then the
+    # response's tools) come before the fixed-size ones (token counts, model name,
+    # output.value), so that _set_attributes_within_limit leaves out the former.
+    if input := obj.input:
+        if isinstance(input, str):
+            yield INPUT_VALUE, input
+        elif isinstance(input, list):
+            yield from _get_attributes_from_input(input)
+            yield INPUT_MIME_TYPE, JSON
+            yield INPUT_VALUE, safe_json_dumps(_without_computer_screenshot_urls(input))
+        elif TYPE_CHECKING:
+            assert_never(input)
+    if isinstance(response := obj.response, Response):
+        yield from _get_attributes_from_response(response)
+        yield OUTPUT_MIME_TYPE, JSON
+        yield OUTPUT_VALUE, response.model_dump_json()
+
+
 def _get_attributes_from_generation_span_data(
     obj: GenerationSpanData,
 ) -> Iterator[tuple[str, AttributeValue]]:
-    # The OTel SDK keeps at most OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT (default 128) attributes
-    # per span and evicts the oldest first. Yield the attributes whose count grows with the
-    # request first and the fixed-count ones last, so a long conversation sheds its oldest
+    # The attributes whose count grows with the request come first and the fixed-count
+    # ones last, so that _set_attributes_within_limit sheds a long conversation's oldest
     # input messages rather than the model name, invocation parameters and token counts.
     yield from _get_attributes_from_chat_completions_input(obj.input)
     # openai-agents >= 0.25.0 records the tools sent with the request; older versions don't.
@@ -747,7 +810,7 @@ def _get_attributes_from_chat_completions_input(
     if not obj:
         return
     # The per-message attributes come first: under the span attribute limit they are
-    # evicted oldest-first, while input.value still holds the whole conversation.
+    # left out oldest-first, while input.value still holds the whole conversation.
     yield from _get_attributes_from_chat_completions_message_dicts(
         obj,
         f"{LLM_INPUT_MESSAGES}.",
@@ -1127,6 +1190,24 @@ def _get_attributes_from_response_output(
             ...  # TODO
         elif item.type == "program_output":
             ...  # TODO
+        elif item.type == "reasoning_deadline":
+            ...  # TODO
+        elif item.type == "current_time_reminder":
+            ...  # TODO
+        elif item.type == "clock_call":
+            ...  # TODO
+        elif item.type == "clock_call_output":
+            ...  # TODO
+        elif item.type == "video_metadata_call":
+            ...  # TODO
+        elif item.type == "video_metadata_call_output":
+            ...  # TODO
+        elif item.type == "video_read_call":
+            ...  # TODO
+        elif item.type == "video_read_call_output":
+            ...  # TODO
+        elif item.type == "configuration_update":
+            ...  # TODO
         elif TYPE_CHECKING:
             assert_never(item)
 
@@ -1309,6 +1390,39 @@ def _map_finish_reason(status: Optional[str], incomplete_reason: Optional[str]) 
     if status:
         return _STATUS_TO_FINISH_REASON.get(status, status)
     return None
+
+
+def _get_trace_status(start_exception: Optional[BaseException]) -> Status:
+    """Status for the root span of a trace that is ending: ERROR if the run raised.
+
+    The SDK ends a run's trace while the exception the run raised is still being handled:
+    ``Runner.run`` ends it in the ``__exit__`` of the context manager around the run, and a
+    streamed run ends it in an ``except`` or ``finally`` block. So that exception is the
+    active one here. A trace opened with ``with trace(...)`` ends the same way, so its root
+    is ERROR when an exception leaves the ``with`` block.
+
+    Errors recorded on child spans don't decide it. The SDK records some before it knows
+    whether the run recovers (a tool error handed back to the model, a failed agent run as
+    a tool, extra handoffs, a ``max_turns`` error handler, a model retry), and some failed
+    runs record none.
+
+    Only ``Exception`` counts: a cancelled or interrupted run (``CancelledError``,
+    ``GeneratorExit``, ``KeyboardInterrupt``) did not fail, so it stays OK as before. That
+    includes a run timed out with ``asyncio.wait_for``: the caller gets ``TimeoutError``, but
+    the run itself only sees ``CancelledError``.
+
+    A streamed run can also fail after its trace has ended: the SDK raises some errors only
+    when the caller reads the stream (``max_turns`` exceeded without a handler, and on older
+    SDK versions a guardrail tripwire). Those roots stay OK, as before.
+    """
+    exception = sys.exc_info()[1]
+    if not isinstance(exception, Exception) or exception is start_exception:
+        return Status(StatusCode.OK)
+    try:
+        description = f"{type(exception).__name__}: {exception}"
+    except Exception:
+        description = type(exception).__name__
+    return Status(StatusCode.ERROR, description)
 
 
 def _get_span_status(obj: Span[Any]) -> Status:

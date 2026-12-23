@@ -113,14 +113,14 @@ def instrument_with_config(
     tracer_provider: trace_api.TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> Iterator[Callable[[TraceConfig], None]]:
-    OpenAIInstrumentor().uninstrument()
+    OpenAIInstrumentor().uninstrument()  # type: ignore[no-untyped-call]
 
     def _instrument(config: TraceConfig) -> None:
-        OpenAIInstrumentor().instrument(tracer_provider=tracer_provider, config=config)
+        OpenAIInstrumentor().instrument(tracer_provider=tracer_provider, config=config)  # type: ignore[no-untyped-call]
 
     yield _instrument
 
-    OpenAIInstrumentor().uninstrument()
+    OpenAIInstrumentor().uninstrument()  # type: ignore[no-untyped-call]
     in_memory_span_exporter.clear()
 
 

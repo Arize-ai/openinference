@@ -1,11 +1,11 @@
 ---
 name: issue-triage
-description: Run open-source triage on Arize-ai/openinference issues — classify type, check sufficiency, apply language, instrumentation and component labels, check the mandatory instrumentor requirements (suppress tracing, context attributes, TraceConfig masking, semantic conventions, tests), size the work, flag work that already shipped, investigate complex bugs, tidy formatting, then gate against contributor policies such as "good first issue" and "good student issue". Runs incrementally or as a configurable backlog sweep. Use when triaging issues, auditing triage quality, or refining triage criteria.
+description: Run open-source triage on Arize-ai/openinference issues — classify type, check sufficiency, apply language, instrumentation and component labels, check the mandatory instrumentor requirements (suppress tracing, context attributes, TraceConfig masking, semantic conventions, tests), size the work, assign a priority, flag work that already shipped, investigate complex bugs, tidy formatting, then gate against contributor policies such as "good first issue" and "good student issue". Runs incrementally or as a configurable backlog sweep. Use when triaging issues, auditing triage quality, or refining triage criteria.
 license: Apache-2.0
 compatibility: Requires the gh CLI authenticated with issues:write on Arize-ai/openinference, plus a checkout of the repo for the already-shipped check and investigation.
 metadata:
   author: oss@arize.com
-  version: "1.0.0"
+  version: "1.1.0"
   forked-from: Arize-ai/phoenix .agents/skills/issue-triage v4.1.0
 ---
 
@@ -34,7 +34,8 @@ stage that knows about a policy.
 
 Between stages 5 and 6, check whether the issue **already shipped** — see
 [Already shipped?](#already-shipped). It is the cheapest high-value thing triage
-does, and it changes both the size and the gate.
+does, and it changes both the size and the gate. Give the issue its
+[priority](#priority) at the same point.
 
 Never close an issue, never touch a pull request, never run git, never run the
 test suites.
@@ -452,6 +453,29 @@ An issue that is both partly shipped and worth investigating gets **one**
 comment covering both. Unlike stage 6, this check comments on assigned issues
 too — an assignee has as much use for "this already exists" as anyone.
 
+## Priority
+
+This runs with stage 5, like the already-shipped check. Every `bug`,
+`enhancement`, `documentation` and `cleanup` issue gets one priority label: how
+soon someone should work on it, judged from **impact** (what goes wrong for
+users) and **reach** (how many users hit it). Not from size: a one-line fix can
+be urgent and a large feature can wait. Not from the reporter's words: "urgent"
+or "critical" in a title is a claim to check, not a grade. A `question` or a
+support thread gets none.
+
+| Label | When |
+| --- | --- |
+| `priority: high` | The instrumentation breaks the user's application: an exception, hang or changed return value in code it wraps, or an import or install failure with a current upstream release. Data `TraceConfig` should mask reaches a span, or another security problem. A whole instrumentor or the core library stops producing spans or context attributes, so traces are lost. A regression in the latest release. A customer blocked on it (`customer request`) |
+| `priority: medium` | Wrong or missing span data on a commonly used path of a maintained instrumentor while the application itself is unaffected. A problem that would be high but has a workaround or a narrow reach, such as a crash only in an edge-case configuration or with an old upstream version. An enhancement many users of a popular package would use: an attribute the semantic conventions define but the instrumentor drops, support for a new upstream API, a parity gap between Python and JS, a new instrumentor for a widely used library |
+| `priority: low` | Everything nobody is waiting on: wrong span data in an edge-case configuration, a rarely used package or an old upstream version, cosmetic span naming, a nice-to-have option, docs polish, internal cleanup |
+
+Hold the priority while the issue is `needs information`: the grade needs
+the facts the reporter still owes, and once set it is never changed. When
+torn between two levels, pick the lower and say what would raise it. An
+issue that already carries a `priority: *` label keeps it, since a maintainer
+may have set it: never add a second, change or remove one. Report a
+disagreement instead.
+
 ## Stage 6 — Investigation
 
 Investigate only issues that **someone could pick up today**. All three must
@@ -599,10 +623,12 @@ the run log.
   `factory-candidate` and `factory-review`, which belong to the factory
   (`factory/README.md`). `agent-in-progress`,
   `lgtm`, `autorelease: *`, `dependencies`, `python`/`javascript`/`java`,
-  `size:XS`/`XL`/`XXL`, `priority: *`, `blocked`, `stale`, `duplicate`,
+  `size:XS`/`XL`/`XXL`, `blocked`, `stale`, `duplicate`,
   `wontfix`, `invalid`, `cannot reproduce`, `customer request`, `roadmap`,
   `backlog`, `feature branch` — these belong to bots, maintainers or workflows.
   Recommend them in the report instead.
+- **Priority:** add one `priority: *` label, per [Priority](#priority), to an
+  issue that has none. Never change or remove an existing one.
 - **Never** close an issue, change assignees or milestones, touch a pull
   request, run git, or run a test suite or example. `gh api` is not available
   to you.
@@ -641,7 +667,8 @@ reader has something to decide or would otherwise be surprised:
 ```
 
 Worth a line: gated and ungated issues, already-shipped and blocked findings,
-parity gaps, `needs information`, epics, requirement labels applied,
+parity gaps, `needs information`, a `priority: high` you set, a priority you
+disagree with but kept, epics, requirement labels applied,
 checklists added, title and body edits, comments posted, sensitive data in an
 issue, labels a maintainer should create or apply, and any judgment the stages
 did not decide for you. Everything else belongs in the totals only.
@@ -649,8 +676,8 @@ did not decide for you. Everything else belongs in the totals only.
 Then the totals: issues seen, typed, gated, ungated, `needs information` split
 into internally-authored and externally-reported, titles rewritten, bodies
 restructured, checklists added, comments posted, and a breakdown by language,
-instrumentation package, requirement label and complexity so drift in the mix
-is visible run over run.
+instrumentation package, requirement label, complexity and priority so drift in
+the mix is visible run over run.
 
 Close with what the run implies for the next one — slices still to cover for a
 sweep, whether the gated pool has the spread the policy wants, issues awaiting

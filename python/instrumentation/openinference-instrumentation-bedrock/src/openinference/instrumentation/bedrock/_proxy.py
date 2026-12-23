@@ -46,19 +46,19 @@ def _proxy(
     if getattr(obj, _SELF_IS_PROXY, False):
         return obj
     if isinstance(obj, Awaitable):
-        return _Awaitable(obj, callback, context_manager_factory)  # type: ignore[return-value]
+        return _Awaitable(obj, callback, context_manager_factory)  # type: ignore[return-value,unused-ignore]
     if isinstance(obj, AsyncGenerator):
-        return _AsyncGenerator(obj, callback, context_manager_factory)  # type: ignore[return-value]
+        return _AsyncGenerator(obj, callback, context_manager_factory)  # type: ignore[return-value,unused-ignore]
     if isinstance(obj, Generator):
-        return _Generator(obj, callback, context_manager_factory)  # type: ignore[return-value]
+        return _Generator(obj, callback, context_manager_factory)  # type: ignore[return-value,unused-ignore]
     if isinstance(obj, AsyncIterator):
-        return _AsyncIterator(obj, callback, context_manager_factory)  # type: ignore[return-value]
+        return _AsyncIterator(obj, callback, context_manager_factory)  # type: ignore[return-value,unused-ignore]
     if isinstance(obj, Iterator):
-        return _Iterator(obj, callback, context_manager_factory)  # type: ignore[return-value]
+        return _Iterator(obj, callback, context_manager_factory)  # type: ignore[return-value,unused-ignore]
     if isinstance(obj, AsyncIterable):
-        return _AsyncIterable(obj, callback, context_manager_factory)  # type: ignore[return-value]
+        return _AsyncIterable(obj, callback, context_manager_factory)  # type: ignore[return-value,unused-ignore]
     if isinstance(obj, Iterable):
-        return _Iterable(obj, callback, context_manager_factory)  # type: ignore[return-value]
+        return _Iterable(obj, callback, context_manager_factory)  # type: ignore[return-value,unused-ignore]
     return obj
 
 
@@ -288,7 +288,7 @@ class _NoErr(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unus
 def _no_err(obj: Optional[_T_co]) -> _T_co:
     if getattr(obj, _SELF_IS_NO_ERR, False):
         return cast(_T_co, obj)
-    return _NoErr(obj)  # type: ignore[return-value]
+    return _NoErr(obj)  # type: ignore[return-value,unused-ignore]
 
 
 def _call(self: _Proxy, *args: Any, **kwargs: Any) -> Any:

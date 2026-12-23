@@ -31,6 +31,38 @@ registerInstrumentations({
 });
 ```
 
+## Web and Electron apps
+
+The instrumentation also runs in browser bundles: web apps, and the renderer process of an Electron app or a similar desktop framework. Bundlers such as Vite and webpack give this code the browser build of `@opentelemetry/instrumentation`, and load the SDK as an ES module that cannot be patched on `require`. Use a `WebTracerProvider` and pass the imported SDK module to `manuallyInstrument`:
+
+```typescript
+import { OpenAIInstrumentation } from "@arizeai/openinference-instrumentation-openai";
+import { registerInstrumentations } from "@opentelemetry/instrumentation";
+import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
+import { BatchSpanProcessor } from "@opentelemetry/sdk-trace-base";
+import { WebTracerProvider } from "@opentelemetry/sdk-trace-web";
+import OpenAI from "openai";
+
+const provider = new WebTracerProvider({
+  spanProcessors: [
+    new BatchSpanProcessor(
+      // The collector must accept cross-origin requests from your app's origin.
+      // For Phoenix, list the origin in PHOENIX_ALLOWED_ORIGINS.
+      new OTLPTraceExporter({ url: "http://localhost:6006/v1/traces" }),
+    ),
+  ],
+});
+provider.register();
+
+const instrumentation = new OpenAIInstrumentation();
+instrumentation.manuallyInstrument(OpenAI);
+registerInstrumentations({ instrumentations: [instrumentation], tracerProvider: provider });
+```
+
+Code in an Electron main process runs in Node.js; use the setup in [Usage](#usage) there.
+
+Browser code is visible to the people who use the app, so you may want to keep provider API keys on a server. The [PII Shield Chat example](https://github.com/Arize-ai/openinference/tree/main/js/examples/pii-shield-chat) shows one way to do this.
+
 ## Supported APIs
 
 | OpenAI API                                                    | Span kind   | Span name                 |

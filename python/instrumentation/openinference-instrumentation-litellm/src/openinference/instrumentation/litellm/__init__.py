@@ -29,7 +29,7 @@ import wrapt
 from opentelemetry import context as context_api
 from opentelemetry import trace as trace_api
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
+from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.util.types import AttributeValue
 
 from openinference.instrumentation import (
@@ -1241,7 +1241,10 @@ def _finalize_sync_streaming_span(span: trace_api.Span, stream: Any) -> Any:
                 usage_stats = usage_attrs
             yield token
         aggregated_output = _set_streaming_output_attributes(span, output_messages, usage_stats)
-    except Exception as e:
+    except GeneratorExit:
+        # Closing a stream early is not a provider failure.
+        raise
+    except BaseException as e:
         span.record_exception(e)
         span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, description=str(e)))
         raise
@@ -1298,7 +1301,9 @@ async def _finalize_streaming_span(span: trace_api.Span, stream: Any) -> Any:
                 usage_stats = usage_attrs
             yield token
         aggregated_output = _set_streaming_output_attributes(span, output_messages, usage_stats)
-    except Exception as e:
+    except GeneratorExit:
+        raise
+    except BaseException as e:
         span.record_exception(e)
         span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, description=str(e)))
         raise

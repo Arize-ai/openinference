@@ -58,14 +58,17 @@ class _RequestAttributesExtractor:
         invocation_params.pop("messages", None)  # Remove LLM input messages
         invocation_params.pop("model", None)  # Captured separately as the model name
 
-        if (tools := _replayable_sequence(invocation_params.pop("tools", None))) is not None:
+        tools = _replayable_sequence(invocation_params.pop("tools", None))
+        # Yielded before the tools so that a long tool list cannot crowd it out of a
+        # span that is already at its attribute limit.
+        yield SpanAttributes.LLM_INVOCATION_PARAMETERS, safe_json_dumps(invocation_params)
+
+        if tools is not None:
             for i, tool in enumerate(tools):
                 yield (
                     f"{SpanAttributes.LLM_TOOLS}.{i}.{ToolAttributes.TOOL_JSON_SCHEMA}",
                     safe_json_dumps(_as_jsonable(tool)),
                 )
-
-        yield SpanAttributes.LLM_INVOCATION_PARAMETERS, safe_json_dumps(invocation_params)
 
         if (input_messages := _replayable_sequence(request_parameters.get("messages"))) is not None:
             for index, input_message in reversed(list(enumerate(input_messages))):
@@ -130,23 +133,6 @@ class _RequestAttributesExtractor:
             SpanAttributes.EMBEDDING_INVOCATION_PARAMETERS,
             safe_json_dumps(invocation_parameters),
         )
-
-        if (texts := _replayable_sequence(request_parameters.get("texts"))) is not None:
-            for index, text in enumerate(texts):
-                if isinstance(text, str):
-                    yield (
-                        f"{SpanAttributes.EMBEDDING_EMBEDDINGS}.{index}."
-                        f"{EmbeddingAttributes.EMBEDDING_TEXT}",
-                        text,
-                    )
-        elif (inputs := _replayable_sequence(request_parameters.get("inputs"))) is not None:
-            for index, embed_input in enumerate(inputs):
-                if text := _embed_input_text(embed_input):
-                    yield (
-                        f"{SpanAttributes.EMBEDDING_EMBEDDINGS}.{index}."
-                        f"{EmbeddingAttributes.EMBEDDING_TEXT}",
-                        text,
-                    )
         try:
             yield from get_input_attributes(request_parameters).items()
         except Exception:
@@ -154,6 +140,13 @@ class _RequestAttributesExtractor:
                 f"Failed to get input attributes from embed request parameters of "
                 f"type {type(request_parameters)}"
             )
+
+    def get_extra_attributes_from_embed_request(
+        self,
+        request_parameters: Mapping[str, Any],
+    ) -> Iterator[Tuple[str, AttributeValue]]:
+        for index, text in _embed_texts(request_parameters):
+            yield _embedding_text_key(index), text
 
     def get_attributes_from_rerank_request(
         self,
@@ -192,6 +185,24 @@ def get_attribute(obj: Any, attr_name: str, default: Any = None) -> Any:
     if isinstance(obj, Mapping):
         return obj.get(attr_name, default)
     return getattr(obj, attr_name, default)
+
+
+def _embed_texts(request_parameters: Mapping[str, Any]) -> Iterator[Tuple[int, str]]:
+    """Yield each embed input's index and text, for inputs that have text."""
+    if not isinstance(request_parameters, Mapping):
+        return
+    if (texts := _replayable_sequence(request_parameters.get("texts"))) is not None:
+        for index, text in enumerate(texts):
+            if isinstance(text, str):
+                yield index, text
+    elif (inputs := _replayable_sequence(request_parameters.get("inputs"))) is not None:
+        for index, embed_input in enumerate(inputs):
+            if text := _embed_input_text(embed_input):
+                yield index, text
+
+
+def _embedding_text_key(index: int) -> str:
+    return f"{SpanAttributes.EMBEDDING_EMBEDDINGS}.{index}.{EmbeddingAttributes.EMBEDDING_TEXT}"
 
 
 def _replayable_sequence(obj: Any) -> Optional[Sequence[Any]]:

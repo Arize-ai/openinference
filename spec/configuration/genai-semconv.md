@@ -9,6 +9,24 @@ attributes, derived at span end from the span's OpenInference attributes.
 - The mapping is defined by the Python reference,
   [`_genai_conversion.py`](https://github.com/Arize-ai/openinference/blob/main/python/openinference-instrumentation/src/openinference/instrumentation/_genai_conversion.py).
 
+## gen_ai-only mode
+
+**Experimental, Python only.** `OPENINFERENCE_GENAI_SEMCONV_ONLY` (bool, default `false`; Python `TraceConfig(genai_semconv_only=True)`)
+turns `OPENINFERENCE_ENABLE_GENAI_SEMCONV` on. This overrides an explicit `enable_genai_semconv=False`, an exception to the
+usual [precedence](./trace-config.md#precedence). After the `gen_ai.*` attributes are derived at span end, the span's
+OpenInference attributes are removed, so the exported span carries `gen_ai.*` plus any attribute outside the OpenInference namespaces.
+
+- Removed: every key whose first segment is a namespace used by the OpenInference span attribute constants
+  (`SpanAttributes` and `RerankerAttributes`): `agent`, `annotations`, `decision`, `embedding`, `evaluations`, `graph`,
+  `input`, `llm`, `metadata`, `openinference`, `output`, `prompt`, `reranker`, `retrieval`, `tag`, `tool` and `trace`.
+  OTel general semconv also defines `session.*` and `user.*`, so in those namespaces only the OpenInference keys are
+  removed: `session.id`, `session.annotations`, `session.evaluations` and `user.id`, with their sub-keys.
+- It is lossy. An attribute with no GenAI mapping is dropped, e.g. `user.id`, `metadata`, `tag.tags`,
+  `llm.prompt_template.*` and the reranker attributes. `session.id` survives as `gen_ai.conversation.id`.
+- The OpenInference attributes are still set while the span is open, so a span over `OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT`
+  still evicts its oldest attributes before the derivation reads them.
+- It applies to spans created through `OITracer`. Span-processor-based integrations are not affected.
+
 ## Status
 
 | Language | Flag | Weaver conformance |

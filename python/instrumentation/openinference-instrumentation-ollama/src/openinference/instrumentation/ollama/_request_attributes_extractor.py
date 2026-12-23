@@ -5,7 +5,10 @@ from typing import Any, Iterable, Iterator, Mapping, Sequence, Tuple
 from opentelemetry.util.types import AttributeValue
 
 from openinference.instrumentation import get_input_attributes, safe_json_dumps
-from openinference.instrumentation.ollama._utils import _as_arguments_json
+from openinference.instrumentation.ollama._utils import (
+    _as_arguments_json,
+    _get_attributes_from_message_text,
+)
 from openinference.semconv.trace import (
     MessageAttributes,
     OpenInferenceSpanKindValues,
@@ -89,8 +92,9 @@ class _RequestAttributesExtractor:
                 MessageAttributes.MESSAGE_ROLE,
                 role.value if isinstance(role, Enum) else role,
             )
-        if content := get_attribute(message, "content"):
-            yield MessageAttributes.MESSAGE_CONTENT, content
+        yield from _get_attributes_from_message_text(
+            get_attribute(message, "content"), get_attribute(message, "thinking")
+        )
         # Ollama uses `tool_name` on tool-result messages to identify the tool.
         if tool_name := get_attribute(message, "tool_name"):
             yield MessageAttributes.MESSAGE_NAME, tool_name

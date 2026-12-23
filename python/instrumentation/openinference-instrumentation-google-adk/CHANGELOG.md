@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.1.13](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-google-adk-v1.1.12...python-openinference-instrumentation-google-adk-v1.1.13) (2026-12-17)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.86 ([#4672](https://github.com/Arize-ai/openinference/issues/4672)) ([03e8c4f](https://github.com/Arize-ai/openinference/commit/03e8c4f06a5769da1d0c989a32ba6d1a574aad7a))
+
+## [1.1.12](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-google-adk-v1.1.11...python-openinference-instrumentation-google-adk-v1.1.12) (2026-12-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.85 ([#4657](https://github.com/Arize-ai/openinference/issues/4657)) ([1ea1231](https://github.com/Arize-ai/openinference/commit/1ea1231bdb29fbbbf7e11c79a92e1d5c2bceec1c))
+
+## [1.1.11](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-google-adk-v1.1.10...python-openinference-instrumentation-google-adk-v1.1.11) (2026-12-10)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.84 ([#4511](https://github.com/Arize-ai/openinference/issues/4511)) ([5537269](https://github.com/Arize-ai/openinference/commit/55372693447113b8db83834df23cfe21ed8cd01d))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.48 ([#4512](https://github.com/Arize-ai/openinference/issues/4512)) ([59465ac](https://github.com/Arize-ai/openinference/commit/59465ac9ba9a67bcea97eed490985a8fd8912bad))
+
 ## [1.1.10](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-google-adk-v1.1.9...python-openinference-instrumentation-google-adk-v1.1.10) (2026-12-03)
 
 

@@ -22,6 +22,7 @@ from typing import Any, Optional
 
 import anthropic
 from github_app import GitHubAppToken
+from pr_input import raise_on_checkout_error
 
 FACTORY_DIR = Path(__file__).resolve().parent
 LOCK_FILE_PATH = FACTORY_DIR / "claude-lock.json"
@@ -47,12 +48,8 @@ WORKFLOW_LOGIN = "github-actions[bot]"
 # follow the issue-triage skill's "Never label when" list for good-agent-issue.
 NOT_READY_LABELS = {
     "needs information": "it is labeled `needs information`",
-    "size:L": "it is labeled `size:L`; split it into smaller issues first",
-    "size:XL": "it is labeled `size:XL`; split it into smaller issues first",
-    "size:XXL": "it is labeled `size:XXL`; split it into smaller issues first",
     "blocked": "it is labeled `blocked`",
     "cannot reproduce": "maintainers could not reproduce it",
-    "security": "security fixes don't go through public factory PRs",
     "wontfix": "it is labeled `wontfix`",
     "duplicate": "it is labeled `duplicate`",
     "invalid": "it is labeled `invalid`",
@@ -116,20 +113,6 @@ def run_gh(*args: str, token: Optional[str] = None, input_text: Optional[str] = 
         ["gh", *args], capture_output=True, text=True, check=True, env=env, input=input_text
     )
     return completed_process.stdout
-
-
-def format_mention(*, login: Optional[str]) -> str:
-    """Return a line that names `login`, or "" when there is nobody to alert.
-
-    GitHub notifies someone only when a comment names them, and a factory comment is often
-    the only word whoever asked for the run gets, so every comment a lane posts ends with
-    this. A bot account is never notified, which covers both WORKFLOW_LOGIN and the
-    factory's own app, so those get no line. The line goes last, so each comment still
-    opens with "The factory".
-    """
-    if not login or login.endswith("[bot]"):
-        return ""
-    return f"\n\ncc @{login}"
 
 
 def comment_on_issue(*, issue_number: int, body: str, token: Optional[str]) -> None:
@@ -466,6 +449,25 @@ def read_latest_idle_event(*, client: anthropic.Anthropic, session_id: str) -> O
     return None
 
 
+def read_completion_text(*, client: anthropic.Anthropic, session_id: str, completed_at: str) -> str:
+    """Return the text of the session's final message, if the agent sent the last one."""
+    latest = next(
+        iter(
+            client.beta.sessions.events.list(
+                session_id,
+                types=["agent.message", "user.message"],
+                order="desc",
+                limit=1,
+                created_at_lte=completed_at,
+            )
+        ),
+        None,
+    )
+    if latest is None or latest.type != "agent.message":
+        return ""
+    return "\n".join(block.text for block in latest.content if block.type == "text").strip()
+
+
 def wait_for_session(
     *,
     client: anthropic.Anthropic,
@@ -473,14 +475,18 @@ def wait_for_session(
     session_id: str,
     previous_idle_event_id: Optional[str],
     deadline: float,
+    pinned_checkout: bool = False,
 ) -> tuple[Optional[Any], Optional[Any]]:
     """Wait until the session is idle after `previous_idle_event_id` with its outcome graded.
 
-    Keeps the session's GitHub token current while it works. Returns the session and its
-    latest idle event, or (None, None) at the deadline.
+    Keeps the session's GitHub token current while it works. With `pinned_checkout`, interrupts
+    the session and raises if its repository mount failed, so it never works on another commit.
+    Returns the session and its latest idle event, or (None, None) at the deadline.
     """
     while time.monotonic() < deadline:
         app_token.refresh()
+        if pinned_checkout:
+            raise_on_checkout_error(client=client, session_id=session_id)
         session = client.beta.sessions.retrieve(session_id)
         if session.status == "terminated":
             return session, None
@@ -836,10 +842,7 @@ def run_start(*, args: argparse.Namespace) -> None:
     if admission_problem is not None:
         comment_on_issue(
             issue_number=args.issue,
-            body=(
-                f"The factory skipped this issue: {admission_problem}."
-                f"{format_mention(login=requester_login)}"
-            ),
+            body=f"The factory skipped this issue: {admission_problem}.",
             token=app_token.refresh(),
         )
         remove_factory_label(issue_number=args.issue, token=app_token.refresh())
@@ -869,14 +872,12 @@ def run_start(*, args: argparse.Namespace) -> None:
             f"The factory is running the **{lane}** lane for this issue "
             f"(session {format_session_link(session_id=session_id)}). "
             f"{label_note if needs_bug_label else ''}It reports back here when the session ends."
-            f"{format_mention(login=requester_login)}"
         ),
         token=app_token.refresh(),
     )
     write_github_outputs(
         started="true",
         lane=lane,
-        requested_by=requester_login,
         session_id=session_id,
         status_comment_id=str(status_comment_id),
     )
@@ -914,7 +915,7 @@ def run_watch(*, args: argparse.Namespace) -> None:
             report_on_status_comment(
                 number=args.issue,
                 comment_id=args.status_comment_id,
-                body=report + format_mention(login=args.requested_by),
+                body=report,
                 token=report_token,
                 notify=True,
             )
@@ -944,9 +945,6 @@ def main() -> None:
     watch_parser = subparsers.add_parser("watch", help="Follow a session to a reviewable PR")
     watch_parser.add_argument("--session-id", required=True)
     watch_parser.add_argument("--lane", required=True)
-    watch_parser.add_argument(
-        "--requested-by", default="", help="Login the run answers to, named in the report"
-    )
     watch_parser.add_argument(
         "--status-comment-id", type=int, help="The start step's comment, edited into the report"
     )

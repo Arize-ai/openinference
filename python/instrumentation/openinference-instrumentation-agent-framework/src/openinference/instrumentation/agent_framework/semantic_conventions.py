@@ -39,6 +39,16 @@ RESPONSE_ID = "gen_ai.response.id"
 # Usage attributes
 INPUT_TOKENS = "gen_ai.usage.input_tokens"
 OUTPUT_TOKENS = "gen_ai.usage.output_tokens"
+CACHE_READ_INPUT_TOKENS = "gen_ai.usage.cache_read.input_tokens"
+CACHE_CREATION_INPUT_TOKENS = "gen_ai.usage.cache_creation.input_tokens"
+REASONING_OUTPUT_TOKENS = "gen_ai.usage.reasoning.output_tokens"
+
+# GenAI usage detail -> OpenInference token count detail
+TOKEN_DETAILS = (
+    (CACHE_READ_INPUT_TOKENS, SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ),
+    (CACHE_CREATION_INPUT_TOKENS, SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE),
+    (REASONING_OUTPUT_TOKENS, SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING),
+)
 
 # Tool attributes
 TOOL_CALL_ID = "gen_ai.tool.call.id"
@@ -357,6 +367,10 @@ def _extract_token_usage(attrs: Dict[str, Any]) -> Iterator[Tuple[str, Any]]:
         yield "llm.token_count.completion", output_tokens
     if input_tokens is not None and output_tokens is not None:
         yield "llm.token_count.total", input_tokens + output_tokens
+    for genai_key, openinference_key in TOKEN_DETAILS:
+        count = attrs.get(genai_key)
+        if count is not None:
+            yield openinference_key, count
 
 
 def _extract_llm_agent_attributes(
