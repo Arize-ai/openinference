@@ -1378,6 +1378,7 @@ def test_completion_tool_flow_with_input_thinking_blocks(
 
     assert attributes.pop(f"{prefix}.2.{MessageAttributes.MESSAGE_ROLE}") == "tool"
     assert attributes.pop(f"{prefix}.2.{MessageAttributes.MESSAGE_CONTENT}") == "22C and sunny"
+    assert attributes.pop(f"{prefix}.2.{MessageAttributes.MESSAGE_TOOL_CALL_ID}") == "call_abc123"
 
     out_prefix = SpanAttributes.LLM_OUTPUT_MESSAGES
     assert attributes.pop(f"{out_prefix}.0.{MessageAttributes.MESSAGE_ROLE}") == "assistant"
@@ -1507,6 +1508,121 @@ def test_completion_gemini_tool_call_id_thought_signature(
         attributes.pop(f"{tool_call_prefix}.{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}")
         == '{"location": "New York"}'
     )
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_completion_records_tool_call_id_on_tool_messages(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+    is_async: bool,
+) -> None:
+    """Each tool result keeps the id of the call it answers, so parallel results stay
+    matched to their calls. A Gemini id carrying a thought signature is split the same
+    way as the assistant's tool call id."""
+    in_memory_span_exporter.clear()
+
+    input_messages: List[Dict[str, Any]] = [
+        {"role": "user", "content": "Weather in Paris and Rome?"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_paris",
+                    "type": "function",
+                    "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'},
+                },
+                {
+                    "id": "call_rome__thought__CiQBsig",
+                    "type": "function",
+                    "function": {"name": "get_weather", "arguments": '{"city": "Rome"}'},
+                },
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_paris", "content": "18C"},
+        {"role": "tool", "tool_call_id": "call_rome__thought__CiQBsig", "content": "24C"},
+    ]
+    if is_async:
+        await litellm.acompletion(
+            model="gpt-4o-mini", messages=input_messages, mock_response="18C and 24C."
+        )
+    else:
+        litellm.completion(
+            model="gpt-4o-mini", messages=input_messages, mock_response="18C and 24C."
+        )
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.name == ("acompletion" if is_async else "completion")
+    assert span.status.status_code == StatusCode.OK
+    attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
+    _assert_no_message_content_id(attributes)
+
+    assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
+    assert attributes.pop(SpanAttributes.LLM_MODEL_NAME) == "gpt-4o-mini"
+    assert attributes.pop(SpanAttributes.LLM_FINISH_REASON) == "stop"
+    assert attributes.pop(SpanAttributes.LLM_PROVIDER) == "openai"
+    assert attributes.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS) == safe_json_dumps(
+        {"model": "gpt-4o-mini", "mock_response": "18C and 24C."}
+    )
+    assert attributes.pop(SpanAttributes.INPUT_VALUE) == safe_json_dumps(
+        {"messages": input_messages}
+    )
+    assert attributes.pop(SpanAttributes.INPUT_MIME_TYPE) == "application/json"
+    assert attributes.pop(SpanAttributes.OUTPUT_VALUE) == "18C and 24C."
+
+    prefix = SpanAttributes.LLM_INPUT_MESSAGES
+    # Messages that answer no tool call get no tool call id, so these pops leave none behind.
+    assert attributes.pop(f"{prefix}.0.{MessageAttributes.MESSAGE_ROLE}") == "user"
+    assert (
+        attributes.pop(f"{prefix}.0.{MessageAttributes.MESSAGE_CONTENT}")
+        == "Weather in Paris and Rome?"
+    )
+
+    # The assistant has no content and no reasoning, so only its tool calls are recorded.
+    assert attributes.pop(f"{prefix}.1.{MessageAttributes.MESSAGE_ROLE}") == "assistant"
+    paris_call = f"{prefix}.1.{MessageAttributes.MESSAGE_TOOL_CALLS}.0"
+    assert attributes.pop(f"{paris_call}.{ToolCallAttributes.TOOL_CALL_ID}") == "call_paris"
+    assert (
+        attributes.pop(f"{paris_call}.{ToolCallAttributes.TOOL_CALL_FUNCTION_NAME}")
+        == "get_weather"
+    )
+    assert (
+        attributes.pop(f"{paris_call}.{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}")
+        == '{"city": "Paris"}'
+    )
+    rome_call = f"{prefix}.1.{MessageAttributes.MESSAGE_TOOL_CALLS}.1"
+    assert attributes.pop(f"{rome_call}.{ToolCallAttributes.TOOL_CALL_ID}") == "call_rome"
+    assert (
+        attributes.pop(f"{rome_call}.{ToolCallAttributes.TOOL_CALL_REASONING_SIGNATURE}")
+        == "CiQBsig"
+    )
+    assert (
+        attributes.pop(f"{rome_call}.{ToolCallAttributes.TOOL_CALL_FUNCTION_NAME}") == "get_weather"
+    )
+    assert (
+        attributes.pop(f"{rome_call}.{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}")
+        == '{"city": "Rome"}'
+    )
+
+    # Each tool result carries the id of the call it answers, split the same way.
+    assert attributes.pop(f"{prefix}.2.{MessageAttributes.MESSAGE_ROLE}") == "tool"
+    assert attributes.pop(f"{prefix}.2.{MessageAttributes.MESSAGE_TOOL_CALL_ID}") == "call_paris"
+    assert attributes.pop(f"{prefix}.2.{MessageAttributes.MESSAGE_CONTENT}") == "18C"
+    assert attributes.pop(f"{prefix}.3.{MessageAttributes.MESSAGE_ROLE}") == "tool"
+    assert attributes.pop(f"{prefix}.3.{MessageAttributes.MESSAGE_TOOL_CALL_ID}") == "call_rome"
+    assert attributes.pop(f"{prefix}.3.{MessageAttributes.MESSAGE_CONTENT}") == "24C"
+
+    out_prefix = SpanAttributes.LLM_OUTPUT_MESSAGES
+    assert attributes.pop(f"{out_prefix}.0.{MessageAttributes.MESSAGE_ROLE}") == "assistant"
+    assert attributes.pop(f"{out_prefix}.0.{MessageAttributes.MESSAGE_CONTENT}") == "18C and 24C."
+
+    assert attributes.pop(SpanAttributes.LLM_TOKEN_COUNT_PROMPT) == 10
+    assert attributes.pop(SpanAttributes.LLM_TOKEN_COUNT_COMPLETION) == 20
+    assert attributes.pop(SpanAttributes.LLM_TOKEN_COUNT_TOTAL) == 30
+    assert cast(float, attributes.pop(SpanAttributes.LLM_COST_TOTAL)) > 0
+    assert attributes == {}
 
 
 def _make_reasoning_stream_chunks() -> List[Any]:
