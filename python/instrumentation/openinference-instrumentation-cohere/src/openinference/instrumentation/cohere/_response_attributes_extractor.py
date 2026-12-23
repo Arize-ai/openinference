@@ -16,6 +16,7 @@ from openinference.instrumentation.cohere._request_attributes_extractor import (
 from openinference.semconv.trace import (
     EmbeddingAttributes,
     MessageAttributes,
+    MessageContentAttributes,
     SpanAttributes,
     ToolCallAttributes,
 )
@@ -123,8 +124,7 @@ class _ResponseAttributesExtractor:
         if role := getattr(message, "role", None):
             yield MessageAttributes.MESSAGE_ROLE, role
         if (content := getattr(message, "content", None)) is not None:
-            if text := _content_text(content):
-                yield MessageAttributes.MESSAGE_CONTENT, text
+            yield from _get_attributes_from_content(content)
         if (tool_calls := getattr(message, "tool_calls", None)) and isinstance(
             tool_calls, Iterable
         ):
@@ -172,6 +172,33 @@ class _ResponseAttributesExtractor:
         # Prompt tokens served from Cohere's inference cache (a float in the SDK).
         if (cached_tokens := getattr(usage, "cached_tokens", None)) is not None:
             yield SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ, int(cached_tokens)
+
+
+def _get_attributes_from_content(content: Any) -> Iterator[Tuple[str, AttributeValue]]:
+    """Yield the content of an assistant message.
+
+    Reasoning models return ``thinking`` blocks ahead of the ``text`` block. When one
+    is present, the blocks are emitted as ordered reasoning and text content items;
+    otherwise the plain ``message.content`` form is kept.
+    """
+    if not isinstance(content, list) or not any(
+        _get_attribute(item, "thinking") for item in content
+    ):
+        if text := _content_text(content):
+            yield MessageAttributes.MESSAGE_CONTENT, text
+        return
+    index = 0
+    for item in content:
+        if thinking := _get_attribute(item, "thinking"):
+            content_type, text = "reasoning", thinking
+        elif text := _get_attribute(item, "text"):
+            content_type = "text"
+        else:
+            continue
+        prefix = f"{MessageAttributes.MESSAGE_CONTENTS}.{index}"
+        yield f"{prefix}.{MessageContentAttributes.MESSAGE_CONTENT_TYPE}", content_type
+        yield f"{prefix}.{MessageContentAttributes.MESSAGE_CONTENT_TEXT}", text
+        index += 1
 
 
 def _content_text(content: Any) -> str:

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Sequence, cast
 
 import cohere
+import httpx
 import pytest
 from cohere.core.request_options import RequestOptions
 from cohere.types import (
@@ -50,6 +51,7 @@ from openinference.semconv.trace import (
     DocumentAttributes,
     EmbeddingAttributes,
     MessageAttributes,
+    MessageContentAttributes,
     OpenInferenceSpanKindValues,
     RerankerAttributes,
     SpanAttributes,
@@ -760,6 +762,325 @@ def test_chat_stream_records_cached_prompt_tokens(
     attrs = dict(span.attributes or {})
     assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 26
     assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] == 16
+
+
+_REASONING_USAGE = {
+    "billed_units": {"input_tokens": 12, "output_tokens": 40},
+    "tokens": {"input_tokens": 20, "output_tokens": 45},
+}
+_REASONING_STREAM_EVENTS: List[Dict[str, Any]] = [
+    {"id": "c-2", "type": "message-start", "delta": {"message": {"role": "assistant"}}},
+    {
+        "type": "content-start",
+        "index": 0,
+        "delta": {"message": {"content": {"type": "thinking", "thinking": ""}}},
+    },
+    {
+        "type": "content-delta",
+        "index": 0,
+        "delta": {"message": {"content": {"thinking": "The user asks for 2 + 2. "}}},
+    },
+    {
+        "type": "content-delta",
+        "index": 0,
+        "delta": {"message": {"content": {"thinking": "That is 4."}}},
+    },
+    {"type": "content-end", "index": 0},
+    {
+        "type": "content-start",
+        "index": 1,
+        "delta": {"message": {"content": {"type": "text", "text": ""}}},
+    },
+    {"type": "content-delta", "index": 1, "delta": {"message": {"content": {"text": "2 + 2 "}}}},
+    {"type": "content-delta", "index": 1, "delta": {"message": {"content": {"text": "is 4."}}}},
+    {"type": "content-end", "index": 1},
+    {
+        "type": "message-end",
+        "delta": {"finish_reason": "COMPLETE", "usage": _REASONING_USAGE},
+    },
+]
+
+
+_REASONING_RESPONSE: Dict[str, Any] = {
+    "id": "c-2",
+    "finish_reason": "COMPLETE",
+    "message": {
+        "role": "assistant",
+        "content": [
+            {"type": "thinking", "thinking": "The user asks for 2 + 2. That is 4."},
+            {"type": "text", "text": "2 + 2 is 4."},
+        ],
+    },
+    "usage": _REASONING_USAGE,
+}
+
+
+def _reasoning_client(
+    stream_events: Sequence[Dict[str, Any]] = _REASONING_STREAM_EVENTS,
+) -> "cohere.ClientV2":
+    """A real client whose transport answers the way a reasoning model does.
+
+    Reasoning models (thinking is on by default) return a `thinking` block ahead of
+    the `text` block, and stream it as `content-delta` events carrying `thinking`.
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content).get("stream"):
+            body = "".join(
+                f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in stream_events
+            )
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=body.encode()
+            )
+        return httpx.Response(200, json=_REASONING_RESPONSE)
+
+    return cohere.ClientV2(
+        api_key="fake-key",
+        httpx_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+
+_REASONING_MODEL = "command-a-reasoning-08-2025"
+_OUTPUT_MESSAGE = f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0"
+_OUTPUT_CONTENTS = f"{_OUTPUT_MESSAGE}.{MessageAttributes.MESSAGE_CONTENTS}"
+
+
+def _pop_request_attributes(attrs: Dict[str, Any], question: str) -> None:
+    """Pop what every reasoning chat span records about the request."""
+    assert (
+        attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.LLM.value
+    )
+    assert attrs.pop(SpanAttributes.LLM_PROVIDER) == "cohere"
+    assert attrs.pop(SpanAttributes.LLM_SYSTEM) == "cohere"
+    assert attrs.pop(SpanAttributes.LLM_MODEL_NAME) == _REASONING_MODEL
+    # Only the model and messages were passed, so there are no parameters to record.
+    # chat_stream is its own method, so no `stream` argument shows up either.
+    assert json.loads(str(attrs.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS))) == {}
+    assert attrs.pop(SpanAttributes.INPUT_MIME_TYPE) == "application/json"
+    assert json.loads(str(attrs.pop(SpanAttributes.INPUT_VALUE))) == {
+        "model": _REASONING_MODEL,
+        "messages": [{"role": "user", "content": question}],
+    }
+    input_message = f"{SpanAttributes.LLM_INPUT_MESSAGES}.0"
+    assert attrs.pop(f"{input_message}.{MessageAttributes.MESSAGE_ROLE}") == "user"
+    assert attrs.pop(f"{input_message}.{MessageAttributes.MESSAGE_CONTENT}") == question
+    # Usage reports both `tokens` and `billed_units`; the counts come from `tokens`.
+    assert attrs.pop(SpanAttributes.LLM_TOKEN_COUNT_PROMPT) == 20
+    assert attrs.pop(SpanAttributes.LLM_TOKEN_COUNT_COMPLETION) == 45
+    assert attrs.pop(SpanAttributes.LLM_TOKEN_COUNT_TOTAL) == 65
+
+
+def _pop_reasoning_then_text(attrs: Dict[str, Any]) -> None:
+    assert attrs.pop(f"{_OUTPUT_MESSAGE}.{MessageAttributes.MESSAGE_ROLE}") == "assistant"
+    assert (
+        attrs.pop(f"{_OUTPUT_CONTENTS}.0.{MessageContentAttributes.MESSAGE_CONTENT_TYPE}")
+        == "reasoning"
+    )
+    assert (
+        attrs.pop(f"{_OUTPUT_CONTENTS}.0.{MessageContentAttributes.MESSAGE_CONTENT_TEXT}")
+        == "The user asks for 2 + 2. That is 4."
+    )
+    assert (
+        attrs.pop(f"{_OUTPUT_CONTENTS}.1.{MessageContentAttributes.MESSAGE_CONTENT_TYPE}") == "text"
+    )
+    assert (
+        attrs.pop(f"{_OUTPUT_CONTENTS}.1.{MessageContentAttributes.MESSAGE_CONTENT_TEXT}")
+        == "2 + 2 is 4."
+    )
+    # The answer is not also recorded as plain content beside the ordered items; the
+    # caller's `assert not attrs` catches it if it is.
+
+
+def test_chat_records_thinking_as_reasoning_content(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    response = _reasoning_client().chat(
+        model=_REASONING_MODEL,
+        messages=[_user_message("What is 2 + 2?")],
+    )
+    assert [item.type for item in response.message.content or []] == ["thinking", "text"]
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert span.name == "ClientV2.chat"
+    _pop_request_attributes(attrs, "What is 2 + 2?")
+    _pop_reasoning_then_text(attrs)
+    assert attrs.pop(SpanAttributes.LLM_FINISH_REASON) == "COMPLETE"
+    assert attrs.pop(SpanAttributes.OUTPUT_MIME_TYPE) == "application/json"
+    assert json.loads(str(attrs.pop(SpanAttributes.OUTPUT_VALUE))) == _REASONING_RESPONSE
+    assert not attrs
+
+
+def test_chat_stream_records_thinking_as_reasoning_content(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    events = list(
+        _reasoning_client().chat_stream(
+            model=_REASONING_MODEL,
+            messages=[_user_message("What is 2 + 2?")],
+        )
+    )
+    assert len(events) == len(_REASONING_STREAM_EVENTS)
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert span.name == "ClientV2.chat_stream"
+    _pop_request_attributes(attrs, "What is 2 + 2?")
+    _pop_reasoning_then_text(attrs)
+    assert attrs.pop(SpanAttributes.LLM_FINISH_REASON) == "COMPLETE"
+    assert attrs.pop(SpanAttributes.OUTPUT_MIME_TYPE) == "application/json"
+    assert json.loads(str(attrs.pop(SpanAttributes.OUTPUT_VALUE))) == {
+        "role": "assistant",
+        "content": [
+            {"type": "thinking", "thinking": "The user asks for 2 + 2. That is 4."},
+            {"type": "text", "text": "2 + 2 is 4."},
+        ],
+    }
+    assert not attrs
+
+
+def test_chat_stream_records_thinking_before_tool_calls(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """A reasoning model that answers with a tool call streams thinking and no text block."""
+    stream_events: List[Dict[str, Any]] = [
+        *_REASONING_STREAM_EVENTS[:5],
+        {
+            "type": "tool-plan-delta",
+            "delta": {"message": {"tool_plan": "I will look up the weather."}},
+        },
+        {
+            "type": "tool-call-start",
+            "index": 0,
+            "delta": {
+                "message": {
+                    "tool_calls": {
+                        "id": "call-1",
+                        "type": "function",
+                        "function": {"name": "get_current_weather", "arguments": ""},
+                    }
+                }
+            },
+        },
+        {
+            "type": "tool-call-delta",
+            "index": 0,
+            "delta": {"message": {"tool_calls": {"function": {"arguments": '{"city": "Paris"}'}}}},
+        },
+        {"type": "tool-call-end", "index": 0},
+        {
+            "type": "message-end",
+            "delta": {"finish_reason": "TOOL_CALL", "usage": _REASONING_USAGE},
+        },
+    ]
+    events = list(
+        _reasoning_client(stream_events).chat_stream(
+            model=_REASONING_MODEL,
+            messages=[_user_message("What is the weather in Paris?")],
+        )
+    )
+    assert len(events) == len(stream_events)
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert span.name == "ClientV2.chat_stream"
+    _pop_request_attributes(attrs, "What is the weather in Paris?")
+    assert attrs.pop(f"{_OUTPUT_MESSAGE}.{MessageAttributes.MESSAGE_ROLE}") == "assistant"
+    assert (
+        attrs.pop(f"{_OUTPUT_CONTENTS}.0.{MessageContentAttributes.MESSAGE_CONTENT_TYPE}")
+        == "reasoning"
+    )
+    assert (
+        attrs.pop(f"{_OUTPUT_CONTENTS}.0.{MessageContentAttributes.MESSAGE_CONTENT_TEXT}")
+        == "The user asks for 2 + 2. That is 4."
+    )
+    tool_call = f"{_OUTPUT_MESSAGE}.{MessageAttributes.MESSAGE_TOOL_CALLS}.0"
+    assert attrs.pop(f"{tool_call}.{ToolCallAttributes.TOOL_CALL_ID}") == "call-1"
+    assert (
+        attrs.pop(f"{tool_call}.{ToolCallAttributes.TOOL_CALL_FUNCTION_NAME}")
+        == "get_current_weather"
+    )
+    assert (
+        attrs.pop(f"{tool_call}.{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}")
+        == '{"city": "Paris"}'
+    )
+    assert attrs.pop(SpanAttributes.LLM_FINISH_REASON) == "TOOL_CALL"
+    assert attrs.pop(SpanAttributes.OUTPUT_MIME_TYPE) == "application/json"
+    assert json.loads(str(attrs.pop(SpanAttributes.OUTPUT_VALUE))) == {
+        "role": "assistant",
+        "content": [{"type": "thinking", "thinking": "The user asks for 2 + 2. That is 4."}],
+        "tool_plan": "I will look up the weather.",
+        "tool_calls": [
+            {
+                "id": "call-1",
+                "type": "function",
+                "function": {"name": "get_current_weather", "arguments": '{"city": "Paris"}'},
+            }
+        ],
+    }
+    assert not attrs
+
+
+@pytest.mark.parametrize("method", ["chat", "chat_stream"])
+def test_trace_config_hide_output_text_masks_reasoning_content(
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    method: str,
+) -> None:
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    CohereInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
+        tracer_provider=tracer_provider,
+        config=TraceConfig(hide_output_text=True),
+    )
+
+    result = getattr(_reasoning_client(), method)(
+        model=_REASONING_MODEL,
+        messages=[_user_message("What is 2 + 2?")],
+    )
+    if method == "chat_stream":
+        list(result)
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    output_messages = {
+        key: value
+        for key, value in attrs.items()
+        if key.startswith(SpanAttributes.LLM_OUTPUT_MESSAGES)
+    }
+    # Each item keeps its type, so the reasoning and the answer stay apart, but both texts
+    # are redacted.
+    assert output_messages == {
+        f"{_OUTPUT_MESSAGE}.{MessageAttributes.MESSAGE_ROLE}": "assistant",
+        f"{_OUTPUT_CONTENTS}.0.{MessageContentAttributes.MESSAGE_CONTENT_TYPE}": "reasoning",
+        f"{_OUTPUT_CONTENTS}.0.{MessageContentAttributes.MESSAGE_CONTENT_TEXT}": REDACTED_VALUE,
+        f"{_OUTPUT_CONTENTS}.1.{MessageContentAttributes.MESSAGE_CONTENT_TYPE}": "text",
+        f"{_OUTPUT_CONTENTS}.1.{MessageContentAttributes.MESSAGE_CONTENT_TEXT}": REDACTED_VALUE,
+    }
+
+
+@pytest.mark.parametrize("method", ["chat", "chat_stream"])
+def test_trace_config_hide_output_messages_drops_reasoning_content(
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    method: str,
+) -> None:
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    CohereInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
+        tracer_provider=tracer_provider,
+        config=TraceConfig(hide_output_messages=True),
+    )
+
+    result = getattr(_reasoning_client(), method)(
+        model=_REASONING_MODEL,
+        messages=[_user_message("What is 2 + 2?")],
+    )
+    if method == "chat_stream":
+        list(result)
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert attrs[SpanAttributes.OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.LLM.value
+    assert [key for key in attrs if key.startswith(SpanAttributes.LLM_OUTPUT_MESSAGES)] == []
 
 
 def test_chat_stream_span_is_open_until_consumed(
