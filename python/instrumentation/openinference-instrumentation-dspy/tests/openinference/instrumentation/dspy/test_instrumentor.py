@@ -16,7 +16,7 @@ from opentelemetry.util._importlib_metadata import entry_points
 from opentelemetry.util.types import AttributeValue
 from pytest import MonkeyPatch
 
-from openinference.instrumentation import OITracer, using_attributes
+from openinference.instrumentation import OITracer, TraceConfig, suppress_tracing, using_attributes
 from openinference.instrumentation.dspy import (
     LLM_MODEL_NAME,
     LLM_PROVIDER,
@@ -1615,6 +1615,7 @@ def test_dummy_lm_instrumentation(
 def test_uninstrument() -> None:
     from dspy import LM, Adapter, ColBERTv2, Module, Predict, Retrieve, Tool
     from dspy.utils import DummyLM
+    from dspy.utils.parallelizer import ParallelExecutor
 
     assert hasattr(Predict.forward, "__wrapped__")
     assert hasattr(Predict.aforward, "__wrapped__")
@@ -1635,6 +1636,7 @@ def test_uninstrument() -> None:
     assert hasattr(Adapter.acall, "__wrapped__")
     assert hasattr(Tool.__call__, "__wrapped__")
     assert hasattr(Tool.acall, "__wrapped__")
+    assert hasattr(ParallelExecutor.execute, "__wrapped__")
 
     DSPyInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
     assert not hasattr(Predict.forward, "__wrapped__")
@@ -1655,6 +1657,107 @@ def test_uninstrument() -> None:
     assert not hasattr(Adapter.acall, "__wrapped__")
     assert not hasattr(Tool.__call__, "__wrapped__")
     assert not hasattr(Tool.acall, "__wrapped__")
+    assert not hasattr(ParallelExecutor.execute, "__wrapped__")
+
+
+@pytest.mark.parametrize("mode", ["batch", "parallel", "evaluate", "keyword_execute"])
+def test_parallel_execution_propagates_trace_and_context_attributes(
+    mode: str,
+    tracer_provider: trace_api.TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    from dspy.utils import DummyLM
+    from dspy.utils.parallelizer import ParallelExecutor
+
+    lm = DummyLM([{"answer": "paris"}, {"answer": "tokyo"}])
+    predict = dspy.Predict("question -> answer")
+    examples = [
+        dspy.Example(question="capital of france?", answer="paris").with_inputs("question"),
+        dspy.Example(question="capital of japan?", answer="tokyo").with_inputs("question"),
+    ]
+    oi_tracer = OITracer(tracer_provider.get_tracer(__name__), config=TraceConfig())
+
+    with (
+        dspy.context(lm=lm),
+        using_attributes(
+            session_id="session-parallel",
+            user_id="user-parallel",
+            metadata={"mode": mode},
+            tags=["parallel-test"],
+        ),
+        oi_tracer.start_as_current_span("parallel-root"),
+    ):
+        if mode == "batch":
+            results = predict.batch(examples, num_threads=2, disable_progress_bar=True)
+            assert len(results) == 2
+        elif mode == "parallel":
+            runner = dspy.Parallel(num_threads=2, disable_progress_bar=True)
+            results = runner([(predict, example) for example in examples])
+            assert len(results) == 2
+        elif mode == "evaluate":
+            evaluator = dspy.Evaluate(
+                devset=examples,
+                metric=lambda ex, pred, trace=None: bool(pred.answer),
+                num_threads=2,
+                display_progress=False,
+            )
+            evaluator(predict)
+        else:
+            executor = ParallelExecutor(num_threads=2, disable_progress_bar=True)
+            results = executor.execute(
+                function=lambda example: predict(**example.inputs()),
+                data=examples,
+            )
+            assert len(results) == 2
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    root_spans = [span for span in spans if span.parent is None]
+    assert [span.name for span in root_spans] == ["parallel-root"]
+    root_span = root_spans[0]
+    assert {span.context.trace_id for span in spans} == {root_span.context.trace_id}
+
+    predict_spans = [span for span in spans if span.name == "Predict.forward"]
+    assert len(predict_spans) == 2
+    seen_questions = set()
+    for span in predict_spans:
+        assert span.parent is not None
+        assert span.parent.span_id == root_span.context.span_id
+        attributes = _span_attributes(span)
+        assert attributes.pop(OPENINFERENCE_SPAN_KIND) == CHAIN
+        assert attributes.pop(INPUT_MIME_TYPE) == JSON
+        input_payload = json.loads(cast(str, attributes.pop(INPUT_VALUE)))
+        seen_questions.add(input_payload["question"])
+        assert attributes.pop(OUTPUT_MIME_TYPE) == JSON
+        output_payload = json.loads(cast(str, attributes.pop(OUTPUT_VALUE)))
+        assert output_payload["answer"] in {"paris", "tokyo"}
+        assert attributes.pop(SESSION_ID) == "session-parallel"
+        assert attributes.pop(USER_ID) == "user-parallel"
+        assert json.loads(cast(str, attributes.pop(METADATA))) == {"mode": mode}
+        assert attributes.pop(TAG_TAGS) == ("parallel-test",)
+        assert not attributes
+    assert seen_questions == {"capital of france?", "capital of japan?"}
+
+    for span in spans:
+        attributes = _span_attributes(span)
+        assert attributes.get(SESSION_ID) == "session-parallel"
+        assert attributes.get(USER_ID) == "user-parallel"
+
+
+def test_parallel_execution_respects_suppress_tracing(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    from dspy.utils import DummyLM
+
+    lm = DummyLM([{"answer": "paris"}, {"answer": "tokyo"}])
+    predict = dspy.Predict("question -> answer")
+    examples = [
+        dspy.Example(question="q1").with_inputs("question"),
+        dspy.Example(question="q2").with_inputs("question"),
+    ]
+    with dspy.context(lm=lm), suppress_tracing():
+        results = predict.batch(examples, num_threads=2, disable_progress_bar=True)
+    assert len(results) == 2
+    assert in_memory_span_exporter.get_finished_spans() == ()
 
 
 CHAIN = OpenInferenceSpanKindValues.CHAIN.value
