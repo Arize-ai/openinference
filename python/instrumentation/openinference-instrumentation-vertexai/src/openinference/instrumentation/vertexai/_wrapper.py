@@ -130,8 +130,11 @@ class _Wrapper:
         span = self._tracer.start_span(name=span_name, attributes=attributes)
         span.set_attribute(OPENINFERENCE_SPAN_KIND, LLM)
         if isinstance(request, proto.Message):
-            span.set_attribute(INPUT_VALUE, safe_json_dumps(request.__class__.to_dict(request)))
-            span.set_attribute(INPUT_MIME_TYPE, JSON)
+            try:
+                span.set_attribute(INPUT_VALUE, safe_json_dumps(request.__class__.to_dict(request)))
+                span.set_attribute(INPUT_MIME_TYPE, JSON)
+            except Exception as exc:
+                logger.exception(str(exc))
         else:
             span.set_attribute(INPUT_VALUE, str(request))
         try:
@@ -308,8 +311,11 @@ def _finish(span: Span, result: Any, *, set_ok_status: bool = True) -> None:
         span.end()
         return
     if isinstance(result, proto.Message):
-        span.set_attribute(OUTPUT_VALUE, safe_json_dumps(result.__class__.to_dict(result)))
-        span.set_attribute(OUTPUT_MIME_TYPE, JSON)
+        try:
+            span.set_attribute(OUTPUT_VALUE, safe_json_dumps(result.__class__.to_dict(result)))
+            span.set_attribute(OUTPUT_MIME_TYPE, JSON)
+        except Exception as exc:
+            logger.exception(str(exc))
     elif result is not None:
         span.set_attribute(OUTPUT_VALUE, str(result))
     try:
