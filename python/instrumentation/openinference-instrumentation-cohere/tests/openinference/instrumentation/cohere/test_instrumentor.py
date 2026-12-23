@@ -801,6 +801,20 @@ _REASONING_STREAM_EVENTS: List[Dict[str, Any]] = [
 ]
 
 
+_REASONING_RESPONSE: Dict[str, Any] = {
+    "id": "c-2",
+    "finish_reason": "COMPLETE",
+    "message": {
+        "role": "assistant",
+        "content": [
+            {"type": "thinking", "thinking": "The user asks for 2 + 2. That is 4."},
+            {"type": "text", "text": "2 + 2 is 4."},
+        ],
+    },
+    "usage": _REASONING_USAGE,
+}
+
+
 def _reasoning_client(
     stream_events: Sequence[Dict[str, Any]] = _REASONING_STREAM_EVENTS,
 ) -> "cohere.ClientV2":
@@ -818,21 +832,7 @@ def _reasoning_client(
             return httpx.Response(
                 200, headers={"content-type": "text/event-stream"}, content=body.encode()
             )
-        return httpx.Response(
-            200,
-            json={
-                "id": "c-2",
-                "finish_reason": "COMPLETE",
-                "message": {
-                    "role": "assistant",
-                    "content": [
-                        {"type": "thinking", "thinking": "The user asks for 2 + 2. That is 4."},
-                        {"type": "text", "text": "2 + 2 is 4."},
-                    ],
-                },
-                "usage": _REASONING_USAGE,
-            },
-        )
+        return httpx.Response(200, json=_REASONING_RESPONSE)
 
     return cohere.ClientV2(
         api_key="fake-key",
@@ -840,26 +840,62 @@ def _reasoning_client(
     )
 
 
-def _assert_reasoning_then_text(attrs: Dict[str, Any]) -> None:
-    message = f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0"
-    assert attrs[f"{message}.{MessageAttributes.MESSAGE_ROLE}"] == "assistant"
-    contents = f"{message}.{MessageAttributes.MESSAGE_CONTENTS}"
-    assert attrs[f"{contents}.0.{MessageContentAttributes.MESSAGE_CONTENT_TYPE}"] == "reasoning"
+_REASONING_MODEL = "command-a-reasoning-08-2025"
+_OUTPUT_MESSAGE = f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0"
+_OUTPUT_CONTENTS = f"{_OUTPUT_MESSAGE}.{MessageAttributes.MESSAGE_CONTENTS}"
+
+
+def _pop_request_attributes(attrs: Dict[str, Any], question: str) -> None:
+    """Pop what every reasoning chat span records about the request."""
     assert (
-        attrs[f"{contents}.0.{MessageContentAttributes.MESSAGE_CONTENT_TEXT}"]
+        attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.LLM.value
+    )
+    assert attrs.pop(SpanAttributes.LLM_PROVIDER) == "cohere"
+    assert attrs.pop(SpanAttributes.LLM_SYSTEM) == "cohere"
+    assert attrs.pop(SpanAttributes.LLM_MODEL_NAME) == _REASONING_MODEL
+    # Only the model and messages were passed, so there are no parameters to record.
+    # chat_stream is its own method, so no `stream` argument shows up either.
+    assert json.loads(str(attrs.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS))) == {}
+    assert attrs.pop(SpanAttributes.INPUT_MIME_TYPE) == "application/json"
+    assert json.loads(str(attrs.pop(SpanAttributes.INPUT_VALUE))) == {
+        "model": _REASONING_MODEL,
+        "messages": [{"role": "user", "content": question}],
+    }
+    input_message = f"{SpanAttributes.LLM_INPUT_MESSAGES}.0"
+    assert attrs.pop(f"{input_message}.{MessageAttributes.MESSAGE_ROLE}") == "user"
+    assert attrs.pop(f"{input_message}.{MessageAttributes.MESSAGE_CONTENT}") == question
+    # Usage reports both `tokens` and `billed_units`; the counts come from `tokens`.
+    assert attrs.pop(SpanAttributes.LLM_TOKEN_COUNT_PROMPT) == 20
+    assert attrs.pop(SpanAttributes.LLM_TOKEN_COUNT_COMPLETION) == 45
+    assert attrs.pop(SpanAttributes.LLM_TOKEN_COUNT_TOTAL) == 65
+
+
+def _pop_reasoning_then_text(attrs: Dict[str, Any]) -> None:
+    assert attrs.pop(f"{_OUTPUT_MESSAGE}.{MessageAttributes.MESSAGE_ROLE}") == "assistant"
+    assert (
+        attrs.pop(f"{_OUTPUT_CONTENTS}.0.{MessageContentAttributes.MESSAGE_CONTENT_TYPE}")
+        == "reasoning"
+    )
+    assert (
+        attrs.pop(f"{_OUTPUT_CONTENTS}.0.{MessageContentAttributes.MESSAGE_CONTENT_TEXT}")
         == "The user asks for 2 + 2. That is 4."
     )
-    assert attrs[f"{contents}.1.{MessageContentAttributes.MESSAGE_CONTENT_TYPE}"] == "text"
-    assert attrs[f"{contents}.1.{MessageContentAttributes.MESSAGE_CONTENT_TEXT}"] == "2 + 2 is 4."
-    # The answer is not also recorded as plain content beside the ordered items.
-    assert f"{message}.{MessageAttributes.MESSAGE_CONTENT}" not in attrs
+    assert (
+        attrs.pop(f"{_OUTPUT_CONTENTS}.1.{MessageContentAttributes.MESSAGE_CONTENT_TYPE}") == "text"
+    )
+    assert (
+        attrs.pop(f"{_OUTPUT_CONTENTS}.1.{MessageContentAttributes.MESSAGE_CONTENT_TEXT}")
+        == "2 + 2 is 4."
+    )
+    # The answer is not also recorded as plain content beside the ordered items; the
+    # caller's `assert not attrs` catches it if it is.
 
 
 def test_chat_records_thinking_as_reasoning_content(
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
     response = _reasoning_client().chat(
-        model="command-a-reasoning-08-2025",
+        model=_REASONING_MODEL,
         messages=[_user_message("What is 2 + 2?")],
     )
     assert [item.type for item in response.message.content or []] == ["thinking", "text"]
@@ -867,9 +903,12 @@ def test_chat_records_thinking_as_reasoning_content(
     (span,) = in_memory_span_exporter.get_finished_spans()
     attrs = dict(span.attributes or {})
     assert span.name == "ClientV2.chat"
-    _assert_reasoning_then_text(attrs)
-    assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 20
-    assert attrs[SpanAttributes.LLM_TOKEN_COUNT_COMPLETION] == 45
+    _pop_request_attributes(attrs, "What is 2 + 2?")
+    _pop_reasoning_then_text(attrs)
+    assert attrs.pop(SpanAttributes.LLM_FINISH_REASON) == "COMPLETE"
+    assert attrs.pop(SpanAttributes.OUTPUT_MIME_TYPE) == "application/json"
+    assert json.loads(str(attrs.pop(SpanAttributes.OUTPUT_VALUE))) == _REASONING_RESPONSE
+    assert not attrs
 
 
 def test_chat_stream_records_thinking_as_reasoning_content(
@@ -877,7 +916,7 @@ def test_chat_stream_records_thinking_as_reasoning_content(
 ) -> None:
     events = list(
         _reasoning_client().chat_stream(
-            model="command-a-reasoning-08-2025",
+            model=_REASONING_MODEL,
             messages=[_user_message("What is 2 + 2?")],
         )
     )
@@ -886,18 +925,18 @@ def test_chat_stream_records_thinking_as_reasoning_content(
     (span,) = in_memory_span_exporter.get_finished_spans()
     attrs = dict(span.attributes or {})
     assert span.name == "ClientV2.chat_stream"
-    _assert_reasoning_then_text(attrs)
-    assert attrs[SpanAttributes.LLM_FINISH_REASON] == "COMPLETE"
-    assert attrs[SpanAttributes.OUTPUT_MIME_TYPE] == "application/json"
-    assert json.loads(str(attrs[SpanAttributes.OUTPUT_VALUE])) == {
+    _pop_request_attributes(attrs, "What is 2 + 2?")
+    _pop_reasoning_then_text(attrs)
+    assert attrs.pop(SpanAttributes.LLM_FINISH_REASON) == "COMPLETE"
+    assert attrs.pop(SpanAttributes.OUTPUT_MIME_TYPE) == "application/json"
+    assert json.loads(str(attrs.pop(SpanAttributes.OUTPUT_VALUE))) == {
         "role": "assistant",
         "content": [
             {"type": "thinking", "thinking": "The user asks for 2 + 2. That is 4."},
             {"type": "text", "text": "2 + 2 is 4."},
         ],
     }
-    assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 20
-    assert attrs[SpanAttributes.LLM_TOKEN_COUNT_COMPLETION] == 45
+    assert not attrs
 
 
 def test_chat_stream_records_thinking_before_tool_calls(
@@ -936,7 +975,7 @@ def test_chat_stream_records_thinking_before_tool_calls(
     ]
     events = list(
         _reasoning_client(stream_events).chat_stream(
-            model="command-a-reasoning-08-2025",
+            model=_REASONING_MODEL,
             messages=[_user_message("What is the weather in Paris?")],
         )
     )
@@ -944,22 +983,30 @@ def test_chat_stream_records_thinking_before_tool_calls(
 
     (span,) = in_memory_span_exporter.get_finished_spans()
     attrs = dict(span.attributes or {})
-    message = f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0"
-    contents = f"{message}.{MessageAttributes.MESSAGE_CONTENTS}"
-    assert attrs[f"{contents}.0.{MessageContentAttributes.MESSAGE_CONTENT_TYPE}"] == "reasoning"
+    assert span.name == "ClientV2.chat_stream"
+    _pop_request_attributes(attrs, "What is the weather in Paris?")
+    assert attrs.pop(f"{_OUTPUT_MESSAGE}.{MessageAttributes.MESSAGE_ROLE}") == "assistant"
     assert (
-        attrs[f"{contents}.0.{MessageContentAttributes.MESSAGE_CONTENT_TEXT}"]
+        attrs.pop(f"{_OUTPUT_CONTENTS}.0.{MessageContentAttributes.MESSAGE_CONTENT_TYPE}")
+        == "reasoning"
+    )
+    assert (
+        attrs.pop(f"{_OUTPUT_CONTENTS}.0.{MessageContentAttributes.MESSAGE_CONTENT_TEXT}")
         == "The user asks for 2 + 2. That is 4."
     )
-    assert f"{contents}.1.{MessageContentAttributes.MESSAGE_CONTENT_TYPE}" not in attrs
-    assert f"{message}.{MessageAttributes.MESSAGE_CONTENT}" not in attrs
-    tool_call = f"{message}.{MessageAttributes.MESSAGE_TOOL_CALLS}.0"
-    assert attrs[f"{tool_call}.{ToolCallAttributes.TOOL_CALL_ID}"] == "call-1"
+    tool_call = f"{_OUTPUT_MESSAGE}.{MessageAttributes.MESSAGE_TOOL_CALLS}.0"
+    assert attrs.pop(f"{tool_call}.{ToolCallAttributes.TOOL_CALL_ID}") == "call-1"
     assert (
-        attrs[f"{tool_call}.{ToolCallAttributes.TOOL_CALL_FUNCTION_NAME}"] == "get_current_weather"
+        attrs.pop(f"{tool_call}.{ToolCallAttributes.TOOL_CALL_FUNCTION_NAME}")
+        == "get_current_weather"
     )
-    assert attrs[SpanAttributes.LLM_FINISH_REASON] == "TOOL_CALL"
-    assert json.loads(str(attrs[SpanAttributes.OUTPUT_VALUE])) == {
+    assert (
+        attrs.pop(f"{tool_call}.{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}")
+        == '{"city": "Paris"}'
+    )
+    assert attrs.pop(SpanAttributes.LLM_FINISH_REASON) == "TOOL_CALL"
+    assert attrs.pop(SpanAttributes.OUTPUT_MIME_TYPE) == "application/json"
+    assert json.loads(str(attrs.pop(SpanAttributes.OUTPUT_VALUE))) == {
         "role": "assistant",
         "content": [{"type": "thinking", "thinking": "The user asks for 2 + 2. That is 4."}],
         "tool_plan": "I will look up the weather.",
@@ -971,6 +1018,7 @@ def test_chat_stream_records_thinking_before_tool_calls(
             }
         ],
     }
+    assert not attrs
 
 
 def test_chat_stream_span_is_open_until_consumed(
