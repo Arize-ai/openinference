@@ -60,6 +60,7 @@ from ._capture import _capture_span_context
 from ._spans import OpenInferenceSpan
 from .config import (
     TraceConfig,
+    _is_message_content_part,
     get_current_trace_config,
     mask_without_externalization,
 )
@@ -230,9 +231,17 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
         sampled-out spans, and must not run twice for sampled-in spans
         (the real, uploader-enabled masking happens exactly once in
         ``OpenInferenceSpan.set_attribute`` after the span exists).
+
+        With ``hide_reasoning``, message content parts are left out entirely.
+        The SDK writes the attributes the sampler sees onto the span at start,
+        and whether a part is reasoning can depend on its type being set later,
+        so these parts only reach the span through ``OpenInferenceSpan``, which
+        holds them until ``end()``.
         """
         masked_attributes: Dict[str, Any] = {}
         for key, value in attributes.items():
+            if config.hide_reasoning and _is_message_content_part(key):
+                continue
             masked_value = mask_without_externalization(config, key, value)
             if masked_value is not None:
                 masked_attributes[key] = masked_value
