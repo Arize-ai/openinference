@@ -353,22 +353,54 @@ def test_openlit_message_parts(in_memory_span_exporter: InMemorySpanExporter) ->
 
 
 @pytest.mark.parametrize(
-    "api, tool_call_id, token_counts",
+    "api, tool_call_id, expected",
     [
         pytest.param(
-            "openai-chat", "call_1", {PROMPT: 1200, COMPLETION: 300, CACHE_READ: 1000}, id="openai"
+            "openai-chat",
+            "call_1",
+            {
+                SpanAttributes.LLM_SYSTEM: OpenInferenceLLMSystemValues.OPENAI.value,
+                SpanAttributes.LLM_MODEL_NAME: "gpt-4o-mini",
+                SpanAttributes.LLM_FINISH_REASON: "tool_calls",
+                SpanAttributes.LLM_INVOCATION_PARAMETERS: OPENAI_PARAMETERS,
+                SpanAttributes.INPUT_VALUE: {
+                    "messages": [{"role": "user", "content": "Weather in Paris?"}],
+                    **OPENAI_PARAMETERS,
+                },
+                PROMPT: 1200,
+                COMPLETION: 300,
+                CACHE_READ: 1000,
+            },
+            id="openai",
         ),
-        pytest.param("anthropic", "toolu_1", {PROMPT: 50, COMPLETION: 300}, id="anthropic"),
+        pytest.param(
+            "anthropic",
+            "toolu_1",
+            {
+                SpanAttributes.LLM_SYSTEM: OpenInferenceLLMSystemValues.ANTHROPIC.value,
+                SpanAttributes.LLM_MODEL_NAME: "claude-sonnet-4-5",
+                SpanAttributes.LLM_FINISH_REASON: "tool_use",
+                SpanAttributes.LLM_INVOCATION_PARAMETERS: ANTHROPIC_PARAMETERS,
+                SpanAttributes.INPUT_VALUE: {
+                    "messages": [{"role": "user", "content": "Weather in Paris?"}],
+                    **ANTHROPIC_PARAMETERS,
+                },
+                PROMPT: 50,
+                COMPLETION: 300,
+            },
+            id="anthropic",
+        ),
     ],
 )
 def test_openlit_llm_span_with_tool_calls(
     in_memory_span_exporter: InMemorySpanExporter,
     api: str,
     tool_call_id: str,
-    token_counts: Dict[str, int],
+    expected: Dict[str, Any],
 ) -> None:
     # When the reply has tool calls, openlit also writes gen_ai.tool.name on the model call's
-    # span. That span is still the LLM span, not a tool execution.
+    # span. That span is still the LLM span, not a tool execution, so it carries every
+    # attribute of an LLM span.
     in_memory_span_exporter.clear()
     parameters: Dict[str, Any] = {"type": "object", "properties": {"city": {"type": "string"}}}
     if api == "anthropic":
@@ -410,21 +442,40 @@ def test_openlit_llm_span_with_tool_calls(
     spans = in_memory_span_exporter.get_finished_spans()
     assert len(spans) == 1
     attributes = dict(cast(Mapping[str, Any], spans[0].attributes))
-    assert (
-        attributes.get(SpanAttributes.OPENINFERENCE_SPAN_KIND)
-        == OpenInferenceSpanKindValues.LLM.value
-    )
-    assert SpanAttributes.TOOL_NAME not in attributes
-    assert attributes.get(SpanAttributes.LLM_MODEL_NAME) == body["model"]
-    assert _token_counts(attributes) == token_counts
-    prefix = SpanAttributes.LLM_OUTPUT_MESSAGES
     tool_call = f"{OUTPUT_MESSAGE_0}.{MessageAttributes.MESSAGE_TOOL_CALLS}.0"
-    assert {key: value for key, value in attributes.items() if key.startswith(prefix)} == {
+    expected = {
+        **expected,
+        SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.LLM.value,
+        SpanAttributes.INPUT_MIME_TYPE: JSON,
+        SpanAttributes.OUTPUT_MIME_TYPE: JSON,
+        SpanAttributes.OUTPUT_VALUE: {
+            "id": body["id"],
+            "messages": [
+                {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": tool_call_id,
+                            "function": {"name": "get_weather", "arguments": {"city": "Paris"}},
+                        }
+                    ],
+                }
+            ],
+        },
+        f"{INPUT_MESSAGE_0}.{MessageAttributes.MESSAGE_ROLE}": "user",
+        f"{INPUT_MESSAGE_0}.{MessageAttributes.MESSAGE_CONTENT}": "Weather in Paris?",
         f"{OUTPUT_MESSAGE_0}.{MessageAttributes.MESSAGE_ROLE}": "assistant",
         f"{tool_call}.{ToolCallAttributes.TOOL_CALL_ID}": tool_call_id,
         f"{tool_call}.{ToolCallAttributes.TOOL_CALL_FUNCTION_NAME}": "get_weather",
         f"{tool_call}.{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}": '{"city": "Paris"}',
     }
+    actual = {
+        key: json.loads(value) if key in JSON_ATTRIBUTES else value
+        for key, value in attributes.items()
+        if key.startswith(OPENINFERENCE_KEY_PREFIXES)
+    }
+    assert actual == expected
+    assert SpanAttributes.TOOL_NAME not in attributes
 
 
 def _processed_attributes(openlit_attributes: Mapping[str, Any]) -> Dict[str, Any]:
