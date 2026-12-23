@@ -271,6 +271,15 @@ def get_token_object_from_response(response: Any) -> TokenCount:
     return token_count
 
 
+def get_reasoning_token_attributes(response: Any) -> dict[str, AttributeValue]:
+    """Report thought tokens as reasoning detail; the completion count already includes them."""
+
+    if usage := get_attribute(response, "usage"):
+        if thought_tokens := _as_int(get_attribute(usage, "total_thought_tokens")):
+            return {SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING: thought_tokens}
+    return {}
+
+
 def is_agent_call(request_parameters: Mapping[str, Any]) -> bool:
     return isinstance(request_parameters.get("agent"), str) and not isinstance(
         request_parameters.get("model"), str
@@ -385,4 +394,5 @@ def get_attributes_from_response(
         **get_llm_output_message_attributes(output_messages),
         **_get_reasoning_signature_attributes(output_messages),
         **get_llm_token_count_attributes(get_token_object_from_response(response)),
+        **get_reasoning_token_attributes(response),
     }
