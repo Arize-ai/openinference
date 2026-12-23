@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.28](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-ollama-v0.1.27...python-openinference-instrumentation-ollama-v0.1.28) (2026-12-23)
+
+
+### Bug Fixes
+
+* **ollama:** tolerate unused type ignores in tests under latest deps ([#4850](https://github.com/Arize-ai/openinference/issues/4850)) ([a8ecd20](https://github.com/Arize-ai/openinference/commit/a8ecd205b0cace52c0e07fc91d97aa4309ef3560))
+
 ## [0.1.27](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-ollama-v0.1.26...python-openinference-instrumentation-ollama-v0.1.27) (2026-12-17)
 
 

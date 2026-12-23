@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.76](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.75...python-openinference-instrumentation-bedrock-v0.1.76) (2026-12-23)
+
+
+### Bug Fixes
+
+* **bedrock:** drop redundant vcr markers from aioresponses guardrail tests ([#4886](https://github.com/Arize-ai/openinference/issues/4886)) ([2bd706c](https://github.com/Arize-ai/openinference/commit/2bd706c12045e29c91ce42b064b94ed13e163381))
+
 ## [0.1.75](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-bedrock-v0.1.74...python-openinference-instrumentation-bedrock-v0.1.75) (2026-12-17)
 
 
