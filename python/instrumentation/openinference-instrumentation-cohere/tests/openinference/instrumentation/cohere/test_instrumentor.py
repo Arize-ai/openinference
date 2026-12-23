@@ -1021,6 +1021,68 @@ def test_chat_stream_records_thinking_before_tool_calls(
     assert not attrs
 
 
+@pytest.mark.parametrize("method", ["chat", "chat_stream"])
+def test_trace_config_hide_output_text_masks_reasoning_content(
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    method: str,
+) -> None:
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    CohereInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
+        tracer_provider=tracer_provider,
+        config=TraceConfig(hide_output_text=True),
+    )
+
+    result = getattr(_reasoning_client(), method)(
+        model=_REASONING_MODEL,
+        messages=[_user_message("What is 2 + 2?")],
+    )
+    if method == "chat_stream":
+        list(result)
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    output_messages = {
+        key: value
+        for key, value in attrs.items()
+        if key.startswith(SpanAttributes.LLM_OUTPUT_MESSAGES)
+    }
+    # Each item keeps its type, so the reasoning and the answer stay apart, but both texts
+    # are redacted.
+    assert output_messages == {
+        f"{_OUTPUT_MESSAGE}.{MessageAttributes.MESSAGE_ROLE}": "assistant",
+        f"{_OUTPUT_CONTENTS}.0.{MessageContentAttributes.MESSAGE_CONTENT_TYPE}": "reasoning",
+        f"{_OUTPUT_CONTENTS}.0.{MessageContentAttributes.MESSAGE_CONTENT_TEXT}": REDACTED_VALUE,
+        f"{_OUTPUT_CONTENTS}.1.{MessageContentAttributes.MESSAGE_CONTENT_TYPE}": "text",
+        f"{_OUTPUT_CONTENTS}.1.{MessageContentAttributes.MESSAGE_CONTENT_TEXT}": REDACTED_VALUE,
+    }
+
+
+@pytest.mark.parametrize("method", ["chat", "chat_stream"])
+def test_trace_config_hide_output_messages_drops_reasoning_content(
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    method: str,
+) -> None:
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    CohereInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
+        tracer_provider=tracer_provider,
+        config=TraceConfig(hide_output_messages=True),
+    )
+
+    result = getattr(_reasoning_client(), method)(
+        model=_REASONING_MODEL,
+        messages=[_user_message("What is 2 + 2?")],
+    )
+    if method == "chat_stream":
+        list(result)
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert attrs[SpanAttributes.OPENINFERENCE_SPAN_KIND] == OpenInferenceSpanKindValues.LLM.value
+    assert [key for key in attrs if key.startswith(SpanAttributes.LLM_OUTPUT_MESSAGES)] == []
+
+
 def test_chat_stream_span_is_open_until_consumed(
     in_memory_span_exporter: InMemorySpanExporter,
     monkeypatch: pytest.MonkeyPatch,
