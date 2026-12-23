@@ -184,6 +184,7 @@ async def test_async_pipeline_with_chat_prompt_builder_and_chat_generator_produc
     assert prompt_tokens + completion_tokens == total_tokens
     assert attributes.pop(LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ) == 0
     assert attributes.pop(LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING) == 0
+    assert attributes.pop(LLM_FINISH_REASON) == "stop"
     assert not attributes
 
     span = spans[2]
@@ -284,6 +285,7 @@ def test_pipeline_with_chat_prompt_builder_and_chat_generator_produces_expected_
     assert isinstance(completion_tokens := attributes.pop(LLM_TOKEN_COUNT_COMPLETION), int)
     assert isinstance(total_tokens := attributes.pop(LLM_TOKEN_COUNT_TOTAL), int)
     assert prompt_tokens + completion_tokens == total_tokens
+    assert attributes.pop(LLM_FINISH_REASON) == "stop"
     assert not attributes
 
     span = spans[2]
@@ -487,6 +489,7 @@ def test_tool_calling_llm_span_has_expected_attributes(
     assert isinstance(completion_tokens := attributes.pop(LLM_TOKEN_COUNT_COMPLETION), int)
     assert isinstance(total_tokens := attributes.pop(LLM_TOKEN_COUNT_TOTAL), int)
     assert prompt_tokens + completion_tokens == total_tokens
+    assert attributes.pop(LLM_FINISH_REASON) == "tool_calls"
     assert not attributes
 
 
@@ -594,6 +597,7 @@ def test_async_pipeline_tool_calling_llm_span_has_expected_attributes(
     assert prompt_tokens + completion_tokens == total_tokens
     assert attributes.pop(LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ) == 0
     assert attributes.pop(LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING) == 0
+    assert attributes.pop(LLM_FINISH_REASON) == "tool_calls"
     assert not attributes
 
 
@@ -683,6 +687,7 @@ def test_openai_chat_generator_llm_span_has_expected_attributes(
     assert OpenInferenceLLMProviderValues.OPENAI.value in llm_provider
     assert isinstance(llm_system := attributes.pop(LLM_SYSTEM), str)
     assert OpenInferenceLLMSystemValues.OPENAI.value in llm_system
+    assert attributes.pop(LLM_FINISH_REASON) == "stop"
     assert not attributes
 
 
@@ -759,6 +764,7 @@ async def test_async_pipeline_openai_chat_generator_llm_span_has_expected_attrib
     assert OpenInferenceLLMProviderValues.OPENAI.value in llm_provider
     assert isinstance(llm_system := attributes.pop(LLM_SYSTEM), str)
     assert OpenInferenceLLMSystemValues.OPENAI.value in llm_system
+    assert attributes.pop(LLM_FINISH_REASON) == "stop"
     assert not attributes
 
 
@@ -801,6 +807,7 @@ def test_openai_chat_generator_llm_span_has_token_count_details(
     assert attributes.pop(LLM_MODEL_NAME) == "o4-mini-2025-04-16"
     assert attributes.pop(LLM_PROVIDER) == OpenInferenceLLMProviderValues.OPENAI.value
     assert attributes.pop(LLM_SYSTEM) == OpenInferenceLLMSystemValues.OPENAI.value
+    assert attributes.pop(LLM_FINISH_REASON) == "stop"
     assert not attributes
 
 
@@ -860,6 +867,7 @@ def test_openai_generator_llm_span_has_expected_attributes(
     assert isinstance(completion_tokens := attributes.pop(LLM_TOKEN_COUNT_COMPLETION), int)
     assert isinstance(total_tokens := attributes.pop(LLM_TOKEN_COUNT_TOTAL), int)
     assert prompt_tokens + completion_tokens == total_tokens
+    assert attributes.pop(LLM_FINISH_REASON) == "stop"
     assert not attributes
 
 
@@ -1318,6 +1326,7 @@ async def test_agent_run_component_spans(
     assert prompt_tokens + completion_tokens == total_tokens
     assert attributes.pop(LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ) == 0
     assert attributes.pop(LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING) == 0
+    assert attributes.pop(LLM_FINISH_REASON) == "tool_calls"
     assert not attributes
     if _HAS_DEDICATED_ASYNC_PIPELINE:
         tool_invoker_span = spans[1]
@@ -1359,6 +1368,7 @@ async def test_agent_run_component_spans(
     assert prompt_tokens + completion_tokens == total_tokens
     assert attributes.pop(LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ) == 0
     assert attributes.pop(LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING) == 0
+    assert attributes.pop(LLM_FINISH_REASON) == "stop"
     assert not attributes
     agent_run_span = spans[agent_index]  # root span
     assert agent_run_span.name == f"Agent.{run_method}"
@@ -1628,6 +1638,7 @@ EMBEDDING_TEXT = EmbeddingAttributes.EMBEDDING_TEXT
 EMBEDDING_VECTOR = EmbeddingAttributes.EMBEDDING_VECTOR
 INPUT_MIME_TYPE = SpanAttributes.INPUT_MIME_TYPE
 INPUT_VALUE = SpanAttributes.INPUT_VALUE
+LLM_FINISH_REASON = SpanAttributes.LLM_FINISH_REASON
 LLM_INPUT_MESSAGES = SpanAttributes.LLM_INPUT_MESSAGES
 LLM_INVOCATION_PARAMETERS = SpanAttributes.LLM_INVOCATION_PARAMETERS
 LLM_MODEL_NAME = SpanAttributes.LLM_MODEL_NAME
@@ -1767,6 +1778,7 @@ def test_output_messages_keep_content_without_finish_reason(
     assert chat_attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
     assert chat_attributes.pop(f"{LLM_OUTPUT_MESSAGES}.1.{MESSAGE_CONTENT}") == "streamed answer"
     assert chat_attributes.pop(f"{LLM_OUTPUT_MESSAGES}.1.{MESSAGE_ROLE}") == "assistant"
+    assert chat_attributes.pop(LLM_FINISH_REASON) == "tool_calls"
     assert not chat_attributes
 
     text_attributes = dict(spans["FakeTextGenerator.run"].attributes or {})
