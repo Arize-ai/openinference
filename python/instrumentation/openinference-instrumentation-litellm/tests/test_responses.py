@@ -10,6 +10,7 @@ import pytest
 from litellm.caching.caching import Cache
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler, HTTPHandler
+from litellm.types.caching import LiteLLMCacheType
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import TracerProvider
 
@@ -734,7 +735,7 @@ def _assert_replayed_stream_span(
 
 @pytest.fixture
 def local_cache(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(litellm, "cache", Cache(type="local"))
+    monkeypatch.setattr(litellm, "cache", Cache(type=LiteLLMCacheType.LOCAL))
 
 
 @pytest.mark.usefixtures("local_cache")
@@ -749,7 +750,8 @@ def test_responses_stream_cache_hit_records_output(
         caching=True,
         stream=True,
     )
-    list(litellm.responses(**kwargs))  # cache miss, fills the cache
+    miss: Any = litellm.responses(**kwargs)
+    list(miss)  # cache miss, fills the cache
     in_memory_span_exporter.clear()
     events: Any = litellm.responses(**kwargs)
     assert (
@@ -774,7 +776,8 @@ async def test_aresponses_stream_cache_hit_records_output(
         caching=True,
         stream=True,
     )
-    async for _ in await litellm.aresponses(**kwargs):  # cache miss, fills the cache
+    miss: Any = await litellm.aresponses(**kwargs)
+    async for _ in miss:  # cache miss, fills the cache
         pass
     in_memory_span_exporter.clear()
     events: Any = await litellm.aresponses(**kwargs)
