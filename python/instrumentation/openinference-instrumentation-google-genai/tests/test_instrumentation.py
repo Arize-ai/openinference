@@ -2537,6 +2537,44 @@ def test_stream_finish_reason_is_a_plain_string(
     assert attributes == {}
 
 
+@pytest.mark.parametrize("is_async", [False, True])
+def test_stream_finish_reason_comes_from_the_first_candidate(
+    is_async: bool,
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    setup_google_genai_instrumentation: None,
+    mock_gemini_api: Any,
+) -> None:
+    _stream_with_candidates(
+        mock_gemini_api,
+        [
+            [
+                {"content": {"role": "model", "parts": [{"text": "Hello"}]}, "index": 0},
+                {"content": {"role": "model", "parts": [{"text": "Other"}]}, "index": 1},
+            ],
+            [
+                {
+                    "content": {"role": "model", "parts": [{"text": " there"}]},
+                    "finishReason": "STOP",
+                    "index": 0,
+                },
+                {
+                    "content": {"role": "model", "parts": [{"text": " reply"}]},
+                    "finishReason": "MAX_TOKENS",
+                    "index": 1,
+                },
+            ],
+        ],
+        is_async,
+    )
+    attributes = _pop_stream_span_attributes(
+        in_memory_span_exporter, ["Hello there", "Other reply"]
+    )
+    # generate_content records the first candidate's finish_reason; the stream must too.
+    assert attributes.pop(SpanAttributes.LLM_FINISH_REASON) == "STOP"
+    assert attributes == {}
+
+
 def test_generate_content_with_parallel_function_responses(
     in_memory_span_exporter: InMemorySpanExporter,
     tracer_provider: TracerProvider,
