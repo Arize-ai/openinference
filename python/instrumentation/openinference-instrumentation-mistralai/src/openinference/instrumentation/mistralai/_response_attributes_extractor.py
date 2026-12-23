@@ -11,7 +11,7 @@ from typing import (
 
 from opentelemetry.util.types import AttributeValue
 
-from openinference.instrumentation.mistralai._utils import _is_tool_call_id
+from openinference.instrumentation.mistralai._utils import _is_tool_call_id, _tool_call_arguments
 from openinference.semconv.trace import (
     MessageAttributes,
     MessageContentAttributes,
@@ -131,7 +131,7 @@ def _get_attributes_from_chat_completion_message(
                     yield (
                         f"{MessageAttributes.MESSAGE_TOOL_CALLS}.{index}."
                         f"{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}",
-                        arguments,
+                        _tool_call_arguments(arguments),
                     )
 
 

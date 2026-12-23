@@ -81,3 +81,10 @@ def _as_output_attributes(
 def _is_tool_call_id(value: Any) -> bool:
     # The mistralai SDK fills a tool call's missing id with the string "null".
     return isinstance(value, str) and bool(value) and value != "null"
+
+
+def _tool_call_arguments(arguments: Any) -> str:
+    # The mistralai SDK types a function call's arguments as `Union[Dict[str, Any], str]`.
+    # OpenTelemetry drops a dict attribute value, so a dict is recorded as its JSON string,
+    # the same form a string argument already has.
+    return arguments if isinstance(arguments, str) else safe_json_dumps(arguments)

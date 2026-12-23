@@ -148,6 +148,9 @@ class _ValuesAccumulator:
                 if isinstance(value, Mapping):
                     self_value += value
             elif isinstance(self_value, _StringAccumulator):
+                if isinstance(value, Mapping):
+                    # Arguments sent as a JSON object rather than as a string of JSON.
+                    value = safe_json_dumps(value)
                 if isinstance(value, str):
                     self_value += value
             elif isinstance(self_value, _ContentAccumulator):
