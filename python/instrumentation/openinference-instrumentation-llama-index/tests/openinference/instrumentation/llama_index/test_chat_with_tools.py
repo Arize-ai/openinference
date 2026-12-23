@@ -40,6 +40,25 @@ def test_openai_chat_with_tools(
         assert attributes[f"llm.tools.{i}.tool.json_schema"]
 
 
+@pytest.mark.disable_socket
+@pytest.mark.parametrize("llm", llms)
+def test_prepare_chat_with_tools_is_not_an_llm_span(
+    llm: FunctionCallingLLM,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    # _prepare_chat_with_tools only builds the request; the chat call that follows is the
+    # one LLM call, so a tool-calling chat must not count as two LLM spans.
+    tools = [FunctionTool.from_defaults(fn=lambda: None)]
+    with suppress(Exception):
+        llm.chat_with_tools(tools, "")
+    kinds = {
+        span.name.rpartition(".")[2]: (span.attributes or {}).get("openinference.span.kind")
+        for span in in_memory_span_exporter.get_finished_spans()
+    }
+    assert kinds["_prepare_chat_with_tools"] == "CHAIN"
+    assert kinds["chat"] == "LLM"
+
+
 @pytest.fixture(autouse=True)
 def instrument(
     tracer_provider: TracerProvider,
