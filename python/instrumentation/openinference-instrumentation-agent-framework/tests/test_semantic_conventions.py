@@ -11,9 +11,12 @@ from typing import Any, Dict, List
 import pytest
 
 from openinference.instrumentation.agent_framework.semantic_conventions import (
+    CONVERSATION_ID,
+    _extract_session_info,
     _extract_tool_attributes,
     get_attributes,
 )
+from openinference.semconv.trace import SpanAttributes
 
 SYSTEM_INSTRUCTIONS = json.dumps([{"type": "text", "content": "You are a weather assistant."}])
 USER_MESSAGES = json.dumps(
@@ -330,3 +333,48 @@ def test_token_details_are_omitted_when_not_reported() -> None:
 
     assert result["llm.token_count.prompt"] == 80
     assert not any("_details." in key for key in result)
+
+
+def test_existing_session_id_is_preserved_when_conversation_id_is_present() -> None:
+    attrs = _chat_attrs(
+        **{
+            SpanAttributes.SESSION_ID: "app-session",
+            CONVERSATION_ID: "resp_from_endpoint",
+        }
+    )
+
+    extracted = dict(_extract_session_info(attrs))
+    result = _attributes(attrs, "chat gpt-5.5")
+    merged = {**attrs, **result}
+
+    assert SpanAttributes.SESSION_ID not in extracted
+    assert merged[SpanAttributes.SESSION_ID] == "app-session"
+
+
+@pytest.mark.parametrize(
+    "session_id",
+    [
+        pytest.param(None, id="none"),
+        pytest.param("", id="empty"),
+    ],
+)
+def test_missing_or_empty_session_id_falls_back_to_conversation_id(
+    session_id: Any,
+) -> None:
+    attrs = {CONVERSATION_ID: "conv-from-endpoint"}
+    if session_id is not None:
+        attrs[SpanAttributes.SESSION_ID] = session_id
+
+    extracted = dict(_extract_session_info(attrs))
+    result = _attributes(attrs, "chat gpt-5.5")
+
+    assert extracted[SpanAttributes.SESSION_ID] == "conv-from-endpoint"
+    assert result[SpanAttributes.SESSION_ID] == "conv-from-endpoint"
+
+
+def test_conversation_id_maps_to_session_id_when_session_id_is_absent() -> None:
+    attrs = _chat_attrs(**{CONVERSATION_ID: "conv-from-endpoint"})
+
+    result = _attributes(attrs, "chat gpt-5.5")
+
+    assert result[SpanAttributes.SESSION_ID] == "conv-from-endpoint"
