@@ -1378,6 +1378,7 @@ def test_completion_tool_flow_with_input_thinking_blocks(
 
     assert attributes.pop(f"{prefix}.2.{MessageAttributes.MESSAGE_ROLE}") == "tool"
     assert attributes.pop(f"{prefix}.2.{MessageAttributes.MESSAGE_CONTENT}") == "22C and sunny"
+    assert attributes.pop(f"{prefix}.2.{MessageAttributes.MESSAGE_TOOL_CALL_ID}") == "call_abc123"
 
     out_prefix = SpanAttributes.LLM_OUTPUT_MESSAGES
     assert attributes.pop(f"{out_prefix}.0.{MessageAttributes.MESSAGE_ROLE}") == "assistant"
@@ -1507,6 +1508,65 @@ def test_completion_gemini_tool_call_id_thought_signature(
         attributes.pop(f"{tool_call_prefix}.{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}")
         == '{"location": "New York"}'
     )
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_completion_records_tool_call_id_on_tool_messages(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+    is_async: bool,
+) -> None:
+    """Each tool result keeps the id of the call it answers, so parallel results stay
+    matched to their calls. A Gemini id carrying a thought signature is split the same
+    way as the assistant's tool call id."""
+    in_memory_span_exporter.clear()
+
+    input_messages: List[Dict[str, Any]] = [
+        {"role": "user", "content": "Weather in Paris and Rome?"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_paris",
+                    "type": "function",
+                    "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'},
+                },
+                {
+                    "id": "call_rome__thought__CiQBsig",
+                    "type": "function",
+                    "function": {"name": "get_weather", "arguments": '{"city": "Rome"}'},
+                },
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_paris", "content": "18C"},
+        {"role": "tool", "tool_call_id": "call_rome__thought__CiQBsig", "content": "24C"},
+    ]
+    if is_async:
+        await litellm.acompletion(
+            model="gpt-4o-mini", messages=input_messages, mock_response="18C and 24C."
+        )
+    else:
+        litellm.completion(
+            model="gpt-4o-mini", messages=input_messages, mock_response="18C and 24C."
+        )
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(cast(Mapping[str, AttributeValue], spans[0].attributes))
+    prefix = SpanAttributes.LLM_INPUT_MESSAGES
+    tool_calls = f"{prefix}.1.{MessageAttributes.MESSAGE_TOOL_CALLS}"
+    assert attributes[f"{tool_calls}.0.{ToolCallAttributes.TOOL_CALL_ID}"] == "call_paris"
+    assert attributes[f"{tool_calls}.1.{ToolCallAttributes.TOOL_CALL_ID}"] == "call_rome"
+    assert attributes[f"{prefix}.2.{MessageAttributes.MESSAGE_ROLE}"] == "tool"
+    assert attributes[f"{prefix}.2.{MessageAttributes.MESSAGE_TOOL_CALL_ID}"] == "call_paris"
+    assert attributes[f"{prefix}.2.{MessageAttributes.MESSAGE_CONTENT}"] == "18C"
+    assert attributes[f"{prefix}.3.{MessageAttributes.MESSAGE_ROLE}"] == "tool"
+    assert attributes[f"{prefix}.3.{MessageAttributes.MESSAGE_TOOL_CALL_ID}"] == "call_rome"
+    assert attributes[f"{prefix}.3.{MessageAttributes.MESSAGE_CONTENT}"] == "24C"
+    # Messages that answer no tool call get no tool call id.
+    for index in (0, 1):
+        assert f"{prefix}.{index}.{MessageAttributes.MESSAGE_TOOL_CALL_ID}" not in attributes
 
 
 def _make_reasoning_stream_chunks() -> List[Any]:
