@@ -98,19 +98,21 @@ def force_legacy_httpx_openai_client(monkeypatch: pytest.MonkeyPatch) -> None:
 
     import httpx
 
-    real_sync = openai.OpenAI
-    real_async = openai.AsyncOpenAI
+    # `__init__` is patched, not the classes, so that they stay classes for anything else
+    # that patches them (e.g. the OpenAI instrumentor).
+    sync_init = openai.OpenAI.__init__
+    async_init = openai.AsyncOpenAI.__init__
 
-    def sync_client(*args: Any, **kwargs: Any) -> Any:
+    def sync_client(self: Any, *args: Any, **kwargs: Any) -> None:
         kwargs["http_client"] = httpx.Client()
-        return real_sync(*args, **kwargs)
+        sync_init(self, *args, **kwargs)
 
-    def async_client(*args: Any, **kwargs: Any) -> Any:
+    def async_client(self: Any, *args: Any, **kwargs: Any) -> None:
         kwargs["http_client"] = httpx.AsyncClient()
-        return real_async(*args, **kwargs)
+        async_init(self, *args, **kwargs)
 
-    monkeypatch.setattr(openai, "OpenAI", sync_client)
-    monkeypatch.setattr(openai, "AsyncOpenAI", async_client)
+    monkeypatch.setattr(openai.OpenAI, "__init__", sync_client)
+    monkeypatch.setattr(openai.AsyncOpenAI, "__init__", async_client)
 
 
 @pytest.fixture(scope="module")

@@ -77,7 +77,11 @@ TRIAGE_LABEL_PATTERN = re.compile(
     r"bug|enhancement|documentation|cleanup|question|examples|security|new instrumentation"
     r"|instrumentation(: .+)?|language: (python|js|java)|c/[a-z-]+|size:[SML]"
 )
-CANDIDATE_SIZE_LABELS = {"size:S", "size:M"}
+PRIORITY_LABELS = {"high": "priority: high", "medium": "priority: medium", "low": "priority: low"}
+PRIORITY_LEVELS = (*PRIORITY_LABELS, "none")
+# A priority graded while the reporter still owes facts would stick, since a rerun keeps any
+# priority label it finds, so only these verdicts get one.
+PRIORITY_VERDICTS = ("ready", "needs-maintainer")
 SUBMISSION_FIELD_TYPES = {
     "issue_type": str,
     "labels": list,
@@ -85,6 +89,7 @@ SUBMISSION_FIELD_TYPES = {
     "sufficiency": dict,
     "reproduction": dict,
     "confidence": dict,
+    "priority": dict,
     "open_questions": list,
     "maintainer_questions": list,
     "code_pointers": list,
@@ -355,9 +360,10 @@ def send_kickoff(
                 "type": "user.define_outcome",
                 "description": (
                     f"A triage of issue #{issue['number']} that the dispatcher recorded from "
-                    f"{SUBMIT_TOOL_NAME}: labels by the issue-triage skill, a reproduction or "
-                    "the reason there was none, a confidence level the evidence supports, and "
-                    "specific open questions for the reporter when information is missing."
+                    f"{SUBMIT_TOOL_NAME}: labels and a priority by the issue-triage skill, a "
+                    "reproduction or the reason there was none, a confidence level the evidence "
+                    "supports, and specific open questions for the reporter when information is "
+                    "missing."
                 ),
                 "rubric": {
                     "type": "text",
@@ -432,6 +438,7 @@ def find_shape_problems(*, submission: dict[str, Any]) -> list[str]:
         ("issue_type", submission["issue_type"], (*ISSUE_TYPE_LABELS, "other")),
         ("reproduction.status", submission["reproduction"].get("status"), REPRODUCTION_STATUSES),
         ("confidence.level", submission["confidence"].get("level"), CONFIDENCE_LEVELS),
+        ("priority.level", submission["priority"].get("level"), PRIORITY_LEVELS),
         ("shipped.status", submission["shipped"].get("status"), SHIPPED_STATUSES),
         *(
             (f"sufficiency.{key}", submission["sufficiency"].get(key), SUFFICIENCY_GRADES)
@@ -460,6 +467,7 @@ def find_shape_problems(*, submission: dict[str, Any]) -> list[str]:
             submission["reproduction"].get(key) for key in ("evidence", "command", "test_code")
         ],
         "confidence.reason": [submission["confidence"].get("reason")],
+        "priority.reason": [submission["priority"].get("reason")],
         "shipped.evidence": [submission["shipped"].get("evidence")],
         "duplicate_of.evidence": [submission["duplicate_of"].get("evidence")],
     }
@@ -517,6 +525,14 @@ def find_submission_problems(
             "Give a bug or an enhancement exactly one of `size:S`, `size:M` and `size:L`, and "
             "any other issue at most one."
         )
+    priority = submission["priority"]
+    if (priority["level"] == "none") != (issue_type in ("question", "other")):
+        problems.append(
+            "Give a bug, enhancement, documentation or cleanup issue a `priority.level` of "
+            "`high`, `medium` or `low`, and a `question` or `other` issue `none`."
+        )
+    if priority["level"] != "none" and not priority["reason"].strip():
+        problems.append("Name the impact and reach that decided it in `priority.reason`.")
     unanswered = [
         question
         for key, question in SUFFICIENCY_QUESTIONS.items()
@@ -747,16 +763,28 @@ def decide_verdict(*, submission: dict[str, Any], closes_as_duplicate: bool) -> 
     return "ready"
 
 
+def is_priority_label(label: str) -> bool:
+    return label.startswith("priority: ")
+
+
 def plan_label_changes(
     *, issue: dict[str, Any], submission: dict[str, Any], verdict: str
 ) -> tuple[list[str], list[str]]:
     """Return the labels to add and to remove, before the factory-candidate decision.
 
     Triage removes only a type label another type replaces and a `needs information` that no
-    longer holds, so it never undoes what a maintainer set.
+    longer holds, and adds a priority only to a graded issue that has none, so it never undoes what a
+    maintainer set.
     """
     current_label_names = {label["name"] for label in issue["labels"]}
     wanted_label_names = set(submission["labels"])
+    priority_level = submission["priority"]["level"]
+    if (
+        verdict in PRIORITY_VERDICTS
+        and priority_level != "none"
+        and not any(map(is_priority_label, current_label_names))
+    ):
+        wanted_label_names.add(PRIORITY_LABELS[priority_level])
     if verdict == "needs-information":
         wanted_label_names.add(NEEDS_INFORMATION_LABEL)
     if verdict == "duplicate":
@@ -812,8 +840,6 @@ def find_candidate_problem(
     for label_name, reason in NOT_READY_LABELS.items():
         if label_name in label_names:
             return reason
-    if not label_names & CANDIDATE_SIZE_LABELS:
-        return "it has no size label"
     language_labels = {label for label in label_names if label.startswith("language: ")}
     if not language_labels or not language_labels <= FACTORY_LANGUAGE_LABELS:
         return "the factory takes Python and TypeScript issues only"
@@ -912,6 +938,19 @@ def format_reproduction_result(*, submission: dict[str, Any]) -> tuple[str, str]
         "not_confirmed": "No, see the investigation",
         "not_attempted": "Not attempted, see the investigation",
     }[status]
+
+
+def format_priority_result(*, issue: dict[str, Any], submission: dict[str, Any]) -> str:
+    """Return the report's priority result: triage's judgment, and any priority label it kept."""
+    priority = submission["priority"]
+    judgment = f"`{priority['level']}`: {clean_cell(priority['reason'])}"
+    current_priority_labels = sorted(
+        label["name"] for label in issue["labels"] if is_priority_label(label["name"])
+    )
+    if not current_priority_labels or PRIORITY_LABELS[priority["level"]] in current_priority_labels:
+        return judgment
+    kept_labels = " ".join(f"`{label}`" for label in current_priority_labels)
+    return f"{kept_labels} kept; triage judged {judgment}"
 
 
 def format_maintainer_items(
@@ -1073,10 +1112,16 @@ def format_report(
     factory_result = format_factory_result(
         issue_type=submission["issue_type"], candidate_problem=candidate_problem
     )
+    priority_rows = (
+        []
+        if verdict not in PRIORITY_VERDICTS or submission["priority"]["level"] == "none"
+        else [f"| Priority | {format_priority_result(issue=issue, submission=submission)} |"]
+    )
     lines += [
         "| Check | Result |",
         "|---|---|",
         f"| Type | `{submission['issue_type']}` |",
+        *priority_rows,
         f"| {reproduction_row_name} | {reproduction_result} |",
         f"| Enough information | {confidence['level'].capitalize()} confidence: "
         f"{clean_cell(confidence['reason'])} |",
@@ -1189,6 +1234,7 @@ def run_start(*, args: argparse.Namespace) -> None:
         CANDIDATE_LABEL,
         NEEDS_INFORMATION_LABEL,
         DUPLICATE_LABEL,
+        *PRIORITY_LABELS.values(),
     } - read_repo_label_names()
     if missing_label_names:
         raise SystemExit(

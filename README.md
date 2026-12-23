@@ -28,6 +28,10 @@ span kinds mark LLM calls, agents, tools, retrievers and embeddings, and which a
 token counts and metadata. Every instrumentation follows it, so a trace reads the same whichever framework or language
 produced it.
 
+The conventions are also published as a machine-readable [schema registry](./spec/attributes/registry.md), versioned
+at [openinf.dev/schemas](https://openinf.dev/schemas/). The specification's attribute tables and the
+`openinference-semantic-conventions` packages are generated from it.
+
 ## Instrumentation
 
 Instrumentation libraries trace popular model providers and agent frameworks automatically, following the
@@ -152,6 +156,7 @@ Normalize and convert data across other instrumentation libraries by adding span
 | [`openinference-instrumentation-springAI`](./java/instrumentation/openinference-instrumentation-springAI)       | OpenInference Instrumentation for Spring AI.   | [![Maven Central Version](https://img.shields.io/maven-central/v/com.arize/openinference-instrumentation-springAI)](https://central.sonatype.com/artifact/com.arize/openinference-instrumentation-springAI)       |
 | [`openinference-instrumentation-annotation`](./java/instrumentation/openinference-instrumentation-annotation) | Annotation-based manual tracing with ByteBuddy. | [![Maven Central Version](https://img.shields.io/maven-central/v/com.arize/openinference-instrumentation-annotation)](https://central.sonatype.com/artifact/com.arize/openinference-instrumentation-annotation) |
 | [`openinference-instrumentation-adk-java`](./java/instrumentation/openinference-instrumentation-adk-java) | OpenInference Instrumentation for Google ADK Java (`-javaagent`). | [![Maven Central Version](https://img.shields.io/maven-central/v/com.arize/openinference-instrumentation-adk-java)](https://central.sonatype.com/artifact/com.arize/openinference-instrumentation-adk-java) |
+| [`openinference-instrumentation-embabel`](./java/instrumentation/openinference-instrumentation-embabel) | OpenInference Instrumentation for the Embabel agent framework. | [![Maven Central Version](https://img.shields.io/maven-central/v/com.arize/openinference-instrumentation-embabel)](https://central.sonatype.com/artifact/com.arize/openinference-instrumentation-embabel) |
 
 ### Examples
 

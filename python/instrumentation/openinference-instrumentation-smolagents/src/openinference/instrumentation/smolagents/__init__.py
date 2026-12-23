@@ -4,7 +4,9 @@ from types import ModuleType
 from typing import Any, Callable, Collection, Optional
 
 from opentelemetry import trace as trace_api
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
+from opentelemetry.instrumentation.instrumentor import (  # type: ignore[import-untyped,unused-ignore]
+    BaseInstrumentor,
+)
 from wrapt import wrap_function_wrapper
 
 from openinference.instrumentation import (
@@ -23,7 +25,7 @@ from openinference.instrumentation.smolagents.version import __version__
 _instruments = ("smolagents >= 1.2.2.dev0",)
 
 
-class SmolagentsInstrumentor(BaseInstrumentor):  # type: ignore
+class SmolagentsInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
     __slots__ = (
         "_original_run_method",
         "_original_step_stream_methods",

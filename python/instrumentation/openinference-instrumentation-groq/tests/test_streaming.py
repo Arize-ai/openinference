@@ -9,7 +9,7 @@ token counts and no finish reason.
 import asyncio
 import gc
 import json
-from typing import Any, AsyncIterator, Dict, List
+from typing import Any, AsyncIterator, Dict, Iterator, List
 
 import httpx
 import pytest
@@ -423,6 +423,50 @@ def test_stream_closed_early_ends_the_span_once(
 
 
 @pytest.mark.usefixtures("setup_groq_instrumentation")
+def test_stream_close_raises_records_error(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    class FailingCloseStream(httpx.SyncByteStream):
+        def __iter__(self) -> Iterator[bytes]:
+            yield f"data: {json.dumps(_chunk('1'))}\n\n".encode()
+            yield f"data: {json.dumps(_chunk(', '))}\n\n".encode()
+
+        def close(self) -> None:
+            raise httpx.CloseError("connection closed with an error")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=FailingCloseStream(),
+        )
+
+    client = Groq(
+        api_key="fake",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    stream = client.chat.completions.create(
+        model=MODEL,
+        messages=[{"role": "user", "content": "Count from one to three."}],
+        stream=True,
+    )
+    assert next(stream).choices[0].delta.content == "1"
+    with pytest.raises(httpx.CloseError, match="connection closed with an error"):
+        stream.close()
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.description == "CloseError: connection closed with an error"
+    (exception,) = (event for event in span.events if event.name == "exception")
+    assert exception.attributes is not None
+    assert str(exception.attributes["exception.type"]).endswith("CloseError")
+    attributes = dict(span.attributes or {})
+    output_value = attributes[SpanAttributes.OUTPUT_VALUE]
+    assert isinstance(output_value, str)
+    assert json.loads(output_value)["choices"][0]["message"]["content"] == "1"
+
+
+@pytest.mark.usefixtures("setup_groq_instrumentation")
 def test_stream_abandoned_after_partial_iteration_ends_the_span(
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
@@ -567,6 +611,51 @@ async def test_async_stream_closed_early_ends_the_span(
 
     (span,) = in_memory_span_exporter.get_finished_spans()
     assert span.status.status_code == StatusCode.UNSET
+    attributes = dict(span.attributes or {})
+    output_value = attributes[SpanAttributes.OUTPUT_VALUE]
+    assert isinstance(output_value, str)
+    assert json.loads(output_value)["choices"][0]["message"]["content"] == "1"
+
+
+@pytest.mark.usefixtures("setup_groq_instrumentation")
+@pytest.mark.asyncio
+async def test_async_stream_close_raises_records_error(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    class FailingCloseStream(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield f"data: {json.dumps(_chunk('1'))}\n\n".encode()
+            yield f"data: {json.dumps(_chunk(', '))}\n\n".encode()
+
+        async def aclose(self) -> None:
+            raise httpx.CloseError("connection closed with an error")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=FailingCloseStream(),
+        )
+
+    client = AsyncGroq(
+        api_key="fake",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    stream = await client.chat.completions.create(
+        model=MODEL,
+        messages=[{"role": "user", "content": "Count from one to three."}],
+        stream=True,
+    )
+    assert (await stream.__anext__()).choices[0].delta.content == "1"
+    with pytest.raises(httpx.CloseError, match="connection closed with an error"):
+        await stream.close()
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.description == "CloseError: connection closed with an error"
+    (exception,) = (event for event in span.events if event.name == "exception")
+    assert exception.attributes is not None
+    assert str(exception.attributes["exception.type"]).endswith("CloseError")
     attributes = dict(span.attributes or {})
     output_value = attributes[SpanAttributes.OUTPUT_VALUE]
     assert isinstance(output_value, str)

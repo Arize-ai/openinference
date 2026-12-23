@@ -1,5 +1,54 @@
 # Changelog
 
+## [3.4.3](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-anthropic-v3.4.2...python-openinference-instrumentation-anthropic-v3.4.3) (2026-12-17)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.86 ([#4672](https://github.com/Arize-ai/openinference/issues/4672)) ([03e8c4f](https://github.com/Arize-ai/openinference/commit/03e8c4f06a5769da1d0c989a32ba6d1a574aad7a))
+
+## [3.4.2](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-anthropic-v3.4.1...python-openinference-instrumentation-anthropic-v3.4.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.85 ([#4657](https://github.com/Arize-ai/openinference/issues/4657)) ([1ea1231](https://github.com/Arize-ai/openinference/commit/1ea1231bdb29fbbbf7e11c79a92e1d5c2bceec1c))
+
+## [3.4.1](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-anthropic-v3.4.0...python-openinference-instrumentation-anthropic-v3.4.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **anthropic:** tolerate null usage in streaming snapshot when completion is unknown ([#4436](https://github.com/Arize-ai/openinference/issues/4436)) ([f676e9a](https://github.com/Arize-ai/openinference/commit/f676e9a960ad4846d9350d46b13c16959ef90f5f))
+* bump openinference-instrumentation minimum to &gt;=0.1.84 ([#4511](https://github.com/Arize-ai/openinference/issues/4511)) ([5537269](https://github.com/Arize-ai/openinference/commit/55372693447113b8db83834df23cfe21ed8cd01d))
+* bump openinference-semantic-conventions minimum to &gt;=0.1.48 ([#4512](https://github.com/Arize-ai/openinference/issues/4512)) ([59465ac](https://github.com/Arize-ai/openinference/commit/59465ac9ba9a67bcea97eed490985a8fd8912bad))
+
+## [3.4.0](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-anthropic-v3.3.9...python-openinference-instrumentation-anthropic-v3.4.0) (2026-12-03)
+
+
+### Features
+
+* **instrumentation:** add using_trace_config for context-scoped TraceConfig overrides ([#4440](https://github.com/Arize-ai/openinference/issues/4440)) ([7c92ae3](https://github.com/Arize-ai/openinference/commit/7c92ae3f7066031fcb6fb296f30260d5e8424423))
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.83 ([#4429](https://github.com/Arize-ai/openinference/issues/4429)) ([1d6cf21](https://github.com/Arize-ai/openinference/commit/1d6cf21550b91f8d136db94d4bf81a50fbdc5c16))
+
+## [3.3.9](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-anthropic-v3.3.8...python-openinference-instrumentation-anthropic-v3.3.9) (2026-11-21)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.82 ([#4413](https://github.com/Arize-ai/openinference/issues/4413)) ([6f8332e](https://github.com/Arize-ai/openinference/commit/6f8332ebba39e401193f599c5e8b87b8a1707ff6))
+
+## [3.3.8](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-anthropic-v3.3.7...python-openinference-instrumentation-anthropic-v3.3.8) (2026-11-20)
+
+
+### Bug Fixes
+
+* bump openinference-instrumentation minimum to &gt;=0.1.81 ([#4379](https://github.com/Arize-ai/openinference/issues/4379)) ([b9bd21e](https://github.com/Arize-ai/openinference/commit/b9bd21e3f07985a4d1d8ef195c2c536998e93bd0))
+
 ## [3.3.7](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-anthropic-v3.3.6...python-openinference-instrumentation-anthropic-v3.3.7) (2026-11-19)
 
 

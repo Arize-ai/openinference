@@ -20,6 +20,7 @@ import { isTextContent, isToolUseContent } from "../types/bedrock-types";
 import { setSpanAttribute } from "./attribute-helpers";
 import {
   extractFinishReason,
+  getPromptTokenCount,
   isSimpleTextResponse,
   normalizeResponseContentBlocks,
   normalizeUsageAttributes,
@@ -159,9 +160,8 @@ function extractUsageAttributes({
   }
 
   // Token counts - only set if defined
-  if (usage.input_tokens !== undefined) {
-    setSpanAttribute(span, SemanticConventions.LLM_TOKEN_COUNT_PROMPT, usage.input_tokens);
-  }
+  // input_tokens excludes cache reads and writes; fold them into the prompt count.
+  setSpanAttribute(span, SemanticConventions.LLM_TOKEN_COUNT_PROMPT, getPromptTokenCount(usage));
   if (usage.output_tokens !== undefined) {
     setSpanAttribute(span, SemanticConventions.LLM_TOKEN_COUNT_COMPLETION, usage.output_tokens);
   }
