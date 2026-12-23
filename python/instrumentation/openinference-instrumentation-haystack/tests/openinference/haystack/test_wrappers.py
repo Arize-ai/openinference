@@ -65,6 +65,22 @@ def test_decode_embedding_vector(value: Any, expected: Any) -> None:
             id="chat-reply-meta",
         ),
         pytest.param(
+            {
+                "replies": [
+                    ChatMessage.from_assistant(
+                        "hi",
+                        meta={
+                            "finish_reason": "stop",
+                            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+                        },
+                    )
+                ],
+                "meta": [{"model": "x"}],
+            },
+            {SpanAttributes.LLM_FINISH_REASON: "stop"},
+            id="response-meta-without-finish-reason-falls-back-to-reply",
+        ),
+        pytest.param(
             {"replies": [ChatMessage.from_assistant("hi", meta={"finish_reason": None})]},
             {},
             id="streamed-reply-without-finish-reason",

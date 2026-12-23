@@ -655,8 +655,10 @@ def _get_llm_finish_reason_attributes(response: Mapping[str, Any]) -> Iterator[T
         isinstance(response_meta := response.get("meta"), Sequence)
         and response_meta
         and isinstance(response_meta[0], dict)
+        and isinstance(meta_finish_reason := response_meta[0].get("finish_reason"), str)
+        and meta_finish_reason
     ):
-        finish_reason = response_meta[0].get("finish_reason")
+        finish_reason = meta_finish_reason
     elif (
         isinstance(replies := response.get("replies"), Sequence)
         and replies
