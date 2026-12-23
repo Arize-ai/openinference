@@ -33,6 +33,7 @@ from openinference.instrumentation.smolagents._wrappers import (
     _finalize_step_span,
     _llm_input_messages,
     _llm_output_messages,
+    _ModelWrapper,
     infer_llm_provider_from_class_name,
 )
 from openinference.semconv.trace import (
@@ -698,6 +699,37 @@ class TestAgents:
         assert agent_attrs.pop("smolagents.max_steps") == 3
         assert "final_answer" in str(agent_attrs.pop("smolagents.tools_names"))
         assert not agent_attrs
+
+
+class TestModelWithoutTokenUsage:
+    def test_generate_without_token_usage_does_not_break_the_call(
+        self,
+        tracer_provider: trace_api.TracerProvider,
+        in_memory_span_exporter: InMemorySpanExporter,
+    ) -> None:
+        # A custom model may return a ChatMessage without `token_usage`, and recent smolagents
+        # versions no longer define `last_input_token_count` on models.
+        class CustomModel:
+            model_id = "custom-model"
+            kwargs: dict[str, Any] = {}
+
+            def generate(self, messages: list[dict[str, Any]], **kwargs: Any) -> Any:
+                return ChatMessage(role=MessageRole.ASSISTANT, content="hello")
+
+        model = CustomModel()
+        wrapper = _ModelWrapper(tracer=tracer_provider.get_tracer(__name__))
+        messages = [{"role": "user", "content": "hi"}]
+
+        output = wrapper(model.generate, model, (messages,), {})
+
+        assert output.content == "hello"
+        (span,) = in_memory_span_exporter.get_finished_spans()
+        attributes = dict(span.attributes or {})
+        assert span.status.status_code == trace_api.StatusCode.OK
+        assert attributes[SpanAttributes.LLM_MODEL_NAME] == "custom-model"
+        assert SpanAttributes.LLM_TOKEN_COUNT_PROMPT not in attributes
+        assert SpanAttributes.LLM_TOKEN_COUNT_COMPLETION not in attributes
+        assert SpanAttributes.LLM_TOKEN_COUNT_TOTAL not in attributes
 
 
 class TestRuns:
