@@ -883,6 +883,45 @@ describe("OpenAIInstrumentation - Images", () => {
     expect(attributes["output.images.0.image.url"]).toBe("data:image/png;base64,aW1hZ2U=");
   });
 
+  it.each<[string, () => Promise<ImagesResponse>]>([
+    ["generate", () => openai.images.generate({ prompt: "a lighthouse" })],
+    [
+      "edit",
+      () => openai.images.edit({ image: new File([], "a.png"), prompt: "remove the background" }),
+    ],
+    ["createVariation", () => openai.images.createVariation({ image: new File([], "a.png") })],
+  ])("keeps data-URL images out of output.value for %s", async (_method, sendRequest) => {
+    const oversizedDataURL = `data:image/png;base64,${"A".repeat(40000)}`;
+    const response = {
+      created: 1,
+      data: [
+        { url: oversizedDataURL, revised_prompt: "a tall lighthouse" },
+        { url: "DATA:image/webp;base64,c2hvcnQ=" },
+        { url: "https://example.com/generated.png", revised_prompt: "a short lighthouse" },
+      ],
+    } satisfies ImagesResponse;
+    vi.spyOn(openai, "post").mockImplementation(
+      // @ts-expect-error return only needs to model the parsed SDK response.
+      async () => response,
+    );
+
+    const result = await sendRequest();
+
+    expect(result.data?.[0].url).toBe(oversizedDataURL);
+    const { attributes } = memoryExporter.getFinishedSpans()[0];
+    expect(JSON.parse(attributes["output.value"] as string)).toEqual({
+      created: 1,
+      data: [
+        { revised_prompt: "a tall lighthouse" },
+        {},
+        { url: "https://example.com/generated.png", revised_prompt: "a short lighthouse" },
+      ],
+    });
+    expect(attributes["output.images.0.image.url"]).toBe(REDACTED_VALUE);
+    expect(attributes["output.images.1.image.url"]).toBe("DATA:image/webp;base64,c2hvcnQ=");
+    expect(attributes["output.images.2.image.url"]).toBe("https://example.com/generated.png");
+  });
+
   it("captures the completed image from a streaming generation", async () => {
     const completedEvent = {
       type: "image_generation.completed",

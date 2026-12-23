@@ -4,15 +4,37 @@ import type {
   ResponseCreateParamsBase,
   ResponseInputItem,
   ResponseOutputItem,
-  ResponseStreamEvent,
 } from "openai/resources/responses/responses";
-import type { Stream } from "openai/streaming";
 
-import { safelyJSONStringify } from "@arizeai/openinference-core";
+import { isPresent, isRecord, isString, safelyJSONStringify } from "@arizeai/openinference-core";
 import { SemanticConventions } from "@arizeai/openinference-semantic-conventions";
 
 import { getImageDataURL } from "./imageAttributes";
 import { getNumberProperty } from "./typeUtils";
+
+/**
+ * Extracts summary text entries from a reasoning item's `summary` array,
+ * tolerating missing or malformed entries from OpenAI-compatible gateways.
+ *
+ * @param summary - Candidate `summary` field from a reasoning item
+ * @returns The text of each `summary_text` entry
+ */
+function getReasoningSummaryTexts(summary: unknown): string[] {
+  if (!Array.isArray(summary)) {
+    return [];
+  }
+  const texts: string[] = [];
+  for (const summaryPart of summary) {
+    if (
+      isRecord(summaryPart) &&
+      summaryPart.type === "summary_text" &&
+      isString(summaryPart.text)
+    ) {
+      texts.push(summaryPart.text);
+    }
+  }
+  return texts;
+}
 
 /**
  * Get attributes for responses api Items that are not typical messages with role
@@ -57,7 +79,7 @@ function getResponseItemAttributes(
       attributes[`${prefix}${SemanticConventions.MESSAGE_ROLE}`] = "assistant";
       const contentPrefix = `${prefix}${SemanticConventions.MESSAGE_CONTENTS}.0.`;
       attributes[`${contentPrefix}${SemanticConventions.MESSAGE_CONTENT_TYPE}`] = "reasoning";
-      const texts = item.summary.filter((s) => s.type === "summary_text").map((s) => s.text);
+      const texts = getReasoningSummaryTexts(item.summary);
       if (texts.length > 0) {
         attributes[`${contentPrefix}${SemanticConventions.MESSAGE_CONTENT_TEXT}`] =
           texts.join("\n");
@@ -129,10 +151,12 @@ function getResponseItemMessageAttributes(
   itemMessage: ResponseInputItem | ResponseOutputItem,
   prefix = "",
 ): Attributes {
-  const message =
-    typeof itemMessage === "string"
-      ? ({ content: itemMessage, role: "user" } satisfies ResponseInputItem)
-      : itemMessage;
+  if (!isString(itemMessage) && (!isPresent(itemMessage) || typeof itemMessage !== "object")) {
+    return {};
+  }
+  const message = isString(itemMessage)
+    ? ({ content: itemMessage, role: "user" } satisfies ResponseInputItem)
+    : itemMessage;
   // Items such as `additional_tools` carry a role but no content, and are
   // handled with the other non-message items.
   if (!("role" in message) || !("content" in message)) {
@@ -143,10 +167,13 @@ function getResponseItemMessageAttributes(
     [`${prefix}${SemanticConventions.MESSAGE_ROLE}`]: role,
   };
   // add contents from message
-  if (typeof message.content === "string") {
+  if (isString(message.content)) {
     attributes[`${prefix}${SemanticConventions.MESSAGE_CONTENT}`] = message.content;
   } else if (Array.isArray(message.content)) {
     message.content.forEach((part, index) => {
+      if (!isPresent(part) || typeof part !== "object") {
+        return;
+      }
       const contentsIndexPrefix = `${prefix}${SemanticConventions.MESSAGE_CONTENTS}.${index}.`;
       if (part.type === "input_text") {
         attributes[`${contentsIndexPrefix}${SemanticConventions.MESSAGE_CONTENT_TYPE}`] =
@@ -199,10 +226,13 @@ export function getResponsesInputMessagesAttributes(body: ResponseCreateParamsBa
   if (body.instructions) {
     items.push({ content: body.instructions, role: "system" });
   }
-  if (typeof body.input === "string") {
+  if (isString(body.input)) {
     items.push({ content: body.input, role: "user" });
-  } else {
-    items.push(...(body.input ?? []));
+  } else if (Array.isArray(body.input)) {
+    // Push in a loop instead of spreading so large input arrays do not overflow the call stack.
+    for (const item of body.input) {
+      items.push(item);
+    }
   }
   items.forEach((item, index) => {
     const indexPrefix = `${SemanticConventions.LLM_INPUT_MESSAGES}.${index}.`;
@@ -238,6 +268,9 @@ export function getResponsesUsageAttributes(response: ResponseType): Attributes 
 export function getResponsesOutputMessagesAttributes(response: ResponseType): Attributes {
   const attributes: Attributes = {};
   const items = response.output;
+  if (!Array.isArray(items)) {
+    return attributes;
+  }
   items.forEach((item, index) => {
     const indexPrefix = `${SemanticConventions.LLM_OUTPUT_MESSAGES}.${index}.`;
     const itemAttributes = getResponseItemMessageAttributes(item, indexPrefix);
@@ -262,9 +295,13 @@ export function getResponsesOutputImageAttributes({
   body: ResponseCreateParamsBase;
 }): Attributes {
   const attributes: Attributes = {};
+  if (!Array.isArray(response.output)) {
+    return attributes;
+  }
   const imageFormat = getImageGenerationOutputFormat(body);
   let imageIndex = 0;
   for (const item of response.output) {
+    if (!isPresent(item) || typeof item !== "object") continue;
     if (item.type !== "image_generation_call" || !item.result) continue;
     attributes[
       `${SemanticConventions.OUTPUT_IMAGES}.${imageIndex}.${SemanticConventions.IMAGE_URL}`
@@ -285,7 +322,9 @@ function withoutGeneratedImageResults(
   items: ReadonlyArray<ResponseInputItem | ResponseOutputItem>,
 ): unknown[] {
   return items.map((item) => {
-    if (item.type !== "image_generation_call") return item;
+    if (!isPresent(item) || typeof item !== "object" || item.type !== "image_generation_call") {
+      return item;
+    }
     const { result: _result, ...imageGenerationCall } = item;
     return imageGenerationCall;
   });
@@ -299,7 +338,9 @@ function withoutGeneratedImageResults(
 export function stringifyResponse(response: ResponseType): string {
   return JSON.stringify({
     ...response,
-    output: response.output ? withoutGeneratedImageResults(response.output) : response.output,
+    output: Array.isArray(response.output)
+      ? withoutGeneratedImageResults(response.output)
+      : response.output,
   });
 }
 
@@ -311,25 +352,4 @@ export function stringifyResponse(response: ResponseType): string {
 export function stringifyResponseCreateParams(body: ResponseCreateParamsBase): string {
   if (!Array.isArray(body.input)) return JSON.stringify(body);
   return JSON.stringify({ ...body, input: withoutGeneratedImageResults(body.input) });
-}
-
-export async function consumeResponseStreamEvents(
-  stream: Stream<ResponseStreamEvent>,
-): Promise<ResponseType | undefined> {
-  let response: ResponseType | undefined;
-
-  for await (const event of stream) {
-    switch (event.type) {
-      // A stream can end on any of these; the incomplete and failed ones still carry the
-      // partial output and the usage.
-      case "response.completed":
-      case "response.incomplete":
-      case "response.failed": {
-        response = event.response;
-        break;
-      }
-    }
-  }
-
-  return response;
 }
