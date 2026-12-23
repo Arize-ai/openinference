@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.95](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-langchain-v0.1.94...python-openinference-instrumentation-langchain-v0.1.95) (2026-12-23)
+
+
+### Bug Fixes
+
+* **langchain:** restrict AGENT span kind inference to chain runs ([#4653](https://github.com/Arize-ai/openinference/issues/4653)) ([e6ffda0](https://github.com/Arize-ai/openinference/commit/e6ffda09e9770bf474e95db0a1e6f4285f3ae2a1))
+* **langchain:** tolerate unused type ignores in composition test under latest deps ([#4848](https://github.com/Arize-ai/openinference/issues/4848)) ([39d453e](https://github.com/Arize-ai/openinference/commit/39d453e38afc6f0484a1321e4253fb0ba3dc0c45))
+
 ## [0.1.94](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-langchain-v0.1.93...python-openinference-instrumentation-langchain-v0.1.94) (2026-12-17)
 
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.82](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-v0.1.81...python-openinference-instrumentation-openai-v0.1.82) (2026-12-23)
+
+
+### Bug Fixes
+
+* **openai:** handle configuration_update response output item type ([#4849](https://github.com/Arize-ai/openinference/issues/4849)) ([02a5f57](https://github.com/Arize-ai/openinference/commit/02a5f570fe082efb3bda01912150a4e51c69f3e5))
+
 ## [0.1.81](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-v0.1.80...python-openinference-instrumentation-openai-v0.1.81) (2026-12-17)
 
 

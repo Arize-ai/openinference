@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.9.5](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-agents-v2.9.4...python-openinference-instrumentation-openai-agents-v2.9.5) (2026-12-23)
+
+
+### Bug Fixes
+
+* **openai_agents:** type-check against openai 3.74.0 response item unions ([#4851](https://github.com/Arize-ai/openinference/issues/4851)) ([bbb1f6d](https://github.com/Arize-ai/openinference/commit/bbb1f6d117977913c112287f0c0bf91dccd871ae))
+
 ## [2.9.4](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openai-agents-v2.9.3...python-openinference-instrumentation-openai-agents-v2.9.4) (2026-12-17)
 
 

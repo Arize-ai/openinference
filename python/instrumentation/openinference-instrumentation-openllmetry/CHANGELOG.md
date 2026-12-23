@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.39](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openllmetry-v0.1.38...python-openinference-instrumentation-openllmetry-v0.1.39) (2026-12-23)
+
+
+### Bug Fixes
+
+* **openllmetry:** record reasoning and cache write token counts ([#4461](https://github.com/Arize-ai/openinference/issues/4461)) ([97129ed](https://github.com/Arize-ai/openinference/commit/97129ed6d04c6f9e3b814628673ecf519464ab15))
+
 ## [0.1.38](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-openllmetry-v0.1.37...python-openinference-instrumentation-openllmetry-v0.1.38) (2026-12-17)
 
 
