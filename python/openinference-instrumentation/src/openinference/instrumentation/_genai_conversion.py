@@ -145,6 +145,10 @@ def get_genai_usage_attributes(
             SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE,
             GenAIAttributes.GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS,
         ),
+        (
+            SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING,
+            GenAIAttributes.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS,
+        ),
     ):
         value = attributes.get(oi_key)
         if value is not None:
