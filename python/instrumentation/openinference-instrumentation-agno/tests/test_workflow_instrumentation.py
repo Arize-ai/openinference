@@ -1118,6 +1118,34 @@ class TestWorkflowBackgroundRuns:
         )
 
 
+def test_workflow_step_and_parallel_with_none_name(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_agno_instrumentation: Any,
+) -> None:
+    """Workflow, Step, and Parallel with name=None fall back to default span names (#4639)."""
+    from agno.workflow.parallel import Parallel
+
+    step = Step(executor=_function_step)
+    step.name = None
+    workflow = Workflow(
+        name=None,
+        steps=[
+            Parallel(
+                step,
+                name=None,
+            )
+        ],
+    )
+    result = workflow.run(input="hello")
+    assert result is not None
+
+    span_names = {span.name for span in in_memory_span_exporter.get_finished_spans()}
+    assert "Workflow.run" in span_names
+    assert "Parallel.execute" in span_names
+    assert "Step.execute" in span_names
+
+
 # mime types
 TEXT = OpenInferenceMimeTypeValues.TEXT.value
 JSON = OpenInferenceMimeTypeValues.JSON.value
