@@ -64,6 +64,7 @@ from .config import (
     mask_without_externalization,
 )
 from .context_attributes import get_attributes_from_context
+from .logging import logger
 
 if TYPE_CHECKING:
     from ._types import OpenInferenceSpanKind
@@ -1022,7 +1023,11 @@ def _infer_tool_parameters(
         if not has_default:
             required_properties.append(param_name)
         annotation = param.annotation
-        property_data.update(_get_jsonschema_type(annotation))
+        try:
+            property_data.update(_get_jsonschema_type(annotation))
+        except Exception as error:
+            # A pydantic model can refuse to produce a schema; the tool must still run.
+            logger.warning(f"Failed to infer the JSON schema of parameter {param_name!r}: {error}")
         metadata = getattr(annotation, "__metadata__", None)
         description: Optional[str] = None
         if metadata and isinstance(first_metadata := metadata[0], str):
