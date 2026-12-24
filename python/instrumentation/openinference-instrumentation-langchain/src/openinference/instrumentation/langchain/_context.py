@@ -22,10 +22,18 @@ The boundaries are:
   manager method returns, so that method is wrapped to attach, in the caller's frame, the
   span of the run it has just started.
 
+The async wrappers also end a run that a cancellation leaves open. Some versions of LangChain
+send no end or error callback for a cancelled chat model, tool or retriever call, and without
+one the run would stay in the tracer and its span would never be exported. A run is ended once
+the cancellation leaves the method that would have reported it, and only if it is still open,
+so a run that LangChain does end is left to it. For chat models that method is `agenerate`,
+which collects the runs that `_agenerate_with_cache` executes for it.
+
 All of this relies on LangChain internals. Each patch is applied independently, and one whose
 target is missing is skipped, leaving that boundary without propagation.
 """
 
+import asyncio
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -68,6 +76,13 @@ _awaiting_run: ContextVar[Optional[_Scope]] = ContextVar(
     "openinference_langchain_awaiting_run", default=None
 )
 
+# The chat model runs being generated for the innermost `BaseChatModel.agenerate` call. The
+# list is shared with the tasks in which `agenerate` generates them, which copy the context.
+_generating: ContextVar[Optional[List[UUID]]] = ContextVar(
+    "openinference_langchain_generating", default=None
+)
+
+_AGENERATE = ("langchain_core.language_models.chat_models", "BaseChatModel", "agenerate")
 _GENERATE = (
     ("langchain_core.language_models.chat_models", "BaseChatModel", "_generate_with_cache"),
     ("langchain_core.language_models.chat_models", "BaseChatModel", "_agenerate_with_cache"),
@@ -131,6 +146,7 @@ class _ContextPropagator:
             for module_name in names:
                 if self._patch(module_name, None, "set_config_context", self._config_context):
                     break
+        self._patch(*_AGENERATE, self._wrap_agenerate)
         for module_name, class_name, method in _GENERATE:
             self._patch(module_name, class_name, method, self._wrap_generate)
         for module_name, class_name, method in _RUN:
@@ -274,10 +290,30 @@ class _ContextPropagator:
                 return wrapped(*args, **kwargs)
 
         async def asynchronous(wrapped: Callable[..., Any], _: Any, args: Any, kwargs: Any) -> Any:
-            with self._starting(_Scope()):
-                return await wrapped(*args, **kwargs)
+            scope = _Scope()
+            with self._starting(scope):
+                try:
+                    return await wrapped(*args, **kwargs)
+                except asyncio.CancelledError as error:
+                    self._tracer._end_abandoned_run(scope.run_id, error)
+                    raise
 
         return asynchronous if iscoroutinefunction(original) else sync
+
+    def _wrap_agenerate(self, _: Callable[..., Any]) -> _Wrapper:
+        async def wrapper(wrapped: Callable[..., Any], __: Any, args: Any, kwargs: Any) -> Any:
+            runs: List[UUID] = []
+            token = _generating.set(runs)
+            try:
+                return await wrapped(*args, **kwargs)
+            except asyncio.CancelledError as error:
+                for run_id in runs:
+                    self._tracer._end_abandoned_run(run_id, error)
+                raise
+            finally:
+                _generating.reset(token)
+
+        return wrapper
 
     def _wrap_generate(self, original: Callable[..., Any]) -> _Wrapper:
         parameters = signature(original)
@@ -301,7 +337,10 @@ class _ContextPropagator:
         async def asynchronous(
             wrapped: Callable[..., Any], instance: Any, args: Any, kwargs: Any
         ) -> Any:
-            with self._activate(run_id_for(instance, args, kwargs)):
+            run_id = run_id_for(instance, args, kwargs)
+            if run_id is not None and (runs := _generating.get()) is not None:
+                runs.append(run_id)
+            with self._activate(run_id):
                 return await wrapped(*args, **kwargs)
 
         return asynchronous if iscoroutinefunction(original) else sync
