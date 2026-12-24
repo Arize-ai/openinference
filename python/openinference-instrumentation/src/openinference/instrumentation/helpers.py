@@ -39,8 +39,8 @@ def safe_json_dumps(obj: Any, **kwargs: Any) -> str:
 
 
 def _fallback_text(obj: Any) -> str:
-    # str() recurses too, so a deeply nested value raises RecursionError here as
-    # well. A placeholder naming the type is the last fallback, and cannot raise.
+    # str() recurses too and can raise RecursionError on a deeply nested value, or
+    # whatever a __repr__ raises. A placeholder naming the type cannot raise.
     try:
         return str(obj)
     except Exception:

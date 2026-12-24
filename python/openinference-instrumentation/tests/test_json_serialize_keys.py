@@ -193,13 +193,30 @@ def test_circular_reference_fallback_logs_the_exception(
     assert all(r.exc_info and isinstance(r.exc_info[1], ValueError) for r in errors)
 
 
-def test_deeply_nested_value_falls_back_to_a_type_placeholder() -> None:
-    # Not circular, but too deep for json.dumps and for str(), so both raise RecursionError.
+def test_deeply_nested_value_does_not_raise() -> None:
+    # Whether json.dumps or str() gets through this depth depends on the interpreter
+    # build and the stack size, so only the contract is fixed: no raise, valid JSON.
     nested: Dict[str, Any] = {}
     current = nested
     for _ in range(50_000):
         current["a"] = {}
         current = current["a"]
 
-    assert json.loads(_json_serialize(nested)) == "<unserializable dict>"
-    assert json.loads(safe_json_dumps(nested)) == "<unserializable dict>"
+    json.loads(_json_serialize(nested))
+    json.loads(safe_json_dumps(nested))
+
+
+class _Unprintable:
+    def __repr__(self) -> str:
+        raise RuntimeError("no repr")
+
+
+def test_value_whose_str_raises_falls_back_to_a_type_placeholder() -> None:
+    # The cycle comes first, so json.dumps raises ValueError before default=str
+    # reaches the element whose repr() raises.
+    items: List[Any] = []
+    items.append(items)
+    items.append(_Unprintable())
+
+    assert json.loads(_json_serialize(items)) == "<unserializable list>"
+    assert json.loads(safe_json_dumps(items)) == "<unserializable list>"
