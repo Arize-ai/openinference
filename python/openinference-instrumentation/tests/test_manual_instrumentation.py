@@ -3183,6 +3183,44 @@ def test_infer_tool_parameters_for_pydantic_model_emits_no_deprecation_warning()
     assert schema["properties"]["location"] == Location.model_json_schema()
 
 
+def test_infer_tool_parameters_resolves_string_annotations() -> None:
+    def get_weather(city: "str", days: "Optional[int]" = None) -> "str":
+        return city
+
+    schema = _infer_tool_parameters(
+        callable=get_weather, tool_name="get_weather", tool_description=None
+    )
+
+    assert schema["properties"] == {
+        "city": {"type": "string"},
+        "days": {"default": None, "anyOf": [{"type": "integer"}, {"type": "null"}]},
+    }
+
+
+def test_infer_tool_parameters_keeps_unresolvable_string_annotations() -> None:
+    def lookup(key: "OnlyForTypeCheckers", limit: "int" = 1) -> None:  # type: ignore[name-defined]  # noqa: F821
+        pass
+
+    schema = _infer_tool_parameters(callable=lookup, tool_name="lookup", tool_description=None)
+
+    assert schema["properties"] == {"key": {}, "limit": {"default": 1}}
+
+
+def test_infer_tool_parameters_for_pep_604_union() -> None:
+    def search(query: str | None, tags: list[str] | None = None) -> None:
+        pass
+
+    schema = _infer_tool_parameters(callable=search, tool_name="search", tool_description=None)
+
+    assert schema["properties"] == {
+        "query": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "tags": {
+            "default": None,
+            "anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "null"}],
+        },
+    }
+
+
 def test_infer_tool_parameters() -> None:
     class PydanticModel(pydantic.BaseModel):
         string_param: str
