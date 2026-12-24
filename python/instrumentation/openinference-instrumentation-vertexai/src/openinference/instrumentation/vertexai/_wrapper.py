@@ -195,7 +195,7 @@ class _CallbackForIterable:
             _finish(span, self._result())
         elif isinstance(obj, BaseException):
             self._is_finished = True
-            _finish(span, obj)
+            _finish(span, self._result(), error=obj)
         return cast(_AnyT, obj)
 
     def __del__(self) -> None:
@@ -301,7 +301,13 @@ def _use_span(span: Span) -> Callable[[], ContextManager[Span]]:
     return lambda: cast(ContextManager[Span], use_span(span, False, False, False))
 
 
-def _finish(span: Span, result: Any, *, set_ok_status: bool = True) -> None:
+def _finish(
+    span: Span,
+    result: Any,
+    *,
+    set_ok_status: bool = True,
+    error: Optional[BaseException] = None,
+) -> None:
     if isinstance(result, BaseException):
         span.record_exception(result)
         span.set_status(Status(StatusCode.ERROR, f"{type(result).__name__}: {result}"))
@@ -316,7 +322,10 @@ def _finish(span: Span, result: Any, *, set_ok_status: bool = True) -> None:
         _update_span(result, span)
     except BaseException as exc:
         logger.exception(str(exc))
-    if set_ok_status:
+    if error is not None:
+        span.record_exception(error)
+        span.set_status(Status(StatusCode.ERROR, f"{type(error).__name__}: {error}"))
+    elif set_ok_status:
         span.set_status(Status(StatusCode.OK))
     span.end()
 
