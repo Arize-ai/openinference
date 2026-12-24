@@ -154,6 +154,7 @@ def _finish_tracing(
     attributes: Iterable[tuple[str, AttributeValue]],
     status: Optional[trace_api.Status] = None,
 ) -> None:
+    attributes_dict: Optional[dict[str, AttributeValue]] = None
     try:
         attributes_dict = dict(attributes)
     except Exception:
