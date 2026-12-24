@@ -204,7 +204,7 @@ class _ChatCompletionAccumulator:
                         reasoning_content=_StringAccumulator(),
                         reasoning=_StringAccumulator(),
                         function_call=_ValuesAccumulator(arguments=_StringAccumulator()),
-                        tool_calls=_IndexedAccumulator(
+                        tool_calls=_ToolCallsAccumulator(
                             lambda: _ValuesAccumulator(
                                 id=_StringAccumulator(),
                                 function=_ValuesAccumulator(arguments=_StringAccumulator()),
@@ -396,4 +396,41 @@ class _IndexedAccumulator:
         if not values or not hasattr(values, "get") or (index := values.get("index")) is None:
             return self
         self._indexed[index] += values
+        return self
+
+
+class _ToolCallsAccumulator(_IndexedAccumulator):
+    """
+    Streamed tool calls. Some OpenAI-compatible servers, such as Gemini's, leave `index` out
+    of tool call deltas. Such a delta starts a new call when its `id` differs from the latest
+    call's (or, without an `id`, when it names a function), and otherwise continues the latest
+    call.
+    """
+
+    __slots__ = ("_latest_index", "_latest_id", "_next_index")
+
+    def __init__(self, factory: Callable[[], _ValuesAccumulator]) -> None:
+        super().__init__(factory)
+        self._latest_index = -1
+        self._latest_id: Optional[str] = None
+        self._next_index = 0
+
+    def __iadd__(self, values: Optional[Mapping[str, Any]]) -> "_ToolCallsAccumulator":
+        if not values or not hasattr(values, "get"):
+            return self
+        if isinstance(index := values.get("index"), int):
+            self._latest_index = index
+            self._next_index = max(self._next_index, index + 1)
+        else:
+            call_id = values.get("id")
+            function = values.get("function")
+            names_function = isinstance(function, Mapping) and function.get("name") is not None
+            if self._latest_index < 0 or (
+                call_id != self._latest_id if call_id else names_function
+            ):
+                self._latest_index = self._next_index
+                self._next_index += 1
+                self._latest_id = call_id
+            values = {**values, "index": self._latest_index}
+        super().__iadd__(values)
         return self

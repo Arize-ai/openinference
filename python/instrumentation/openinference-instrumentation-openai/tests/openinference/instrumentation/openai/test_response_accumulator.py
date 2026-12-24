@@ -59,3 +59,92 @@ def test_reasoning_and_content_accumulate_independently() -> None:
 
     assert message["reasoning_content"] == "First, think."
     assert message["content"] == "The answer is 4."
+
+
+def _unvalidated_chunk(
+    delta: Dict[str, Any], finish_reason: Optional[str] = None
+) -> ChatCompletionChunk:
+    # The SDK builds stream chunks without validation, so a tool call delta that has no
+    # `index` (as Gemini's OpenAI-compatible endpoint sends) reaches the accumulator as is.
+    choice: Dict[str, Any] = {"index": 0, "delta": delta, "finish_reason": finish_reason}
+    return ChatCompletionChunk.construct(
+        id="chatcmpl-x",
+        object="chat.completion.chunk",
+        created=1,
+        model="gemini-2.5-flash",
+        choices=[choice],
+    )
+
+
+def _tool_call(call_id: Optional[str], name: Optional[str], arguments: str) -> Dict[str, Any]:
+    function: Dict[str, Any] = {"arguments": arguments}
+    if name is not None:
+        function["name"] = name
+    tool_call: Dict[str, Any] = {"type": "function", "function": function}
+    if call_id is not None:
+        tool_call["id"] = call_id
+    return tool_call
+
+
+def test_streamed_tool_calls_without_index_are_kept() -> None:
+    chunks = [
+        _unvalidated_chunk(
+            {
+                "role": "assistant",
+                "tool_calls": [_tool_call("call_paris", "get_weather", '{"city":"Paris"}')],
+            }
+        ),
+        _unvalidated_chunk(
+            {
+                "role": "assistant",
+                "tool_calls": [_tool_call("call_tokyo", "get_weather", '{"city":"Tokyo"}')],
+            },
+            finish_reason="tool_calls",
+        ),
+    ]
+
+    message = _accumulated_message(chunks)
+
+    assert [
+        (tool_call["index"], tool_call["id"], tool_call["function"])
+        for tool_call in message["tool_calls"]
+    ] == [
+        (0, "call_paris", {"name": "get_weather", "arguments": '{"city":"Paris"}'}),
+        (1, "call_tokyo", {"name": "get_weather", "arguments": '{"city":"Tokyo"}'}),
+    ]
+
+
+def test_streamed_tool_call_arguments_without_index_join_the_latest_call() -> None:
+    chunks = [
+        _unvalidated_chunk(
+            {"role": "assistant", "tool_calls": [_tool_call("call_1", "search", '{"q":')]}
+        ),
+        _unvalidated_chunk(
+            {"tool_calls": [_tool_call(None, None, '"cats"}')]}, finish_reason="tool_calls"
+        ),
+    ]
+
+    message = _accumulated_message(chunks)
+
+    assert [(tool_call["id"], tool_call["function"]) for tool_call in message["tool_calls"]] == [
+        ("call_1", {"name": "search", "arguments": '{"q":"cats"}'}),
+    ]
+
+
+def test_streamed_tool_calls_with_index_are_unchanged() -> None:
+    chunks = [
+        _chunk(
+            {"role": "assistant", "tool_calls": [{"index": 1, **_tool_call("call_b", "b", "{}")}]}
+        ),
+        _chunk(
+            {"tool_calls": [{"index": 0, **_tool_call("call_a", "a", "{}")}]},
+            finish_reason="tool_calls",
+        ),
+    ]
+
+    message = _accumulated_message(chunks)
+
+    assert [(tool_call["index"], tool_call["id"]) for tool_call in message["tool_calls"]] == [
+        (0, "call_a"),
+        (1, "call_b"),
+    ]
