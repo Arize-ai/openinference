@@ -843,6 +843,160 @@ const generateVercelAttributeTestCases = (): SpanProcessorTestCase[] => {
         },
       },
     ],
+    // Tool calls are numbered on their own, not by their position among the content parts
+    [
+      `${VercelAISemanticConventions.PROMPT_MESSAGES} to ${SemanticConventions.LLM_INPUT_MESSAGES} (tool call after a text part)`,
+      {
+        vercelFunctionName: "ai.generateText.doGenerate",
+        vercelAttributes: {
+          [VercelAISemanticConventions.PROMPT_MESSAGES]: JSON.stringify([
+            {
+              role: "assistant",
+              content: [
+                { type: "text", text: "Let me check the weather." },
+                {
+                  type: "tool-call",
+                  toolCallId: "call-1",
+                  toolName: "weather",
+                  input: { city: "Paris" },
+                },
+              ],
+            },
+          ]),
+        },
+        expectedOpenInferenceAttributes: {
+          [`${SemanticConventions.LLM_INPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_ROLE}`]:
+            "assistant",
+          [`${SemanticConventions.LLM_INPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_CONTENTS}.0.${SemanticConventions.MESSAGE_CONTENT_TEXT}`]:
+            "Let me check the weather.",
+          [`${SemanticConventions.LLM_INPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_TOOL_CALLS}.0.${SemanticConventions.TOOL_CALL_ID}`]:
+            "call-1",
+          [`${SemanticConventions.LLM_INPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_TOOL_CALLS}.0.${SemanticConventions.TOOL_CALL_FUNCTION_NAME}`]:
+            "weather",
+          [`${SemanticConventions.LLM_INPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_TOOL_CALLS}.0.${SemanticConventions.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}`]:
+            JSON.stringify({ city: "Paris" }),
+          [`${SemanticConventions.LLM_INPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_TOOL_CALLS}.1.${SemanticConventions.TOOL_CALL_ID}`]:
+            undefined,
+          [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
+        },
+      },
+    ],
+    // A provider-executed tool result in an assistant message is not a tool call
+    [
+      `${VercelAISemanticConventions.PROMPT_MESSAGES} to ${SemanticConventions.LLM_INPUT_MESSAGES} (assistant message with a provider-executed tool result)`,
+      {
+        vercelFunctionName: "ai.generateText.doGenerate",
+        vercelAttributes: {
+          [VercelAISemanticConventions.PROMPT_MESSAGES]: JSON.stringify([
+            {
+              role: "assistant",
+              content: [
+                {
+                  type: "tool-call",
+                  toolCallId: "search-1",
+                  toolName: "web_search",
+                  input: { query: "weather Paris" },
+                  providerExecuted: true,
+                },
+                {
+                  type: "tool-result",
+                  toolCallId: "search-1",
+                  toolName: "web_search",
+                  output: { type: "json", value: { results: ["sunny"] } },
+                },
+              ],
+            },
+          ]),
+        },
+        expectedOpenInferenceAttributes: {
+          [`${SemanticConventions.LLM_INPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_TOOL_CALLS}.0.${SemanticConventions.TOOL_CALL_ID}`]:
+            "search-1",
+          [`${SemanticConventions.LLM_INPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_TOOL_CALLS}.0.${SemanticConventions.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}`]:
+            JSON.stringify({ query: "weather Paris" }),
+          [`${SemanticConventions.LLM_INPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_TOOL_CALLS}.1.${SemanticConventions.TOOL_CALL_ID}`]:
+            undefined,
+          [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
+        },
+      },
+    ],
+    // AI SDK tool result outputs are { type, value } wrappers; the content is the value
+    [
+      `${VercelAISemanticConventions.PROMPT_MESSAGES} to ${SemanticConventions.LLM_INPUT_MESSAGES} (tool results with { type, value } outputs)`,
+      {
+        vercelFunctionName: "ai.generateText.doGenerate",
+        vercelAttributes: {
+          [VercelAISemanticConventions.PROMPT_MESSAGES]: JSON.stringify([
+            {
+              role: "tool",
+              content: [
+                {
+                  type: "tool-result",
+                  toolCallId: "call-1",
+                  toolName: "weather",
+                  output: { type: "text", value: "sunny" },
+                },
+                {
+                  type: "tool-result",
+                  toolCallId: "call-2",
+                  toolName: "forecast",
+                  output: { type: "json", value: { temperatureF: 72 } },
+                },
+                {
+                  type: "tool-result",
+                  toolCallId: "call-3",
+                  toolName: "alerts",
+                  output: { type: "error-text", value: "service unavailable" },
+                },
+              ],
+            },
+          ]),
+        },
+        expectedOpenInferenceAttributes: {
+          [`${SemanticConventions.LLM_INPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_CONTENT}`]:
+            "sunny",
+          [`${SemanticConventions.LLM_INPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_TOOL_CALL_ID}`]:
+            "call-1",
+          [`${SemanticConventions.LLM_INPUT_MESSAGES}.1.${SemanticConventions.MESSAGE_CONTENT}`]:
+            JSON.stringify({ temperatureF: 72 }),
+          [`${SemanticConventions.LLM_INPUT_MESSAGES}.1.${SemanticConventions.MESSAGE_TOOL_CALL_ID}`]:
+            "call-2",
+          [`${SemanticConventions.LLM_INPUT_MESSAGES}.2.${SemanticConventions.MESSAGE_CONTENT}`]:
+            "service unavailable",
+          [`${SemanticConventions.LLM_INPUT_MESSAGES}.2.${SemanticConventions.MESSAGE_ROLE}`]:
+            "tool",
+          [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
+        },
+      },
+    ],
+    // A denied tool execution keeps the denial and its reason, as in gen_ai.input.messages
+    [
+      `${VercelAISemanticConventions.PROMPT_MESSAGES} to ${SemanticConventions.LLM_INPUT_MESSAGES} (tool result with an execution-denied output)`,
+      {
+        vercelFunctionName: "ai.generateText.doGenerate",
+        vercelAttributes: {
+          [VercelAISemanticConventions.PROMPT_MESSAGES]: JSON.stringify([
+            {
+              role: "tool",
+              content: [
+                {
+                  type: "tool-result",
+                  toolCallId: "call-1",
+                  toolName: "deleteFile",
+                  output: { type: "execution-denied", reason: "Not approved" },
+                },
+              ],
+            },
+          ]),
+        },
+        expectedOpenInferenceAttributes: {
+          [`${SemanticConventions.LLM_INPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_CONTENT}`]:
+            JSON.stringify({ denied: true, reason: "Not approved" }),
+          [`${SemanticConventions.LLM_INPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_TOOL_CALL_ID}`]:
+            "call-1",
+          [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
+        },
+      },
+    ],
     // Tool result messages (role: "tool") - AI SDK v6 format with output
     [
       `${VercelAISemanticConventions.PROMPT_MESSAGES} to ${SemanticConventions.LLM_INPUT_MESSAGES} (tool results with output)`,
