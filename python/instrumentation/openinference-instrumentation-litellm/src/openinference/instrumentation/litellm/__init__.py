@@ -854,7 +854,9 @@ def _set_token_counts_from_usage(span: trace_api.Span, result: Any) -> None:
     if not usage:
         return
 
-    prompt_tokens = _get_value(usage, "prompt_tokens") or _get_value(usage, "input_tokens")
+    prompt_tokens = _get_value(usage, "prompt_tokens")
+    if prompt_tokens is None:
+        prompt_tokens = _get_value(usage, "input_tokens")
     if prompt_tokens is not None:
         _set_span_attribute(span, SpanAttributes.LLM_TOKEN_COUNT_PROMPT, prompt_tokens)
 
@@ -874,7 +876,9 @@ def _set_token_counts_from_usage(span: trace_api.Span, result: Any) -> None:
                 span, SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_AUDIO, audio_tokens
             )
 
-    completion_tokens = _get_value(usage, "completion_tokens") or _get_value(usage, "output_tokens")
+    completion_tokens = _get_value(usage, "completion_tokens")
+    if completion_tokens is None:
+        completion_tokens = _get_value(usage, "output_tokens")
     if completion_tokens is not None:
         _set_span_attribute(span, SpanAttributes.LLM_TOKEN_COUNT_COMPLETION, completion_tokens)
 
