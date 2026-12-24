@@ -76,6 +76,7 @@ def mock_llm_service() -> Mock:
     service = Mock(spec=TestLLMService)
     service.__class__ = TestLLMService
     service.__class__.__module__ = "pipecat.services.openai"
+    service.name = "TestLLMService#0"
     service.model_name = "gpt-4"
     service._settings = {"temperature": 0.7, "max_tokens": 100}
     return service
@@ -92,6 +93,7 @@ def mock_stt_service() -> Mock:
     service = Mock(spec=TestSTTService)
     service.__class__ = TestSTTService
     service.__class__.__module__ = "pipecat.services.deepgram"
+    service.name = "TestSTTService#0"
     service.model_name = "nova-2"
     service.sample_rate = 16000
     return service
@@ -108,6 +110,7 @@ def mock_tts_service() -> Mock:
     service = Mock(spec=TestTTSService)
     service.__class__ = TestTTSService
     service.__class__.__module__ = "pipecat.services.cartesia"
+    service.name = "TestTTSService#0"
     service.model_name = "sonic-english"
     service._voice_id = "female-1"
     service.sample_rate = 22050
