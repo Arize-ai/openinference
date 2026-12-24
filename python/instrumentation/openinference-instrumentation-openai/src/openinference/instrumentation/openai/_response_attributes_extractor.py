@@ -40,6 +40,23 @@ logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
 
+# The largest index put in an attribute name as is.
+_MAX_ATTRIBUTE_INDEX = 2**31 - 1
+
+
+def _attribute_index(index: Any, position: int) -> Optional[int]:
+    """
+    The index to name a choice's or embedding's attributes by, or None if the response gives none.
+    The response's index is used if it is an int in 0..2**31-1; any other value, such as a huge
+    number or a string from a misbehaving endpoint, is replaced by the item's position in the list.
+    """
+    if index is None:
+        return None
+    if isinstance(index, int) and 0 <= index <= _MAX_ATTRIBUTE_INDEX:
+        return index
+    return position
+
+
 class _ResponseAttributesExtractor:
     __slots__ = (
         "_openai",
@@ -176,8 +193,8 @@ class _ResponseAttributesExtractor:
             yield from self._get_attributes_from_completion_usage(usage)
 
         if (choices := getattr(completion, "choices", None)) and isinstance(choices, Iterable):
-            for choice in choices:
-                if (index := getattr(choice, "index", None)) is None:
+            for position, choice in enumerate(choices):
+                if (index := _attribute_index(getattr(choice, "index", None), position)) is None:
                     continue
                 if message := getattr(choice, "message", None):
                     for key, value in self._get_attributes_from_chat_completion_message(message):
@@ -198,8 +215,8 @@ class _ResponseAttributesExtractor:
             yield from self._get_attributes_from_completion_usage(usage)
 
         if (choices := getattr(completion, "choices", None)) and isinstance(choices, Iterable):
-            for choice in choices:
-                if (index := getattr(choice, "index", None)) is None:
+            for position, choice in enumerate(choices):
+                if (index := _attribute_index(getattr(choice, "index", None), position)) is None:
                     continue
                 if text := getattr(choice, "text", None):
                     yield (
@@ -223,9 +240,9 @@ class _ResponseAttributesExtractor:
             yield f"{SpanAttributes.EMBEDDING_MODEL_NAME}", model
         if (data := getattr(response, "data", None)) and isinstance(data, Iterable):
             # Extract embedding vectors using the explicit index from each embedding object
-            for embedding_item in data:
+            for position, embedding_item in enumerate(data):
                 # Use the explicit index field from the API response
-                index = getattr(embedding_item, "index", None)
+                index = _attribute_index(getattr(embedding_item, "index", None), position)
                 if index is None:
                     continue
 
