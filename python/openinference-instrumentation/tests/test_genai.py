@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from typing import Any, Dict, Mapping
+from typing import Any, Dict, Iterator, Mapping
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -30,6 +30,7 @@ from openinference.instrumentation._genai_conversion import (
     get_genai_base_attributes,
 )
 from openinference.semconv.trace import (
+    ChoiceAttributes,
     OpenInferenceMimeTypeValues,
     OpenInferenceSpanKindValues,
     RerankerAttributes,
@@ -1074,3 +1075,47 @@ def test_genai_semconv_only_keeps_user_defined_genai_attributes(
     attributes = dict(in_memory_span_exporter.get_finished_spans()[0].attributes or {})
     assert attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "custom-model"
     assert SpanAttributes.LLM_MODEL_NAME not in attributes
+
+
+class _ScanCountingAttributes(Dict[str, Any]):
+    scans = 0
+
+    def __iter__(self) -> Iterator[str]:
+        self.scans += 1
+        return super().__iter__()
+
+    def keys(self) -> Any:
+        self.scans += 1
+        return super().keys()
+
+    def values(self) -> Any:
+        self.scans += 1
+        return super().values()
+
+    def items(self) -> Any:
+        self.scans += 1
+        return super().items()
+
+
+def _count_attribute_scans(num_choices: int) -> int:
+    attributes = _ScanCountingAttributes(
+        {
+            SpanAttributes.OPENINFERENCE_SPAN_KIND: "LLM",
+            **{
+                f"{SpanAttributes.LLM_CHOICES}.{i}.{ChoiceAttributes.COMPLETION_TEXT}": f"c{i}"
+                for i in range(num_choices)
+            },
+        }
+    )
+    assert get_genai_attributes(attributes)
+    return attributes.scans
+
+
+def test_span_attributes_are_not_scanned_once_per_choice() -> None:
+    # Without llm.finish_reason, resolving the default finish reason scans every
+    # attribute; doing it per choice made ending a many-choice span quadratic.
+    few = _count_attribute_scans(10)
+    many = _count_attribute_scans(100)
+
+    assert few > 0
+    assert many == few

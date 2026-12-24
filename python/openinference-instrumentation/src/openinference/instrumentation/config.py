@@ -8,6 +8,7 @@ from typing import (
     Callable,
     Dict,
     FrozenSet,
+    Iterable,
     Optional,
     Type,
     Union,
@@ -29,8 +30,10 @@ from opentelemetry.util.types import AttributeValue
 from typing_extensions import TypeGuard
 
 from openinference.semconv.trace import (
+    AnnotationAttributes,
     DocumentAttributes,
     EmbeddingAttributes,
+    EvaluationAttributes,
     ImageAttributes,
     MessageAttributes,
     MessageContentAttributes,
@@ -403,6 +406,8 @@ class TraceConfig:
             return None
         elif self.hide_outputs and _is_within(key, RerankerAttributes.RERANKER_OUTPUT_DOCUMENTS):
             return None
+        elif (self.hide_inputs or self.hide_outputs) and _is_feedback_free_text(key):
+            value = REDACTED_VALUE
         elif (
             self.hide_retrieval_documents or self.hide_outputs
         ) and _is_retrieval_document_content(key):
@@ -618,6 +623,34 @@ def _is_retrieval_document_content(key: str) -> bool:
     )
 
 
+_FEEDBACK_COLLECTIONS = (
+    SpanAttributes.ANNOTATIONS,
+    SpanAttributes.TRACE_ANNOTATIONS,
+    SpanAttributes.SESSION_ANNOTATIONS,
+    SpanAttributes.EVALUATIONS,
+    SpanAttributes.TRACE_EVALUATIONS,
+    SpanAttributes.SESSION_EVALUATIONS,
+)
+_FEEDBACK_FREE_TEXT_SUFFIXES = tuple(
+    f".{leaf}"
+    for leaf in (
+        AnnotationAttributes.ANNOTATION_EXPLANATION,
+        AnnotationAttributes.ANNOTATION_METADATA,
+        EvaluationAttributes.EVALUATION_EXPLANATION,
+        EvaluationAttributes.EVALUATION_METADATA,
+    )
+)
+
+
+def _is_feedback_free_text(key: str) -> bool:
+    """True for the explanation or metadata of an annotation or evaluation, e.g.
+    ``evaluations.0.evaluation.explanation`` / ``trace.annotations.0.annotation.metadata``,
+    which can quote the inputs and outputs being judged."""
+    return key.endswith(_FEEDBACK_FREE_TEXT_SUFFIXES) and any(
+        key.startswith(f"{collection}.") for collection in _FEEDBACK_COLLECTIONS
+    )
+
+
 def _is_input_image(key: str) -> bool:
     """True for an image nested under an input message content item and for the
     span-level input.images namespace."""
@@ -731,10 +764,18 @@ def get_current_trace_config(default: TraceConfig) -> TraceConfig:
     hidden = cast(Optional[FrozenSet[str]], get_value(_HIDDEN_FIELDS_KEY))
     if not hidden:
         return default
+    return _with_hidden_fields(default, hidden)
+
+
+def _with_hidden_fields(config: TraceConfig, hidden: Iterable[str]) -> TraceConfig:
+    """Return ``config`` with the named ``hide_*`` fields set to ``True``."""
+    names = [name for name in hidden if not getattr(config, name)]
+    if not names:
+        return config
     # Copy instead of dataclasses.replace so __post_init__ does not re-read the
     # environment or reload the blob uploader.
-    merged = copy.copy(default)
-    for name in hidden:
+    merged = copy.copy(config)
+    for name in names:
         object.__setattr__(merged, name, True)
     return merged
 

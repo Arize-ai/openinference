@@ -1,8 +1,11 @@
-from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Union, cast
+import traceback
+from types import TracebackType
+from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Type, Union, cast
 
 import wrapt
-from opentelemetry.trace import Span
-from opentelemetry.util.types import AttributeValue
+from opentelemetry.semconv.trace import SpanAttributes as OTELSpanAttributes
+from opentelemetry.trace import Span, Status, StatusCode
+from opentelemetry.util.types import Attributes, AttributeValue
 
 from openinference.semconv.trace import (
     OpenInferenceSpanKindValues,
@@ -17,6 +20,7 @@ from ._attributes import (
 from ._genai_conversion import get_genai_attributes, is_openinference_attribute
 from ._types import OpenInferenceMimeType
 from .config import (
+    REDACTED_VALUE,
     TraceConfig,
     mask_without_externalization,
 )
@@ -39,6 +43,28 @@ _REPLAYED_ATTRIBUTES = frozenset(
         SpanAttributes.LLM_MODEL_NAME,
     )
 )
+
+
+_EXCEPTION_EVENT_NAME = "exception"
+_EXCEPTION_TYPE = OTELSpanAttributes.EXCEPTION_TYPE
+_EXCEPTION_MESSAGE = OTELSpanAttributes.EXCEPTION_MESSAGE
+_EXCEPTION_STACKTRACE = OTELSpanAttributes.EXCEPTION_STACKTRACE
+_EXCEPTION_ESCAPED = OTELSpanAttributes.EXCEPTION_ESCAPED
+
+
+def _redact_exception_text(attributes: Attributes) -> Attributes:
+    """Redact the exception message and stacktrace, which often quote inputs or outputs."""
+    if not attributes:
+        return attributes
+    return {
+        k: REDACTED_VALUE if k in (_EXCEPTION_MESSAGE, _EXCEPTION_STACKTRACE) else v
+        for k, v in attributes.items()
+    }
+
+
+def _stacktrace_without_message(exception: BaseException, exception_type: str) -> str:
+    frames = "".join(traceback.format_tb(exception.__traceback__))
+    return f"Traceback (most recent call last):\n{frames}{exception_type}: {REDACTED_VALUE}\n"
 
 
 def _make_room(span: Span, keys: Iterable[str]) -> None:
@@ -112,6 +138,82 @@ class OpenInferenceSpan(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,ty
                 self._self_replayed_attributes[key] = (
                     tuple(masked_value) if isinstance(masked_value, list) else masked_value
                 )
+
+    def _hides_error_text(self) -> bool:
+        # Error messages routinely quote the input or output they failed on.
+        return bool(self._self_config.hide_inputs or self._self_config.hide_outputs)
+
+    def set_status(
+        self,
+        status: Union[Status, StatusCode],
+        description: Optional[str] = None,
+    ) -> None:
+        if self._hides_error_text():
+            if isinstance(status, Status):
+                if status.description:
+                    status = Status(status.status_code, REDACTED_VALUE)
+            elif description:
+                description = REDACTED_VALUE
+        span = cast(Span, self.__wrapped__)
+        if description is None:
+            span.set_status(status)
+        else:
+            span.set_status(status, description)
+
+    def add_event(
+        self,
+        name: str,
+        attributes: Attributes = None,
+        timestamp: Optional[int] = None,
+    ) -> None:
+        if name == _EXCEPTION_EVENT_NAME and self._hides_error_text():
+            attributes = _redact_exception_text(attributes)
+        cast(Span, self.__wrapped__).add_event(name, attributes, timestamp)
+
+    def record_exception(
+        self,
+        exception: BaseException,
+        attributes: Attributes = None,
+        timestamp: Optional[int] = None,
+        escaped: bool = False,
+    ) -> None:
+        span = cast(Span, self.__wrapped__)
+        if not self._hides_error_text():
+            span.record_exception(exception, attributes, timestamp, escaped)
+            return
+        # Same event as the SDK's record_exception, without the message.
+        module = type(exception).__module__
+        qualname = type(exception).__qualname__
+        exception_type = f"{module}.{qualname}" if module and module != "builtins" else qualname
+        event_attributes: Dict[str, AttributeValue] = {
+            _EXCEPTION_TYPE: exception_type,
+            _EXCEPTION_MESSAGE: REDACTED_VALUE,
+            _EXCEPTION_STACKTRACE: _stacktrace_without_message(exception, exception_type),
+            _EXCEPTION_ESCAPED: str(escaped),
+        }
+        if attributes:
+            event_attributes.update(_redact_exception_text(attributes) or {})
+        span.add_event(_EXCEPTION_EVENT_NAME, event_attributes, timestamp)
+
+    def __enter__(self) -> "OpenInferenceSpan":
+        return self
+
+    def __exit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc_val: Optional[BaseException],
+        exc_tb: Optional[TracebackType],
+    ) -> None:
+        # Mirrors the SDK span's __exit__, but through this proxy so that masking and
+        # end() apply. Delegating to the wrapped span would bypass both.
+        if exc_val is not None and self.is_recording():
+            if getattr(self.__wrapped__, "_record_exception", True):
+                self.record_exception(exc_val, escaped=True)
+            if getattr(self.__wrapped__, "_set_status_on_exception", True):
+                self.set_status(
+                    Status(StatusCode.ERROR, description=f"{type(exc_val).__name__}: {exc_val}")
+                )
+        self.end()
 
     def end(self, end_time: Optional[int] = None) -> None:
         already_ended = self._self_ended

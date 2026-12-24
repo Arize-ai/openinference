@@ -23,6 +23,7 @@ class TracerProvider(OTelTracerProvider):
             kwargs["span_limits"] = _create_span_limits_with_large_defaults()
         super().__init__(*args, **kwargs)
         self._oi_trace_config = config or TraceConfig()
+        self._oi_trace_config_is_explicit = config is not None
 
     def get_tracer(  # type: ignore[override,unused-ignore]
         self,
@@ -30,7 +31,11 @@ class TracerProvider(OTelTracerProvider):
         **kwargs: Any,
     ) -> OITracer:
         tracer = super().get_tracer(*args, **kwargs)
-        return OITracer(tracer, config=self._oi_trace_config)
+        oi_tracer = OITracer(tracer, config=self._oi_trace_config)
+        # Without an explicit config, the default TraceConfig must not override the
+        # config of an instrumentor's OITracer that wraps this one.
+        oi_tracer._self_config_is_explicit = self._oi_trace_config_is_explicit
+        return oi_tracer
 
 
 def _has_span_limits(*args: Any, **kwargs: Any) -> bool:
