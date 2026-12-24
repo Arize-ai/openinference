@@ -381,6 +381,66 @@ def test_chat_stream_context_manager_exit_raises(
     assert span.status.status_code == StatusCode.OK
 
 
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+async def test_chat_stream_close_raises_sets_error(
+    is_async: bool,
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    error = RuntimeError("close failed")
+
+    def _failing_close() -> None:
+        raise error
+
+    async def _failing_aclose() -> None:
+        raise error
+
+    with respx.mock(assert_all_called=True) as respx_mock:
+        respx_mock.post(path="/v1/chat/completions").mock(return_value=_streaming_response())
+        if is_async:
+            stream = await AsyncTogether().chat.completions.create(
+                model=_MODEL, messages=[{"role": "user", "content": "Hello"}], stream=True
+            )
+            monkeypatch.setattr(stream.response, "aclose", _failing_aclose)
+            async for _ in stream:
+                break
+            closing = stream.close()
+            # The span stays open until the close is awaited.
+            assert not in_memory_span_exporter.get_finished_spans()
+            with pytest.raises(RuntimeError) as exc_info:
+                await closing
+            assert exc_info.value is error
+            with pytest.raises(RuntimeError):
+                await stream.close()
+        else:
+            sync_stream = Together().chat.completions.create(
+                model=_MODEL, messages=[{"role": "user", "content": "Hello"}], stream=True
+            )
+            monkeypatch.setattr(sync_stream.response, "close", _failing_close)
+            for _ in sync_stream:
+                break
+            with pytest.raises(RuntimeError) as exc_info:
+                sync_stream.close()
+            assert exc_info.value is error
+            with pytest.raises(RuntimeError):
+                sync_stream.close()
+        # Restore the real close so the SDK's generator finalizer can run cleanly.
+        monkeypatch.undo()
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.description == "RuntimeError: close failed"
+    assert len(span.events) == 1
+    event = span.events[0]
+    assert event.name == "exception"
+    attrs = dict(event.attributes or {})
+    assert attrs["exception.type"] == "RuntimeError"
+    assert attrs["exception.message"] == "close failed"
+    assert dict(span.attributes or {})[SpanAttributes.OUTPUT_VALUE] == "1"
+
+
 @pytest.mark.vcr
 def test_suppress_tracing(in_memory_span_exporter: InMemorySpanExporter) -> None:
     from openinference.instrumentation import suppress_tracing
