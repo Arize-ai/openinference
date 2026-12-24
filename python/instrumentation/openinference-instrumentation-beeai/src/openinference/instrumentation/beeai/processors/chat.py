@@ -265,8 +265,10 @@ def _aggregate_msg_content(message: "AnyMessage") -> None:
         last_content = aggregated_content[-1] if aggregated_content else None
         if isinstance(last_content, MessageTextContent) and isinstance(content, MessageTextContent):
             last_content.text += content.text
-        elif isinstance(last_content, MessageToolCallContent) and isinstance(
-            content, MessageToolCallContent
+        elif (
+            isinstance(last_content, MessageToolCallContent)
+            and isinstance(content, MessageToolCallContent)
+            and last_content.id == content.id
         ):
             last_content.args += content.args
         else:

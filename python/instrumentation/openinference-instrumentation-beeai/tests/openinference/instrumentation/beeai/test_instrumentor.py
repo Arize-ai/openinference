@@ -1,3 +1,6 @@
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import pytest
@@ -256,6 +259,293 @@ async def test_agent(
     assert attrs.pop(f"{METADATA}.usage.prompt_tokens") == "252"
     assert attrs.pop(f"{METADATA}.usage.completion_tokens") == "39"
     assert attrs.pop(f"{METADATA}.usage.total_tokens") == "291"
+    cached_creation_tokens = attrs.pop(f"{METADATA}.usage.cached_creation_tokens", None)
+    cached_prompt_tokens = attrs.pop(f"{METADATA}.usage.cached_prompt_tokens", None)
+    if cached_creation_tokens is not None:
+        assert cached_creation_tokens == "0"
+    if cached_prompt_tokens is not None:
+        assert cached_prompt_tokens == "0"
+    assert attrs == {}, f"Unexpected keys found: {attrs}"
+
+
+@pytest.mark.asyncio
+async def test_parallel_tool_calls_preserved(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = json.dumps(
+        {
+            "id": "chatcmpl-parallel-1",
+            "object": "chat.completion",
+            "created": 1700000000,
+            "model": "gpt-4o-mini",
+            "choices": [
+                {
+                    "index": 0,
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "call_weather_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "get_weather",
+                                    "arguments": '{"city":"Paris"}',
+                                },
+                            },
+                            {
+                                "id": "call_time_2",
+                                "type": "function",
+                                "function": {
+                                    "name": "get_time",
+                                    "arguments": '{"city":"Tokyo"}',
+                                },
+                            },
+                        ],
+                    },
+                }
+            ],
+            "usage": {"prompt_tokens": 20, "completion_tokens": 16, "total_tokens": 36},
+        }
+    ).encode()
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *args: object) -> None:
+            return None
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key")
+        monkeypatch.setenv("OPENAI_API_BASE", f"http://127.0.0.1:{server.server_port}/v1")
+        llm = OpenAIChatModel(model_id="gpt-4o-mini")
+        await llm.run([UserMessage("Weather in Paris and time in Tokyo?")], stream=False)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    chat_spans = [
+        span
+        for span in in_memory_span_exporter.get_finished_spans()
+        if span.name == "OpenAIChatModel"
+    ]
+    assert len(chat_spans) == 1
+    attrs: dict[str, Any] = dict(chat_spans[0].attributes or {})
+    assert attrs.pop(INPUT_MIME_TYPE) == JSON
+    assert attrs.pop(OUTPUT_MIME_TYPE) == TEXT
+    assert attrs.pop(SpanAttributes.LLM_PROVIDER) == "openai"
+    assert attrs.pop(LLM_MODEL_NAME) == "gpt-4o-mini"
+    assert attrs.pop(LLM_TOKEN_COUNT_COMPLETION) == 16
+    assert attrs.pop(LLM_TOKEN_COUNT_PROMPT) == 20
+    assert attrs.pop(LLM_TOKEN_COUNT_TOTAL) == 36
+    assert isinstance(attrs.pop(SpanAttributes.LLM_COST_COMPLETION), float)
+    assert isinstance(attrs.pop(SpanAttributes.LLM_COST_PROMPT), float)
+    assert isinstance(attrs.pop(SpanAttributes.LLM_COST_TOTAL), float)
+    assert attrs.pop(OPENINFERENCE_SPAN_KIND) == LLM
+    assert attrs.pop(INPUT_VALUE).startswith(
+        '{"input": [{"role": "user", "content": [{"type": "text"'
+    )
+    assert attrs.pop(OUTPUT_VALUE) == ""
+    assert attrs.pop(LLM_INVOCATION_PARAMETERS).startswith('{"temperature": 0.0, "stream": false')
+    input_messages = f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_CONTENTS}.0"
+    assert attrs.pop(f"{input_messages}.{MESSAGE_CONTENT_TEXT}") == (
+        "Weather in Paris and time in Tokyo?"
+    )
+    assert attrs.pop(f"{input_messages}.{MESSAGE_CONTENT_TYPE}") == "text"
+    assert attrs.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "user"
+    assert attrs.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
+    tc0 = f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_TOOL_CALLS}.0"
+    tc1 = f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_TOOL_CALLS}.1"
+    assert attrs.pop(f"{tc0}.{ToolCallAttributes.TOOL_CALL_ID}") == "call_weather_1"
+    assert attrs.pop(f"{tc0}.{TOOL_CALL_FUNCTION_NAME}") == "get_weather"
+    assert attrs.pop(f"{tc0}.{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}") == '{"city":"Paris"}'
+    assert attrs.pop(f"{tc1}.{ToolCallAttributes.TOOL_CALL_ID}") == "call_time_2"
+    assert attrs.pop(f"{tc1}.{TOOL_CALL_FUNCTION_NAME}") == "get_time"
+    assert attrs.pop(f"{tc1}.{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}") == '{"city":"Tokyo"}'
+    assert attrs.pop(f"{METADATA}.class_name") == "OpenAIChatModel"
+    assert attrs.pop(f"{METADATA}.chunks_count") == 1
+    assert attrs.pop(f"{METADATA}.usage.prompt_tokens") == "20"
+    assert attrs.pop(f"{METADATA}.usage.completion_tokens") == "16"
+    assert attrs.pop(f"{METADATA}.usage.total_tokens") == "36"
+    cached_creation_tokens = attrs.pop(f"{METADATA}.usage.cached_creation_tokens", None)
+    cached_prompt_tokens = attrs.pop(f"{METADATA}.usage.cached_prompt_tokens", None)
+    if cached_creation_tokens is not None:
+        assert cached_creation_tokens == "0"
+    if cached_prompt_tokens is not None:
+        assert cached_prompt_tokens == "0"
+    assert attrs == {}, f"Unexpected keys found: {attrs}"
+
+
+@pytest.mark.asyncio
+async def test_streaming_parallel_tool_calls_preserved(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chunks = [
+        {
+            "id": "chatcmpl-stream-1",
+            "object": "chat.completion.chunk",
+            "created": 1700000001,
+            "model": "gpt-4o-mini",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_a",
+                                "type": "function",
+                                "function": {"name": "get_weather", "arguments": '{"city":'},
+                            }
+                        ],
+                    },
+                    "finish_reason": None,
+                }
+            ],
+        },
+        {
+            "id": "chatcmpl-stream-1",
+            "object": "chat.completion.chunk",
+            "created": 1700000001,
+            "model": "gpt-4o-mini",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "function": {"arguments": '"Paris"}'},
+                            }
+                        ]
+                    },
+                    "finish_reason": None,
+                }
+            ],
+        },
+        {
+            "id": "chatcmpl-stream-1",
+            "object": "chat.completion.chunk",
+            "created": 1700000001,
+            "model": "gpt-4o-mini",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 1,
+                                "id": "call_b",
+                                "type": "function",
+                                "function": {"name": "get_time", "arguments": '{"city":'},
+                            }
+                        ]
+                    },
+                    "finish_reason": None,
+                }
+            ],
+        },
+        {
+            "id": "chatcmpl-stream-1",
+            "object": "chat.completion.chunk",
+            "created": 1700000001,
+            "model": "gpt-4o-mini",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 1,
+                                "function": {"arguments": '"Tokyo"}'},
+                            }
+                        ]
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ],
+        },
+    ]
+    sse_body = ("".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n").encode()
+
+    class _StreamHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(sse_body)
+
+        def log_message(self, *args: object) -> None:
+            return None
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _StreamHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key")
+        monkeypatch.setenv("OPENAI_API_BASE", f"http://127.0.0.1:{server.server_port}/v1")
+        llm = OpenAIChatModel(model_id="gpt-4o-mini")
+        await llm.run([UserMessage("Stream weather in Paris and time in Tokyo?")], stream=True)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    chat_spans = [
+        span
+        for span in in_memory_span_exporter.get_finished_spans()
+        if span.name == "OpenAIChatModel"
+    ]
+    assert len(chat_spans) == 1
+    attrs: dict[str, Any] = dict(chat_spans[0].attributes or {})
+    assert attrs.pop(INPUT_MIME_TYPE) == JSON
+    assert attrs.pop(OUTPUT_MIME_TYPE) == TEXT
+    assert attrs.pop(SpanAttributes.LLM_PROVIDER) == "openai"
+    assert attrs.pop(LLM_MODEL_NAME) == "gpt-4o-mini"
+    assert isinstance(attrs.pop(LLM_TOKEN_COUNT_COMPLETION), int)
+    assert isinstance(attrs.pop(LLM_TOKEN_COUNT_PROMPT), int)
+    assert isinstance(attrs.pop(LLM_TOKEN_COUNT_TOTAL), int)
+    assert isinstance(attrs.pop(SpanAttributes.LLM_COST_COMPLETION), float)
+    assert isinstance(attrs.pop(SpanAttributes.LLM_COST_PROMPT), float)
+    assert isinstance(attrs.pop(SpanAttributes.LLM_COST_TOTAL), float)
+    assert attrs.pop(OPENINFERENCE_SPAN_KIND) == LLM
+    assert attrs.pop(INPUT_VALUE).startswith(
+        '{"input": [{"role": "user", "content": [{"type": "text"'
+    )
+    assert attrs.pop(OUTPUT_VALUE) == ""
+    assert attrs.pop(LLM_INVOCATION_PARAMETERS).startswith('{"temperature": 0.0, "stream": true')
+    input_messages = f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_CONTENTS}.0"
+    assert attrs.pop(f"{input_messages}.{MESSAGE_CONTENT_TEXT}") == (
+        "Stream weather in Paris and time in Tokyo?"
+    )
+    assert attrs.pop(f"{input_messages}.{MESSAGE_CONTENT_TYPE}") == "text"
+    assert attrs.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "user"
+    assert attrs.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
+    tc0 = f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_TOOL_CALLS}.0"
+    tc1 = f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_TOOL_CALLS}.1"
+    assert attrs.pop(f"{tc0}.{ToolCallAttributes.TOOL_CALL_ID}") == "call_a"
+    assert attrs.pop(f"{tc0}.{TOOL_CALL_FUNCTION_NAME}") == "get_weather"
+    assert attrs.pop(f"{tc0}.{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}") == '{"city":"Paris"}'
+    assert attrs.pop(f"{tc1}.{ToolCallAttributes.TOOL_CALL_ID}") == "call_b"
+    assert attrs.pop(f"{tc1}.{TOOL_CALL_FUNCTION_NAME}") == "get_time"
+    assert attrs.pop(f"{tc1}.{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}") == '{"city":"Tokyo"}'
+    assert attrs.pop(f"{METADATA}.class_name") == "OpenAIChatModel"
+    assert attrs.pop(f"{METADATA}.chunks_count") == 1
+    assert int(attrs.pop(f"{METADATA}.usage.prompt_tokens")) > 0
+    assert int(attrs.pop(f"{METADATA}.usage.completion_tokens")) > 0
+    assert int(attrs.pop(f"{METADATA}.usage.total_tokens")) > 0
     cached_creation_tokens = attrs.pop(f"{METADATA}.usage.cached_creation_tokens", None)
     cached_prompt_tokens = attrs.pop(f"{METADATA}.usage.cached_prompt_tokens", None)
     if cached_creation_tokens is not None:
