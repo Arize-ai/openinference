@@ -56,7 +56,8 @@ from ._types import (
     TokenCount,
     Tool,
 )
-from .helpers import _normalize_mapping_keys, safe_json_dumps
+from .helpers import _fallback_text, _normalize_mapping_keys, safe_json_dumps
+from .logging import logger
 
 pydantic: Optional[ModuleType]
 try:
@@ -537,11 +538,18 @@ def _json_serialize(obj: Any, **kwargs: Any) -> str:
     pydantic models.
     """
     try:
-        return json.dumps(obj, cls=IOValueJSONEncoder, ensure_ascii=False)
-    except TypeError:
-        # Only an unsupported mapping key gets here, since the encoder's default() never
-        # raises. Normalizing on this fallback path keeps the common case at C-encoder speed.
-        return json.dumps(_normalize_mapping_keys(obj), cls=IOValueJSONEncoder, ensure_ascii=False)
+        try:
+            return json.dumps(obj, cls=IOValueJSONEncoder, ensure_ascii=False)
+        except TypeError:
+            # Only an unsupported mapping key gets here, since the encoder's default() never
+            # raises. Normalizing on this fallback path keeps the common case at C-encoder speed.
+            return json.dumps(
+                _normalize_mapping_keys(obj), cls=IOValueJSONEncoder, ensure_ascii=False
+            )
+    except (ValueError, RecursionError):
+        # A self-referencing value has no JSON form; see safe_json_dumps.
+        logger.exception("Failed to JSON-encode a value; recording str() instead.")
+        return json.dumps(_fallback_text(obj), ensure_ascii=False)
 
 
 def get_tool_attributes(

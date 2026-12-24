@@ -4,6 +4,8 @@ from typing import Any
 
 from opentelemetry.trace import Span
 
+from .logging import logger
+
 
 def get_span_id(span: Span) -> str:
     return span.get_span_context().span_id.to_bytes(8, "big").hex()
@@ -20,11 +22,29 @@ def safe_json_dumps(obj: Any, **kwargs: Any) -> str:
     characters are not escaped.
     """
     try:
-        return json.dumps(obj, default=str, ensure_ascii=False, **kwargs)
-    except TypeError:
-        # json.dumps never routes mapping keys through `default`, so keys such as
-        # tuples, bytes or enums raise. Normalize only on this fallback path.
-        return json.dumps(_normalize_mapping_keys(obj), default=str, ensure_ascii=False, **kwargs)
+        try:
+            return json.dumps(obj, default=str, ensure_ascii=False, **kwargs)
+        except TypeError:
+            # json.dumps never routes mapping keys through `default`, so keys such as
+            # tuples, bytes or enums raise. Normalize only on this fallback path.
+            return json.dumps(
+                _normalize_mapping_keys(obj), default=str, ensure_ascii=False, **kwargs
+            )
+    except (ValueError, RecursionError):
+        # A self-referencing value has no JSON form: json.dumps raises ValueError,
+        # and the key normalization above recurses without end. str() marks the
+        # cycle as `{...}`, so encode that instead of raising into the caller.
+        logger.exception("Failed to JSON-encode a value; recording str() instead.")
+        return json.dumps(_fallback_text(obj), ensure_ascii=False, **kwargs)
+
+
+def _fallback_text(obj: Any) -> str:
+    # str() recurses too, so a deeply nested value raises RecursionError here as
+    # well. A placeholder naming the type is the last fallback, and cannot raise.
+    try:
+        return str(obj)
+    except Exception:
+        return f"<unserializable {type(obj).__name__}>"
 
 
 def _stringify_non_json_key(key: Any) -> Any:

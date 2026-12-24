@@ -1,10 +1,12 @@
 """Regression coverage for non-string mapping keys in core JSON serialization."""
 
 import json
+import logging
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List
 
+import pytest
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from openinference.instrumentation import OITracer, safe_json_dumps
@@ -135,3 +137,69 @@ def test_safe_json_dumps_passes_kwargs_with_unsupported_keys() -> None:
     serialized = safe_json_dumps({("b", 1): 1, "a": 2}, sort_keys=True, indent=2)
 
     assert serialized == '{\n  "(\'b\', 1)": 1,\n  "a": 2\n}'
+
+
+def test_json_serialize_falls_back_to_str_for_circular_references() -> None:
+    parameters: Dict[Any, Any] = {"name": "loop"}
+    parameters["self"] = parameters
+
+    assert json.loads(_json_serialize(parameters)) == str(parameters)
+    assert json.loads(safe_json_dumps(parameters)) == str(parameters)
+
+
+def test_json_serialize_falls_back_to_str_for_circular_references_with_tuple_keys() -> None:
+    parameters: Dict[Any, Any] = {("a", "b"): 1}
+    parameters["self"] = parameters
+
+    assert json.loads(_json_serialize(parameters)) == str(parameters)
+    assert json.loads(safe_json_dumps(parameters)) == str(parameters)
+
+
+def test_tracer_chain_runs_with_circular_input_and_output(
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer: OITracer,
+) -> None:
+    state: Dict[str, Any] = {"step": 1}
+    state["self"] = state
+    calls: List[int] = []
+
+    @tracer.chain
+    def decorated_chain(value: Dict[str, Any]) -> Dict[str, Any]:
+        calls.append(value["step"])
+        return value
+
+    assert decorated_chain(state) is state
+    assert calls == [1]
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(spans[0].attributes or {})
+    assert json.loads(str(attributes[SpanAttributes.INPUT_VALUE])) == str(state)
+    assert json.loads(str(attributes[SpanAttributes.OUTPUT_VALUE])) == str(state)
+
+
+def test_circular_reference_fallback_logs_the_exception(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    parameters: Dict[Any, Any] = {"name": "loop"}
+    parameters["self"] = parameters
+
+    with caplog.at_level(logging.ERROR):
+        _json_serialize(parameters)
+        safe_json_dumps(parameters)
+
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 2
+    assert all(r.exc_info and isinstance(r.exc_info[1], ValueError) for r in errors)
+
+
+def test_deeply_nested_value_falls_back_to_a_type_placeholder() -> None:
+    # Not circular, but too deep for json.dumps and for str(), so both raise RecursionError.
+    nested: Dict[str, Any] = {}
+    current = nested
+    for _ in range(50_000):
+        current["a"] = {}
+        current = current["a"]
+
+    assert json.loads(_json_serialize(nested)) == "<unserializable dict>"
+    assert json.loads(safe_json_dumps(nested)) == "<unserializable dict>"
