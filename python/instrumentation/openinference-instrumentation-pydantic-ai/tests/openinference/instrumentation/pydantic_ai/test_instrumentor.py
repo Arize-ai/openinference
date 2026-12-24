@@ -222,6 +222,11 @@ def _verify_llm_span(span: ReadableSpan) -> None:
     assert isinstance(completion_tokens, int) and completion_tokens > 0
     assert total_tokens == prompt_tokens + completion_tokens
 
+    # pydantic-ai prices gpt-4o with genai-prices and records it as operation.cost.
+    assert attributes.get("operation.cost") == attributes.get(SpanAttributes.LLM_COST_TOTAL)
+    cost = attributes.get(SpanAttributes.LLM_COST_TOTAL)
+    assert isinstance(cost, float) and cost > 0
+
 
 def _verify_agent_span(span: ReadableSpan) -> None:
     """Verify the AGENT span has correct attributes."""
@@ -231,6 +236,7 @@ def _verify_agent_span(span: ReadableSpan) -> None:
         attributes.get(SpanAttributes.OPENINFERENCE_SPAN_KIND)
         == OpenInferenceSpanKindValues.AGENT.value
     )
+    assert SpanAttributes.LLM_COST_TOTAL not in attributes
 
     input_value = attributes.get(SpanAttributes.INPUT_VALUE)
     assert input_value == "The windy city in the US of A."
