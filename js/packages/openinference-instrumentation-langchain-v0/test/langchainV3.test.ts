@@ -3,7 +3,7 @@ import { ChatPromptTemplate } from "@langchain/core/prompts";
 import { DynamicTool } from "@langchain/core/tools";
 import { tool } from "@langchain/core/tools";
 import { ChatOpenAI, OpenAIEmbeddings } from "@langchain/openai";
-import { trace } from "@opentelemetry/api";
+import { SpanStatusCode, trace } from "@opentelemetry/api";
 import { context } from "@opentelemetry/api";
 import "dotenv/config";
 import { registerInstrumentations } from "@opentelemetry/instrumentation";
@@ -922,4 +922,56 @@ describe("LangChainTracer", () => {
     expect(langChainTracer["runs"]).toBeDefined();
     expect(Object.keys(langChainTracer["runs"]).length).toBe(0);
   });
+
+  it.each([
+    { handler: "handleChainError", start: "handleChainStart" },
+    { handler: "handleToolError", start: "handleToolStart" },
+  ] as const)(
+    "should keep errors on spans when an application error is named like a LangGraph one ($handler)",
+    async ({ handler, start }) => {
+      const exporter = new InMemorySpanExporter();
+      const provider = new NodeTracerProvider({
+        spanProcessors: [new SimpleSpanProcessor(exporter)],
+      });
+      const langChainTracer = new LangChainTracer(
+        new OITracer({ tracer: provider.getTracer("test") }),
+      );
+      const error = new Error("payment failed");
+      error.name = "GraphInterrupt";
+      if (start === "handleChainStart") {
+        await langChainTracer.handleChainStart(testSerialized, {}, "runId");
+      } else {
+        await langChainTracer.handleToolStart(testSerialized, "", "runId");
+      }
+      await langChainTracer[handler](error, "runId");
+
+      const [span] = exporter.getFinishedSpans();
+      expect(span.status.code).toBe(SpanStatusCode.ERROR);
+      expect(span.events.map((event) => event.name)).toEqual(["exception"]);
+    },
+  );
+
+  it.each(["handleChainError", "handleToolError"] as const)(
+    "should not record LangGraph control flow as an error (%s)",
+    async (handler) => {
+      const exporter = new InMemorySpanExporter();
+      const provider = new NodeTracerProvider({
+        spanProcessors: [new SimpleSpanProcessor(exporter)],
+      });
+      const langChainTracer = new LangChainTracer(
+        new OITracer({ tracer: provider.getTracer("test") }),
+      );
+      const interrupt = Object.assign(new Error("[]"), { is_bubble_up: true });
+      if (handler === "handleChainError") {
+        await langChainTracer.handleChainStart(testSerialized, {}, "runId");
+      } else {
+        await langChainTracer.handleToolStart(testSerialized, "", "runId");
+      }
+      await langChainTracer[handler](interrupt, "runId");
+
+      const [span] = exporter.getFinishedSpans();
+      expect(span.status.code).toBe(SpanStatusCode.OK);
+      expect(span.events).toEqual([]);
+    },
+  );
 });

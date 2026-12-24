@@ -7,6 +7,7 @@ import { isTracingSuppressed } from "@opentelemetry/core";
 import type { OITracer } from "@arizeai/openinference-core";
 import { SemanticConventions } from "@arizeai/openinference-semantic-conventions";
 
+import { isGraphBubbleUp } from "./typeUtils";
 import {
   safelyFlattenAttributes,
   safelyFormatFinishReason,
@@ -27,6 +28,8 @@ import {
 type RunWithSpan = {
   run: Run;
   span: Span;
+  /** Whether the run ended on a LangGraph control-flow signal rather than a failure */
+  isGraphBubbleUp?: boolean;
 };
 
 export class LangChainTracer extends BaseTracer {
@@ -100,6 +103,29 @@ export class LangChainTracer extends BaseTracer {
     this.runs[run.id] = { run, span };
   }
 
+  async handleChainError(...args: Parameters<BaseTracer["handleChainError"]>): Promise<Run> {
+    const [error, runId] = args;
+    this.recordGraphBubbleUp(error, runId);
+    return super.handleChainError(...args);
+  }
+
+  async handleToolError(...args: Parameters<BaseTracer["handleToolError"]>): Promise<Run> {
+    const [error, runId] = args;
+    this.recordGraphBubbleUp(error, runId);
+    return super.handleToolError(...args);
+  }
+
+  /**
+   * Remembers that a run ended on a LangGraph control-flow signal. `BaseTracer` turns the error into
+   * a string before `_endTrace` runs, so it has to be recognized here.
+   */
+  private recordGraphBubbleUp(error: unknown, runId: string) {
+    const runWithSpan = this.runs[runId];
+    if (runWithSpan && isGraphBubbleUp(error)) {
+      runWithSpan.isGraphBubbleUp = true;
+    }
+  }
+
   protected async _endTrace(run: Run) {
     await super._endTrace(run);
     if (isTracingSuppressed(context.active())) {
@@ -110,7 +136,7 @@ export class LangChainTracer extends BaseTracer {
       return;
     }
     const { span } = runWithSpan;
-    if (run.error != null) {
+    if (run.error != null && !runWithSpan.isGraphBubbleUp) {
       span.recordException(run.error);
       span.setStatus({
         code: SpanStatusCode.ERROR,
