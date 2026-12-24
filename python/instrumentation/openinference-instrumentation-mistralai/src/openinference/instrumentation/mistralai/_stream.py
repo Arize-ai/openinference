@@ -68,18 +68,19 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
             self.__wrapped__.__next__()
         try:
             chunk: Any = self.__wrapped__.__next__()
-        except Exception as exception:
+        except StopIteration:
             if not self._self_is_finished:
-                if isinstance(exception, StopIteration):
-                    status = trace_api.Status(status_code=trace_api.StatusCode.OK)
-                else:
-                    status = trace_api.Status(
-                        status_code=trace_api.StatusCode.ERROR,
-                        # Follow the format in OTEL SDK for description, see:
-                        # https://github.com/open-telemetry/opentelemetry-python/blob/2b9dcfc5d853d1c10176937a6bcaade54cda1a31/opentelemetry-api/src/opentelemetry/trace/__init__.py#L588  # noqa E501
-                        description=f"{type(exception).__name__}: {exception}",
-                    )
-                    self._self_with_span.record_exception(exception)
+                self._finish_tracing(status=trace_api.Status(status_code=trace_api.StatusCode.OK))
+            raise
+        except BaseException as exception:
+            if not self._self_is_finished:
+                status = trace_api.Status(
+                    status_code=trace_api.StatusCode.ERROR,
+                    # Follow the format in OTEL SDK for description, see:
+                    # https://github.com/open-telemetry/opentelemetry-python/blob/2b9dcfc5d853d1c10176937a6bcaade54cda1a31/opentelemetry-api/src/opentelemetry/trace/__init__.py#L588  # noqa E501
+                    description=f"{type(exception).__name__}: {exception}",
+                )
+                self._self_with_span.record_exception(exception)
                 self._finish_tracing(status=status)
             raise
         else:
@@ -184,8 +185,12 @@ class _AsyncStream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unus
                     if event.data.choices[0].finish_reason is not None:
                         self._finish_tracing()
                     yield event
-            except Exception as exception:
-                # Handle exceptions that occur during the async for loop
+            except GeneratorExit:
+                # Closed via aclose() or GC after break; let finally end with status UNSET.
+                raise
+            except BaseException as exception:
+                # Handle exceptions (including CancelledError / KeyboardInterrupt)
+                # that occur during the async for loop
                 status = trace_api.Status(
                     status_code=trace_api.StatusCode.ERROR,
                     description=f"{type(exception).__name__}: {exception}",

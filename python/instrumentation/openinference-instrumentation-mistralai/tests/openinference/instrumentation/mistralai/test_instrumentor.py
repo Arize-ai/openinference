@@ -1,3 +1,4 @@
+import asyncio
 import gc
 import json
 from types import AsyncGeneratorType
@@ -1850,6 +1851,173 @@ def test_explicit_none_request_parameters_match_the_request_body(
         "max_tokens": None,
         "stream": False,
     }
+
+
+def _assert_interrupted_span(
+    in_memory_span_exporter: InMemorySpanExporter,
+    expected_type: str,
+    expected_message: str,
+    *,
+    stream: bool = False,
+) -> None:
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.status.status_code == trace_api.StatusCode.ERROR
+    assert span.status.description == f"{expected_type}: {expected_message}"
+    assert len(span.events) == 1
+    assert span.events[0].name == "exception"
+
+    attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
+    assert attributes.pop(OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.LLM.value
+    assert isinstance(attributes.pop(INPUT_VALUE), str)
+    assert (
+        OpenInferenceMimeTypeValues(attributes.pop(INPUT_MIME_TYPE))
+        == OpenInferenceMimeTypeValues.JSON
+    )
+    invocation_parameters = json.loads(cast(str, attributes.pop(LLM_INVOCATION_PARAMETERS)))
+    assert invocation_parameters == {
+        "model": "mistral-large-latest",
+        "stream": stream,
+    }
+    assert attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "user"
+    assert attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_CONTENT}") == "hello"
+    assert attributes == {}  # test should account for all span attributes
+
+
+def test_sync_chat_completion_ends_span_on_keyboard_interrupt(
+    mistral_sync_client: Mistral,
+    in_memory_span_exporter: InMemorySpanExporter,
+    respx_mock: Any,
+) -> None:
+    def _raise_interrupt(_request: Any) -> Any:
+        raise KeyboardInterrupt("interrupted")
+
+    respx.post("https://api.mistral.ai/v1/chat/completions").mock(side_effect=_raise_interrupt)
+
+    with pytest.raises(KeyboardInterrupt, match="interrupted"):
+        mistral_sync_client.chat.complete(
+            model="mistral-large-latest",
+            messages=[{"role": "user", "content": "hello"}],
+        )
+
+    _assert_interrupted_span(
+        in_memory_span_exporter,
+        expected_type="KeyboardInterrupt",
+        expected_message="interrupted",
+    )
+
+
+@pytest.mark.asyncio
+async def test_async_chat_completion_ends_span_on_cancellation(
+    mistral_sync_client: Mistral,
+    in_memory_span_exporter: InMemorySpanExporter,
+    respx_mock: Any,
+) -> None:
+    def _raise_cancelled(_request: Any) -> Any:
+        raise asyncio.CancelledError("cancelled")
+
+    respx.post("https://api.mistral.ai/v1/chat/completions").mock(side_effect=_raise_cancelled)
+
+    with pytest.raises(asyncio.CancelledError, match="cancelled"):
+        await mistral_sync_client.chat.complete_async(
+            model="mistral-large-latest",
+            messages=[{"role": "user", "content": "hello"}],
+        )
+
+    _assert_interrupted_span(
+        in_memory_span_exporter,
+        expected_type="CancelledError",
+        expected_message="cancelled",
+    )
+
+
+def test_sync_stream_ends_span_on_keyboard_interrupt(
+    mistral_sync_client: Mistral,
+    in_memory_span_exporter: InMemorySpanExporter,
+    respx_mock: Any,
+) -> None:
+    def _interrupting_chunks() -> Generator[bytes, None, None]:
+        yield (
+            b'data: {"id":"1","object":"chat.completion.chunk","created":1,'
+            b'"model":"mistral-large-latest","choices":[{"index":0,'
+            b'"delta":{"role":"assistant","content":"hi"},"finish_reason":null}]}\n\n'
+        )
+        raise KeyboardInterrupt("stream interrupted")
+
+    respx.post("https://api.mistral.ai/v1/chat/completions").mock(
+        return_value=Response(
+            200,
+            headers={"Content-Type": "text/event-stream"},
+            content=_interrupting_chunks(),
+        )
+    )
+
+    stream = mistral_sync_client.chat.stream(
+        model="mistral-large-latest",
+        messages=[{"role": "user", "content": "hello"}],
+    )
+    with pytest.raises(KeyboardInterrupt, match="stream interrupted"):
+        list(stream)
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.status.status_code == trace_api.StatusCode.ERROR
+    assert span.status.description == "KeyboardInterrupt: stream interrupted"
+    assert [e.name for e in span.events] == ["First Token Stream Event", "exception"]
+
+    attributes = dict(cast(Mapping[str, AttributeValue], span.attributes))
+    assert attributes.pop(OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.LLM.value
+    assert isinstance(attributes.pop(INPUT_VALUE), str)
+    assert (
+        OpenInferenceMimeTypeValues(attributes.pop(INPUT_MIME_TYPE))
+        == OpenInferenceMimeTypeValues.JSON
+    )
+    assert json.loads(cast(str, attributes.pop(LLM_INVOCATION_PARAMETERS))) == {
+        "model": "mistral-large-latest",
+        "stream": True,
+    }
+    assert attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "user"
+    assert attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_CONTENT}") == "hello"
+    assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
+    assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}") == "hi"
+    assert isinstance(attributes.pop(OUTPUT_VALUE), str)
+    assert (
+        OpenInferenceMimeTypeValues(attributes.pop(OUTPUT_MIME_TYPE))
+        == OpenInferenceMimeTypeValues.JSON
+    )
+    assert attributes.pop(LLM_MODEL_NAME) == "mistral-large-latest"
+    assert attributes.pop(LLM_PROVIDER) == OpenInferenceLLMProviderValues.MISTRALAI.value
+    assert attributes.pop(LLM_SYSTEM) == OpenInferenceLLMSystemValues.MISTRALAI.value
+    assert attributes == {}  # test should account for all span attributes
+
+
+@pytest.mark.asyncio
+async def test_async_stream_ends_span_on_cancellation(
+    mistral_sync_client: Mistral,
+    in_memory_span_exporter: InMemorySpanExporter,
+    respx_mock: Any,
+) -> None:
+    def _raise_cancelled(_request: Any) -> Any:
+        raise asyncio.CancelledError("stream cancelled")
+
+    respx.post("https://api.mistral.ai/v1/chat/completions").mock(side_effect=_raise_cancelled)
+
+    stream = await mistral_sync_client.chat.stream_async(
+        model="mistral-large-latest",
+        messages=[{"role": "user", "content": "hello"}],
+    )
+    with pytest.raises(asyncio.CancelledError, match="stream cancelled"):
+        async for _ in stream:
+            pass
+
+    _assert_interrupted_span(
+        in_memory_span_exporter,
+        expected_type="CancelledError",
+        expected_message="stream cancelled",
+        stream=True,
+    )
 
 
 def _check_context_attributes(
