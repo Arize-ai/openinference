@@ -945,7 +945,7 @@ class StrandsAgentsToOpenInferenceProcessor(SpanProcessor):
             result[SpanAttributes.TOOL_NAME] = tool_name
 
         if tool_call_id:
-            result["tool.call_id"] = tool_call_id
+            result[SpanAttributes.TOOL_ID] = tool_call_id
 
         if tool_status:
             result["tool.status"] = tool_status
