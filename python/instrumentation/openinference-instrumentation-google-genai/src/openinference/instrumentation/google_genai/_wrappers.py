@@ -337,7 +337,7 @@ class _SyncGenerateContent(_WithTracer):
             span_name=span_name,
             attributes=chain(
                 get_attributes_from_context(),
-                self._request_extractor.get_attributes_from_request(request_parameters),
+                self._request_extractor.get_attributes_from_request(request_parameters, config),
             ),
         ) as span:
             with CapturedRequestScope():
@@ -398,8 +398,11 @@ class _SyncCreateInteractionWrapper(_WithTracer):
                         stream=response,
                         with_span=span,
                         request_parameters=request_parameters,
+                        config=config,
                     )
-                span.set_attributes(get_attributes_from_response(request_parameters, response))
+                span.set_attributes(
+                    get_attributes_from_response(request_parameters, response, config)
+                )
                 status = trace_api.Status(status_code=trace_api.StatusCode.OK)
                 span.finish_tracing(status=status)
             except BaseException as exception:
@@ -427,6 +430,7 @@ class _SyncGetInteractionWrapper(_WithTracer):
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return wrapped(*args, **kwargs)
         request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
+        config = self._current_config()
         span_name = "InteractionsResource.get"
         with self._start_as_current_span(
             span_name=span_name,
@@ -442,8 +446,11 @@ class _SyncGetInteractionWrapper(_WithTracer):
                         stream=response,
                         with_span=span,
                         request_parameters=request_parameters,
+                        config=config,
                     )
-                span.set_attributes(get_attributes_from_response(request_parameters, response))
+                span.set_attributes(
+                    get_attributes_from_response(request_parameters, response, config)
+                )
                 status = trace_api.Status(status_code=trace_api.StatusCode.OK)
                 span.finish_tracing(status=status)
             except BaseException as exception:
@@ -484,32 +491,29 @@ class _SyncGenerateContentStream(_WithTracer):
             span_name=span_name,
             attributes=chain(
                 get_attributes_from_context(),
-                self._request_extractor.get_attributes_from_request(request_parameters),
+                self._request_extractor.get_attributes_from_request(request_parameters, config),
             ),
         ) as span:
-            request_scope = CapturedRequestScope()
-            request_scope.__enter__()
-            try:
-                response = wrapped(*args, **kwargs)
-            except BaseException as exception:
+            with CapturedRequestScope():
+                try:
+                    response = wrapped(*args, **kwargs)
+                except BaseException as exception:
+                    _set_captured_llm_attributes(span, config)
+                    span.record_exception(exception)
+                    status = trace_api.Status(
+                        status_code=trace_api.StatusCode.ERROR,
+                        description=f"{type(exception).__name__}: {exception}",
+                    )
+                    span.finish_tracing(status=status)
+                    raise
                 _set_captured_llm_attributes(span, config)
-                request_scope.__exit__(None, None, None)
-                span.record_exception(exception)
-                status = trace_api.Status(
-                    status_code=trace_api.StatusCode.ERROR,
-                    description=f"{type(exception).__name__}: {exception}",
-                )
-                span.finish_tracing(status=status)
-                raise
             try:
                 return _SyncStream(
                     stream=response,
                     with_span=span,
-                    request_scope=request_scope,
                     config=config,
                 )
             except Exception:
-                request_scope.__exit__(None, None, None)
                 logger.exception(f"Failed to finalize response of type {type(response)}")
                 span.finish_tracing()
                 return response
@@ -542,7 +546,7 @@ class _AsyncGenerateContentWrapper(_WithTracer):
             span_name=span_name,
             attributes=chain(
                 get_attributes_from_context(),
-                self._request_extractor.get_attributes_from_request(request_parameters),
+                self._request_extractor.get_attributes_from_request(request_parameters, config),
             ),
         ) as span:
             with CapturedRequestScope():
@@ -600,32 +604,29 @@ class _AsyncGenerateContentStream(_WithTracer):
             span_name=span_name,
             attributes=chain(
                 get_attributes_from_context(),
-                self._request_extractor.get_attributes_from_request(request_parameters),
+                self._request_extractor.get_attributes_from_request(request_parameters, config),
             ),
         ) as span:
-            request_scope = CapturedRequestScope()
-            request_scope.__enter__()
-            try:
-                response = await wrapped(*args, **kwargs)
-            except BaseException as exception:
+            with CapturedRequestScope():
+                try:
+                    response = await wrapped(*args, **kwargs)
+                except BaseException as exception:
+                    _set_captured_llm_attributes(span, config)
+                    span.record_exception(exception)
+                    status = trace_api.Status(
+                        status_code=trace_api.StatusCode.ERROR,
+                        description=f"{type(exception).__name__}: {exception}",
+                    )
+                    span.finish_tracing(status=status)
+                    raise
                 _set_captured_llm_attributes(span, config)
-                request_scope.__exit__(None, None, None)
-                span.record_exception(exception)
-                status = trace_api.Status(
-                    status_code=trace_api.StatusCode.ERROR,
-                    description=f"{type(exception).__name__}: {exception}",
-                )
-                span.finish_tracing(status=status)
-                raise
             try:
                 return _AsyncStream(
                     stream=response,
                     with_span=span,
-                    request_scope=request_scope,
                     config=config,
                 )
             except Exception:
-                request_scope.__exit__(None, None, None)
                 logger.exception(f"Failed to finalize response of type {type(response)}")
                 span.finish_tracing()
                 return response
@@ -661,8 +662,11 @@ class _AsyncCreateInteractionWrapper(_WithTracer):
                         stream=response,
                         with_span=span,
                         request_parameters=request_parameters,
+                        config=config,
                     )
-                span.set_attributes(get_attributes_from_response(request_parameters, response))
+                span.set_attributes(
+                    get_attributes_from_response(request_parameters, response, config)
+                )
                 status = trace_api.Status(status_code=trace_api.StatusCode.OK)
                 span.finish_tracing(status=status)
             except BaseException as exception:
@@ -690,6 +694,7 @@ class _AsyncGetInteractionWrapper(_WithTracer):
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return await wrapped(*args, **kwargs)
         request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
+        config = self._current_config()
         span_name = "AsyncInteractionsResource.get"
         with self._start_as_current_span(
             span_name=span_name,
@@ -705,8 +710,11 @@ class _AsyncGetInteractionWrapper(_WithTracer):
                         stream=response,
                         with_span=span,
                         request_parameters=request_parameters,
+                        config=config,
                     )
-                span.set_attributes(get_attributes_from_response(request_parameters, response))
+                span.set_attributes(
+                    get_attributes_from_response(request_parameters, response, config)
+                )
                 status = trace_api.Status(status_code=trace_api.StatusCode.OK)
                 span.finish_tracing(status=status)
             except BaseException as exception:
@@ -821,7 +829,7 @@ class _SyncCreateDecisionWrapper(_WithTracer):
             span_name=span_name,
             attributes=chain(
                 get_attributes_from_context(),
-                get_decision_request_attributes(request_parameters, self._config).items(),
+                get_decision_request_attributes(request_parameters, self._current_config()).items(),
             ),
         ) as span:
             try:
@@ -861,7 +869,7 @@ class _AsyncCreateDecisionWrapper(_WithTracer):
             span_name=span_name,
             attributes=chain(
                 get_attributes_from_context(),
-                get_decision_request_attributes(request_parameters, self._config).items(),
+                get_decision_request_attributes(request_parameters, self._current_config()).items(),
             ),
         ) as span:
             try:

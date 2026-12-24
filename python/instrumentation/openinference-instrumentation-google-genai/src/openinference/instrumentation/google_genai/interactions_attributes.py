@@ -1,4 +1,5 @@
 import logging
+from types import SimpleNamespace
 from typing import Any, Iterable, Mapping, Optional, Sequence, cast
 
 from opentelemetry.util.types import AttributeValue
@@ -27,6 +28,9 @@ from openinference.instrumentation import (
     safe_json_dumps,
 )
 from openinference.instrumentation.google_genai._image_utils import (
+    _is_image_mime_type,
+    _redact_images_with_change,
+    redact_images_from_output_value,
     redact_images_from_request_parameters,
 )
 from openinference.instrumentation.google_genai._utils import (
@@ -109,7 +113,8 @@ def _append_content(
         if uri := get_attribute(content, "uri"):
             message_contents.append(ImageMessageContent(type="image", image=Image(url=uri)))
         elif data := get_attribute(content, "data"):
-            mime_type = get_attribute(content, "mime_type") or "image/png"
+            mime_type = get_attribute(content, "mime_type")
+            mime_type = mime_type.lower() if _is_image_mime_type(mime_type) else "image/png"
             url = f"data:{mime_type};base64,{data}"
             message_contents.append(ImageMessageContent(type="image", image=Image(url=url)))
 
@@ -167,7 +172,7 @@ def get_output_messages(steps: Any) -> list[Message]:
     return messages
 
 
-def get_message_objects(inputs: Any) -> list[Message]:
+def get_message_objects(inputs: Any, config: TraceConfig | None = None) -> list[Message]:
     messages: list[Message] = []
     if isinstance(inputs, str):
         # if the input is a simple string, treat it as a user message
@@ -178,10 +183,17 @@ def get_message_objects(inputs: Any) -> list[Message]:
             if isinstance(message, dict) or hasattr(message, "type"):
                 message_type = get_attribute(message, "type")
                 if message_type == "function_result":
+                    result = get_attribute(message, "result", "") or ""
+                    if config is not None and not isinstance(result, str):
+                        result = redact_images_from_request_parameters(
+                            {"result": result},
+                            hide_input_images=bool(config.hide_input_images),
+                            base64_image_max_length=int(config.base64_image_max_length or 0),
+                        )["result"]
                     messages.append(
                         Message(
                             role="tool",
-                            content=get_attribute(message, "result", "") or "",
+                            content=result,
                             tool_call_id=get_attribute(message, "call_id") or "",
                         )
                     )
@@ -313,7 +325,7 @@ def get_attributes_from_request_object(
     input_messages = []
     if system_instruction := request_parameters.get("system_instruction"):
         input_messages.append(Message(role="system", content=system_instruction))
-    input_messages.extend(get_message_objects(request_parameters.get("input")))
+    input_messages.extend(get_message_objects(request_parameters.get("input"), config))
     invocation_parameters = dict(request_parameters.get("generation_config") or {})
     if response_format := request_parameters.get("response_format"):
         invocation_parameters["response_format"] = response_format
@@ -361,27 +373,124 @@ def get_attributes_from_get_request(
         yield key, value
 
 
+# Steps and Interaction fields that echo the request's input back in a response.
+_INPUT_STEP_TYPES = ("user_input", "function_result")
+_INPUT_INTERACTION_FIELDS = ("input", "system_instruction", "tools")
+
+
+def _to_tree(value: Any) -> Any:
+    # The stream accumulator puts SimpleNamespace objects inside the SDK's models.
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        value = model_dump(mode="python", warnings=False)
+    if isinstance(value, SimpleNamespace):
+        value = vars(value)
+    if isinstance(value, Mapping):
+        return {key: _to_tree(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_tree(item) for item in value]
+    return value
+
+
+def _without_input_steps(steps: Iterable[Any]) -> list[Any]:
+    return [step for step in steps if get_attribute(step, "type") not in _INPUT_STEP_TYPES]
+
+
+def _redact_input_images(value: Any, config: TraceConfig) -> tuple[Any, bool]:
+    return _redact_images_with_change(
+        _to_tree(value),
+        hide_input_images=bool(config.hide_input_images),
+        base64_image_max_length=int(config.base64_image_max_length or 0),
+    )
+
+
+def _redact_input_step_images(steps: Iterable[Any], config: TraceConfig) -> tuple[list[Any], bool]:
+    redacted_steps = []
+    any_changed = False
+    for step in steps:
+        if get_attribute(step, "type") in _INPUT_STEP_TYPES:
+            redacted, changed = _redact_input_images(step, config)
+            if changed:
+                step = redacted
+                any_changed = True
+        redacted_steps.append(step)
+    return redacted_steps, any_changed
+
+
+def _redact_interaction_input_images(response: Any, config: TraceConfig) -> Any:
+    tree = _to_tree(response)
+    if not isinstance(tree, Mapping):
+        return response
+    redacted, changed = _redact_input_images(
+        {key: value for key, value in tree.items() if key in _INPUT_INTERACTION_FIELDS}, config
+    )
+    redacted = {**tree, **redacted}
+    if isinstance(steps := tree.get("steps"), list):
+        redacted["steps"], steps_changed = _redact_input_step_images(steps, config)
+        changed = changed or steps_changed
+    return redacted if changed else response
+
+
+def _hide_interaction_input(response: Any) -> Any:
+    tree = _to_tree(response)
+    if not isinstance(tree, Mapping):
+        return REDACTED_VALUE
+    hidden = {
+        key: REDACTED_VALUE if key in _INPUT_INTERACTION_FIELDS and value is not None else value
+        for key, value in tree.items()
+    }
+    if isinstance(steps := hidden.get("steps"), list):
+        hidden["steps"] = _without_input_steps(steps)
+    return hidden
+
+
+def _get_output_value(value: Any, config: TraceConfig | None) -> str:
+    if config is None:
+        return safe_json_dumps(value)
+    try:
+        redacted, changed = redact_images_from_output_value(
+            _to_tree(value),
+            base64_image_max_length=int(config.base64_image_max_length or 0),
+        )
+    except Exception:
+        # Fail closed: never export an unredacted image after a redaction error.
+        logger.exception("Failed to redact images from output value")
+        return REDACTED_VALUE
+    return safe_json_dumps(redacted if changed else value)
+
+
 @_stop_on_exception_for_dict
 def get_attributes_from_response(
     request_parameters: Mapping[str, Any],
     response: Any,
+    config: TraceConfig | None = None,
 ) -> dict[str, AttributeValue]:
     if not response:
         return {}
+    hide_inputs = config is not None and config.hide_inputs
 
     if is_agent_call(request_parameters) or is_agent_response(response):
+        output = response
+        if hide_inputs:
+            output = _hide_interaction_input(response)
+        elif config is not None and config.hide_input_images:
+            output = _redact_interaction_input_images(response, config)
         return {
             **get_span_kind_attributes("agent"),
-            **get_output_attributes(safe_json_dumps(response)),
+            **get_output_attributes(_get_output_value(output, config)),
         }
 
     steps = get_attribute(response, "steps")
+    if hide_inputs and steps:
+        steps = _without_input_steps(steps)
+    elif config is not None and steps:
+        steps, _ = _redact_input_step_images(steps, config)
     output_messages = get_output_messages(steps)
     return {
         **get_llm_attributes(provider=OpenInferenceLLMProviderValues.GOOGLE.value),
         **get_span_kind_attributes("llm"),
         **get_llm_model_name_attributes(get_attribute(response, "model")),
-        **get_output_attributes(safe_json_dumps(steps)),
+        **get_output_attributes(_get_output_value(steps, config)),
         **get_llm_output_message_attributes(output_messages),
         **_get_reasoning_signature_attributes(output_messages),
         **get_llm_token_count_attributes(get_token_object_from_response(response)),
