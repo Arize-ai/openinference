@@ -57,4 +57,5 @@ async def test_instrumenting_model_client(
     assert attrs.pop("llm.token_count.completion") == 7
     assert attrs.pop("llm.token_count.prompt") == 15
     assert attrs.pop("llm.token_count.total") == 22
+    assert attrs.pop("llm.finish_reason") == "stop"
     assert not attrs
