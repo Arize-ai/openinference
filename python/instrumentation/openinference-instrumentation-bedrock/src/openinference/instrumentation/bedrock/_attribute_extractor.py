@@ -1033,20 +1033,13 @@ class AttributeExtractor:
             return None
         metadata = output_params["metadata"]
         if "usage" in metadata and (usage := metadata["usage"]):
-            completion, prompt, total = 0, 0, 0
+            completion, prompt = 0, 0
 
             if "inputTokens" in usage and (input_tokens := usage["inputTokens"]):
                 prompt = input_tokens
             if "outputTokens" in usage and (output_tokens := usage["outputTokens"]):
                 completion = output_tokens
-            if (
-                "inputTokens" in usage
-                and (input_tokens := usage["inputTokens"])
-                and "outputTokens" in usage
-                and (output_tokens := usage["outputTokens"])
-            ):
-                total = input_tokens + output_tokens
-            return TokenCount(prompt=prompt, completion=completion, total=total)
+            return TokenCount(prompt=prompt, completion=completion, total=prompt + completion)
         return None
 
     @classmethod
