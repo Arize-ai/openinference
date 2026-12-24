@@ -31,8 +31,12 @@ _CASSETTES_DIR = Path(__file__).resolve().parent / "cassettes"
 
 _SECRET = "SECRET-SYSTEM"
 _CLAUDE_MODEL_ID = "anthropic.claude-3-haiku-20240307-v1:0"
+_APP_PROFILE_ARN = (
+    "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/a1b2c3d4e5f6"
+)
 
 
+@pytest.mark.parametrize("model_id", [_CLAUDE_MODEL_ID, _APP_PROFILE_ARN], ids=["id", "arn"])
 @pytest.mark.parametrize("stream", [False, True], ids=["invoke_model", "stream"])
 @pytest.mark.parametrize(
     "system",
@@ -44,8 +48,11 @@ def test_hide_inputs_redacts_system_prompt(
     in_memory_span_exporter: InMemorySpanExporter,
     system: Any,
     stream: bool,
+    model_id: str,
 ) -> None:
-    _invoke_with_system(tracer_provider, TraceConfig(hide_inputs=True), system, stream)
+    _invoke_with_system(
+        tracer_provider, TraceConfig(hide_inputs=True), system, stream, model_id=model_id
+    )
 
     (span,) = in_memory_span_exporter.get_finished_spans()
     assert span.status.is_ok
@@ -57,6 +64,7 @@ def test_hide_inputs_redacts_system_prompt(
     assert not attributes
 
 
+@pytest.mark.parametrize("model_id", [_CLAUDE_MODEL_ID, _APP_PROFILE_ARN], ids=["id", "arn"])
 @pytest.mark.parametrize("stream", [False, True], ids=["invoke_model", "stream"])
 @pytest.mark.parametrize(
     "system, texts",
@@ -75,8 +83,9 @@ def test_system_prompt_is_first_input_message(
     system: Any,
     texts: list[str],
     stream: bool,
+    model_id: str,
 ) -> None:
-    _invoke_with_system(tracer_provider, TraceConfig(), system, stream)
+    _invoke_with_system(tracer_provider, TraceConfig(), system, stream, model_id=model_id)
 
     (span,) = in_memory_span_exporter.get_finished_spans()
     assert span.status.is_ok
@@ -156,12 +165,13 @@ def _invoke_with_system(
     system: Any,
     stream: bool,
     usage: Optional[Dict[str, Any]] = None,
+    model_id: str = _CLAUDE_MODEL_ID,
 ) -> None:
     if usage is None:
         usage = {"input_tokens": 5, "output_tokens": 1}
     tracer = cast(Tracer, OITracer(tracer_provider.get_tracer(__name__), config=config))
     kwargs = {
-        "modelId": _CLAUDE_MODEL_ID,
+        "modelId": model_id,
         "body": json.dumps(
             {
                 "anthropic_version": "bedrock-2023-05-31",
