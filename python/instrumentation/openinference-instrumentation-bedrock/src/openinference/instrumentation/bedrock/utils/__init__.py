@@ -9,7 +9,7 @@ from opentelemetry.trace import Span, Status, StatusCode, use_span
 from opentelemetry.util.types import AttributeValue
 
 from openinference.instrumentation import safe_json_dumps
-from openinference.instrumentation.bedrock._proxy import _AnyT, _CallbackT, _Iterator
+from openinference.instrumentation.bedrock._proxy import _AnyT, _CallbackT, _Iterator, _no_err
 from openinference.semconv.trace import (
     ImageAttributes,
     MessageAttributes,
@@ -59,12 +59,7 @@ class _AsyncIterator:
         self._iterator = iterable
         # Keeps the stream wrapper alive while this iterator is in use.
         self._stream = stream
-        # Ensure we always have a callable callback.
-        if callback is None:
-            self._callback: Callable[[Any], Any] = lambda _value: None
-        else:
-            # cast to a generic Callable that accepts Any to avoid type incompatibilities
-            self._callback = cast(Callable[[Any], Any], callback)
+        self._callback: Callable[[Any], Any] = _no_err(callback)
         self._context_manager_factory = context_manager_factory
         self._finished = False
 
@@ -78,22 +73,22 @@ class _AsyncIterator:
         if cm is not None:
             cm.__enter__()
         try:
-            value = await self._iterator.__anext__()
-            if cm is not None:
-                cm.__exit__(None, None, None)
-            self._callback(value)
-            return value
+            try:
+                value = await self._iterator.__anext__()
+            finally:
+                # Detach on every exit, including asyncio.CancelledError, so the span's
+                # context never outlives this read in the task that made it.
+                if cm is not None:
+                    cm.__exit__(None, None, None)
         except StopAsyncIteration as e:
             self._finished = True
-            if cm is not None:
-                cm.__exit__(None, None, None)
             self._callback(e)
             raise
         except Exception as e:
-            if cm is not None:
-                cm.__exit__(type(e), e, e.__traceback__)
             self._callback(e)
             raise
+        self._callback(value)
+        return value
 
 
 class _EventStreamIterator(_Iterator[Any]):
