@@ -44,6 +44,7 @@ from anthropic.types import (
 from opentelemetry import trace as trace_api
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.semconv.attributes.server_attributes import SERVER_ADDRESS, SERVER_PORT
 from opentelemetry.util._importlib_metadata import entry_points
 from pydantic import BaseModel, field_validator
 from wrapt import BoundFunctionWrapper, FunctionWrapper
@@ -316,6 +317,8 @@ def test_anthropic_instrumentation_stream_message(
 
     assert attributes.pop(LLM_REQUEST_MODEL_NAME) == "claude-sonnet-4-6"
     assert attributes.pop(LLM_RESPONSE_MODEL_NAME) == "claude-sonnet-4-6"
+    assert attributes.pop(SERVER_ADDRESS) == "api.anthropic.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert not attributes
 
 
@@ -413,6 +416,8 @@ async def test_anthropic_instrumentation_async_stream_message(
 
     assert attributes.pop(LLM_REQUEST_MODEL_NAME) == "claude-sonnet-4-6"
     assert attributes.pop(LLM_RESPONSE_MODEL_NAME) == "claude-sonnet-4-6"
+    assert attributes.pop(SERVER_ADDRESS) == "api.anthropic.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert not attributes
 
 
@@ -505,6 +510,8 @@ def test_anthropic_instrumentation_messages(
     assert json.loads(inv_params) == invocation_params
     assert attributes.pop(LLM_REQUEST_MODEL_NAME) == "claude-sonnet-4-6"
     assert attributes.pop(LLM_RESPONSE_MODEL_NAME) == "claude-sonnet-4-6"
+    assert attributes.pop(SERVER_ADDRESS) == "api.anthropic.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert not attributes
 
 
@@ -604,6 +611,8 @@ def test_anthropic_instrumentation_messages_streaming(
     assert json.loads(inv_params) == invocation_params
     assert attributes.pop(LLM_REQUEST_MODEL_NAME) == "claude-sonnet-4-6"
     assert attributes.pop(LLM_RESPONSE_MODEL_NAME) == "claude-sonnet-4-6"
+    assert attributes.pop(SERVER_ADDRESS) == "api.anthropic.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert not attributes
 
 
@@ -672,6 +681,8 @@ def test_anthropic_instrumentation_messages_model_fallback(
     assert attributes.pop(LLM_REQUEST_MODEL_NAME) == "claude-opus-5"
     assert attributes.pop(LLM_RESPONSE_MODEL_NAME) == "claude-opus-4-8"
     assert attributes.pop(LLM_MODEL_NAME) == "claude-opus-4-8"
+    assert attributes.pop(SERVER_ADDRESS) == "api.anthropic.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert not attributes
 
 
@@ -743,6 +754,8 @@ def test_anthropic_instrumentation_messages_streaming_model_fallback(
     assert attributes.pop(LLM_REQUEST_MODEL_NAME) == "claude-opus-5"
     assert attributes.pop(LLM_RESPONSE_MODEL_NAME) == "claude-opus-4-8"
     assert attributes.pop(LLM_MODEL_NAME) == "claude-opus-4-8"
+    assert attributes.pop(SERVER_ADDRESS) == "api.anthropic.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert not attributes
 
 
@@ -843,6 +856,8 @@ async def test_anthropic_instrumentation_async_messages_streaming(
     assert json.loads(inv_params) == invocation_params
     assert attributes.pop(LLM_REQUEST_MODEL_NAME) == "claude-sonnet-4-6"
     assert attributes.pop(LLM_RESPONSE_MODEL_NAME) == "claude-sonnet-4-6"
+    assert attributes.pop(SERVER_ADDRESS) == "api.anthropic.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert not attributes
 
 
@@ -932,6 +947,8 @@ async def test_anthropic_instrumentation_async_messages(
 
     assert attributes.pop(LLM_REQUEST_MODEL_NAME) == "claude-sonnet-4-6"
     assert attributes.pop(LLM_RESPONSE_MODEL_NAME) == "claude-sonnet-4-6"
+    assert attributes.pop(SERVER_ADDRESS) == "api.anthropic.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert not attributes
 
 
@@ -1136,6 +1153,8 @@ def test_anthropic_instrumentation_multiple_tool_calling(
     assert attributes.pop(LLM_SYSTEM) == LLM_SYSTEM_ANTHROPIC
     assert isinstance(attributes.pop(LLM_REQUEST_MODEL_NAME), str)
     assert isinstance(attributes.pop(LLM_RESPONSE_MODEL_NAME), str)
+    assert attributes.pop(SERVER_ADDRESS) == "api.anthropic.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert not attributes
 
 
@@ -1339,6 +1358,8 @@ def test_anthropic_instrumentation_multiple_tool_calling_streaming(
     assert attributes.pop(LLM_SYSTEM) == LLM_SYSTEM_ANTHROPIC
     assert isinstance(attributes.pop(LLM_REQUEST_MODEL_NAME), str)
     assert isinstance(attributes.pop(LLM_RESPONSE_MODEL_NAME), str)
+    assert attributes.pop(SERVER_ADDRESS) == "api.anthropic.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert not attributes
 
 
@@ -1474,6 +1495,8 @@ def test_anthropic_instrumentation_image_input_messages_with_stream(
     assert attributes.pop(f"{OPENINFERENCE_SPAN_KIND}") == "LLM"
     assert attributes.pop(LLM_REQUEST_MODEL_NAME) == "claude-3-5-sonnet-20240620"
     assert attributes.pop(LLM_RESPONSE_MODEL_NAME) == "claude-3-5-sonnet-20240620"
+    assert attributes.pop(SERVER_ADDRESS) == "api.anthropic.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert not attributes
 
 
@@ -1581,6 +1604,8 @@ def test_anthropic_instrumentation_image_input_messages(
     assert attributes.pop(f"{OPENINFERENCE_SPAN_KIND}") == "LLM"
     assert attributes.pop(LLM_REQUEST_MODEL_NAME) == "claude-3-5-sonnet-20240620"
     assert attributes.pop(LLM_RESPONSE_MODEL_NAME) == "claude-3-5-sonnet-20240620"
+    assert attributes.pop(SERVER_ADDRESS) == "api.anthropic.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert not attributes
 
 
@@ -2074,6 +2099,8 @@ def test_anthropic_instrumentation_messages_parse(
 
     assert isinstance(attributes.pop(LLM_REQUEST_MODEL_NAME), str)
     assert isinstance(attributes.pop(LLM_RESPONSE_MODEL_NAME), str)
+    assert attributes.pop(SERVER_ADDRESS) == "api.anthropic.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert not attributes
 
 
@@ -2186,6 +2213,8 @@ async def test_anthropic_instrumentation_async_messages_parse(
 
     assert isinstance(attributes.pop(LLM_REQUEST_MODEL_NAME), str)
     assert isinstance(attributes.pop(LLM_RESPONSE_MODEL_NAME), str)
+    assert attributes.pop(SERVER_ADDRESS) == "api.anthropic.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert not attributes
 
 
@@ -2300,6 +2329,8 @@ def test_anthropic_instrumentation_beta_messages_parse(
 
     assert isinstance(attributes.pop(LLM_REQUEST_MODEL_NAME), str)
     assert isinstance(attributes.pop(LLM_RESPONSE_MODEL_NAME), str)
+    assert attributes.pop(SERVER_ADDRESS) == "api.anthropic.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert not attributes
 
 
@@ -2415,6 +2446,8 @@ async def test_anthropic_instrumentation_async_beta_messages_parse(
 
     assert isinstance(attributes.pop(LLM_REQUEST_MODEL_NAME), str)
     assert isinstance(attributes.pop(LLM_RESPONSE_MODEL_NAME), str)
+    assert attributes.pop(SERVER_ADDRESS) == "api.anthropic.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert not attributes
 
 
@@ -3636,6 +3669,8 @@ def test_anthropic_instrumentation_beta_messages_create(
 
     assert attributes.pop(LLM_REQUEST_MODEL_NAME) == "claude-sonnet-4-6"
     assert attributes.pop(LLM_RESPONSE_MODEL_NAME) == "claude-sonnet-4-6"
+    assert attributes.pop(SERVER_ADDRESS) == "api.anthropic.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert not attributes
 
 
@@ -3728,6 +3763,8 @@ async def test_anthropic_instrumentation_async_beta_messages_create(
 
     assert attributes.pop(LLM_REQUEST_MODEL_NAME) == "claude-sonnet-4-6"
     assert attributes.pop(LLM_RESPONSE_MODEL_NAME) == "claude-sonnet-4-6"
+    assert attributes.pop(SERVER_ADDRESS) == "api.anthropic.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert not attributes
 
 

@@ -22,6 +22,7 @@ from weakref import WeakSet
 
 import opentelemetry.context as context_api
 from opentelemetry import trace as trace_api
+from opentelemetry.semconv.attributes.server_attributes import SERVER_ADDRESS, SERVER_PORT
 from opentelemetry.trace import INVALID_SPAN
 from opentelemetry.util.types import AttributeValue
 from wrapt import ObjectProxy
@@ -289,6 +290,7 @@ class _MessagesWrapper(_WithTracer):
                 chain(
                     get_attributes_from_context(),
                     _get_llm_provider(instance),
+                    _get_server_address(instance),
                     _get_llm_system(),
                     _get_llm_span_kind(),
                     _get_inputs(kwargs),
@@ -338,6 +340,7 @@ class _AsyncMessagesWrapper(_WithTracer):
                 chain(
                     get_attributes_from_context(),
                     _get_llm_provider(instance),
+                    _get_server_address(instance),
                     _get_llm_system(),
                     _get_llm_span_kind(),
                     _get_inputs(kwargs),
@@ -404,6 +407,7 @@ class _CountTokensWrapper(_WithTracer):
             attributes=dict(
                 chain(
                     _get_llm_provider(instance),
+                    _get_server_address(instance),
                     _get_llm_system(),
                     _get_llm_span_kind(),
                     _get_inputs(kwargs),
@@ -448,6 +452,7 @@ class _AsyncCountTokensWrapper(_WithTracer):
             attributes=dict(
                 chain(
                     _get_llm_provider(instance),
+                    _get_server_address(instance),
                     _get_llm_system(),
                     _get_llm_span_kind(),
                     _get_inputs(kwargs),
@@ -593,6 +598,7 @@ class _MessagesStreamWrapper(_WithTracer):
                 chain(
                     get_attributes_from_context(),
                     _get_llm_provider(instance),
+                    _get_server_address(instance),
                     _get_llm_system(),
                     _get_llm_span_kind(),
                     _get_inputs(kwargs),
@@ -639,6 +645,7 @@ class _AsyncMessagesStreamWrapper(_WithTracer):
                 chain(
                     get_attributes_from_context(),
                     _get_llm_provider(instance),
+                    _get_server_address(instance),
                     _get_llm_system(),
                     _get_llm_span_kind(),
                     _get_inputs(kwargs),
@@ -923,6 +930,27 @@ def _get_llm_provider(instance: Any = None) -> Iterator[Tuple[str, Any]]:
             yield LLM_PROVIDER, provider
             return
     yield LLM_PROVIDER, LLM_PROVIDER_ANTHROPIC
+
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+@_stop_on_exception
+def _get_server_address(instance: Any) -> Iterator[Tuple[str, Any]]:
+    """
+    The host and port that the client the resource `instance` belongs to sends its requests to.
+    The path of its base URL is not recorded, since it can carry tenant identifiers.
+    """
+    client = getattr(instance, "_client", None)
+    if (
+        not (base_url := getattr(client, "base_url", None))
+        or not (host := getattr(base_url, "host", None))
+        or not isinstance(host, str)
+    ):
+        return
+    yield SERVER_ADDRESS, host
+    if port := base_url.port or _DEFAULT_PORTS.get(base_url.scheme):
+        yield SERVER_PORT, port
 
 
 @_stop_on_exception
