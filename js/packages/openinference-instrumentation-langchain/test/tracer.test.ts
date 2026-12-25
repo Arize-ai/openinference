@@ -4,10 +4,19 @@ import { RecursiveCharacterTextSplitter } from "@langchain/classic/text_splitter
 import { MemoryVectorStore } from "@langchain/classic/vectorstores/memory";
 import * as CallbackManager from "@langchain/core/callbacks/manager";
 import { ChatPromptTemplate } from "@langchain/core/prompts";
+import { BaseRetriever } from "@langchain/core/retrievers";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
+import {
+  Annotation,
+  Command,
+  interrupt,
+  MemorySaver,
+  START,
+  StateGraph,
+} from "@langchain/langgraph";
 import { ChatOpenAI, OpenAIEmbeddings } from "@langchain/openai";
 import "dotenv/config";
-import { trace } from "@opentelemetry/api";
+import { SpanStatusCode, trace } from "@opentelemetry/api";
 import { context } from "@opentelemetry/api";
 import { registerInstrumentations } from "@opentelemetry/instrumentation";
 import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
@@ -15,6 +24,7 @@ import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
 import { tool } from "langchain";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
+import { z } from "zod";
 
 import { OITracer, setAttributes, setSession } from "@arizeai/openinference-core";
 import {
@@ -1065,5 +1075,140 @@ describe("LangChainTracer", () => {
     expect(attrs[SemanticConventions.SESSION_ID]).toBe("session-under-limit");
 
     expect(attrs[`${LLM_INPUT_MESSAGES}.${historyLength - 1}.${MESSAGE_CONTENT}`]).toBeUndefined();
+  });
+
+  it.each([
+    { handler: "handleChainError", start: "handleChainStart" },
+    { handler: "handleToolError", start: "handleToolStart" },
+  ] as const)(
+    "should keep errors on spans when an application error is named like a LangGraph one ($handler)",
+    async ({ handler, start }) => {
+      const exporter = new InMemorySpanExporter();
+      const provider = new NodeTracerProvider({
+        spanProcessors: [new SimpleSpanProcessor(exporter)],
+      });
+      const langChainTracer = new LangChainTracer(
+        new OITracer({ tracer: provider.getTracer("test") }),
+      );
+      const error = new Error("payment failed");
+      error.name = "GraphInterrupt";
+      if (start === "handleChainStart") {
+        await langChainTracer.handleChainStart(testSerialized, {}, "runId");
+      } else {
+        await langChainTracer.handleToolStart(testSerialized, "", "runId");
+      }
+      await langChainTracer[handler](error, "runId");
+
+      const [span] = exporter.getFinishedSpans();
+      expect(span.status.code).toBe(SpanStatusCode.ERROR);
+      expect(span.events.map((event) => event.name)).toEqual(["exception"]);
+    },
+  );
+});
+
+describe("LangGraph control flow", () => {
+  const exporter = new InMemorySpanExporter();
+  const provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+  const GraphState = Annotation.Root({ value: Annotation<string>() });
+  const getInvokeConfig = () => ({
+    callbacks: [new LangChainTracer(new OITracer({ tracer: provider.getTracer("test") }))],
+    configurable: { thread_id: "1" },
+  });
+  const getSpanNames = () => exporter.getFinishedSpans().map((span) => span.name);
+  const getFailedSpanNames = () =>
+    exporter
+      .getFinishedSpans()
+      .filter(({ status, events }) => status.code !== SpanStatusCode.OK || events.length > 0)
+      .map((span) => span.name);
+
+  beforeEach(() => {
+    exporter.reset();
+  });
+
+  it("should not record an interrupt in a node as an error", async () => {
+    const graph = new StateGraph(GraphState)
+      .addNode("ask", () => ({ value: interrupt("approve?") }))
+      .addEdge(START, "ask")
+      .compile({ checkpointer: new MemorySaver() });
+    await graph.invoke({ value: "" }, getInvokeConfig());
+
+    expect(getSpanNames()).toEqual(expect.arrayContaining(["ask", "LangGraph"]));
+    expect(getFailedSpanNames()).toEqual([]);
+  });
+
+  it("should not record an interrupt in a tool as an error", async () => {
+    const approve = tool(() => interrupt("approve?"), {
+      name: "approve",
+      description: "Asks a human",
+      schema: z.object({}),
+    });
+    const graph = new StateGraph(GraphState)
+      .addNode("callTool", async () => ({ value: await approve.invoke({}) }))
+      .addEdge(START, "callTool")
+      .compile({ checkpointer: new MemorySaver() });
+    await graph.invoke({ value: "" }, getInvokeConfig());
+
+    expect(getSpanNames()).toEqual(expect.arrayContaining(["approve", "callTool", "LangGraph"]));
+    expect(getFailedSpanNames()).toEqual([]);
+  });
+
+  it("should not record an interrupt in a retriever or a model as an error", async () => {
+    class ApprovalRetriever extends BaseRetriever {
+      lc_namespace = ["test"];
+      async _getRelevantDocuments() {
+        return interrupt("approve?");
+      }
+    }
+    class ApprovalModel extends FakeListChatModel {
+      async _generate() {
+        return interrupt("approve?");
+      }
+    }
+    const graph = new StateGraph(GraphState)
+      .addNode("retrieve", async () => {
+        await new ApprovalRetriever().invoke("");
+        return {};
+      })
+      .addNode("generate", async () => {
+        await new ApprovalModel({ responses: [""] }).invoke("");
+        return {};
+      })
+      .addEdge(START, "retrieve")
+      .addEdge(START, "generate")
+      .compile({ checkpointer: new MemorySaver() });
+    await graph.invoke({ value: "" }, getInvokeConfig());
+
+    expect(getSpanNames()).toEqual(
+      expect.arrayContaining(["ApprovalRetriever", "ApprovalModel", "LangGraph"]),
+    );
+    expect(getFailedSpanNames()).toEqual([]);
+  });
+
+  it("should not record a handoff to the parent graph as an error", async () => {
+    const subgraph = new StateGraph(GraphState)
+      .addNode("handOff", () => new Command({ goto: "done", graph: Command.PARENT }))
+      .addEdge(START, "handOff")
+      .compile();
+    const graph = new StateGraph(GraphState)
+      .addNode("subgraph", subgraph, { ends: ["done"] })
+      .addNode("done", () => ({ value: "done" }))
+      .addEdge(START, "subgraph")
+      .compile();
+    await graph.invoke({ value: "" }, getInvokeConfig());
+
+    expect(getSpanNames()).toEqual(expect.arrayContaining(["handOff", "subgraph", "LangGraph"]));
+    expect(getFailedSpanNames()).toEqual([]);
+  });
+
+  it("should still record an error thrown in a node", async () => {
+    const graph = new StateGraph(GraphState)
+      .addNode("fail", () => {
+        throw new Error("boom");
+      })
+      .addEdge(START, "fail")
+      .compile();
+    await expect(graph.invoke({ value: "" }, getInvokeConfig())).rejects.toThrow("boom");
+
+    expect(getFailedSpanNames()).toEqual(["fail", "LangGraph"]);
   });
 });
