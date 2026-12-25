@@ -56,6 +56,10 @@ class OpenInferenceAgentInstallerTest {
         assertThat(exporter.getFinishedSpanItems())
                 .extracting(SpanData::getName, span -> span.getAttributes().get(output))
                 .containsExactly(tuple("ask", "Paris"), tuple("save", null), tuple("count", "3"));
+
+        AttributeKey<String> outputMimeType = AttributeKey.stringKey(SemanticConventions.OUTPUT_MIME_TYPE);
+        assertThat(exporter.getFinishedSpanItems().get(1).getAttributes().get(outputMimeType))
+                .isNull();
     }
 
     @Test
