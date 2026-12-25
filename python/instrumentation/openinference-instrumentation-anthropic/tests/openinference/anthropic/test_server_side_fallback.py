@@ -10,6 +10,7 @@ import pytest
 from anthropic import Anthropic, AsyncAnthropic
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.semconv.attributes.server_attributes import SERVER_ADDRESS, SERVER_PORT
 
 from openinference.semconv.trace import (
     MessageAttributes,
@@ -254,6 +255,8 @@ def _assert_fallback_content_block_span(span: Any) -> None:
     assert attributes.pop(LLM_TOKEN_COUNT_TOTAL) == 18
     assert attributes.pop(LLM_REQUEST_MODEL_NAME) == REQUESTED_MODEL
     assert attributes.pop(LLM_RESPONSE_MODEL_NAME) == FALLBACK_MODEL
+    assert attributes.pop(SERVER_ADDRESS) == "api.anthropic.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert not attributes
 
 
@@ -372,6 +375,8 @@ def test_anthropic_instrumentation_beta_messages_streaming_fallback(
 
     assert attributes.pop(LLM_REQUEST_MODEL_NAME) == REQUESTED_MODEL
     assert attributes.pop(LLM_RESPONSE_MODEL_NAME) == FALLBACK_MODEL
+    assert attributes.pop(SERVER_ADDRESS) == "api.anthropic.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert not attributes
 
 
