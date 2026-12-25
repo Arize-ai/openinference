@@ -9,6 +9,7 @@ import com.arize.semconv.trace.SemanticConventions;
 import java.lang.reflect.Method;
 import java.util.Map;
 import net.bytebuddy.asm.Advice;
+import net.bytebuddy.implementation.bytecode.assign.Assigner;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -67,7 +68,7 @@ public class TraceAdvice {
     public static void onExit(
             @Advice.Enter TracedSpan span,
             @Advice.Origin Method method,
-            @Advice.Return Object result,
+            @Advice.Return(typing = Assigner.Typing.DYNAMIC) Object result,
             @Advice.Thrown Throwable error) {
         if (span == null) return;
 
