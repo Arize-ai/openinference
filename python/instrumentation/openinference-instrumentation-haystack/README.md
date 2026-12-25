@@ -63,7 +63,7 @@ from haystack.dataclasses import ChatMessage
 pipeline = Pipeline()
 
 # Initialize the OpenAI chat generator component
-llm = OpenAIChatGenerator(model="gpt-3.5-turbo")
+llm = OpenAIChatGenerator(model="gpt-5.4-mini")
 
 # Add the generator component to the pipeline
 pipeline.add_component("llm", llm)

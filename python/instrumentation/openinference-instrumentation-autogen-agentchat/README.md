@@ -51,7 +51,15 @@ AutogenAgentChatInstrumentor().instrument(tracer_provider=tracer_provider)
 
 async def main():
     model_client = OpenAIChatCompletionClient(
-        model="gpt-3.5-turbo",
+        model="gpt-5.4-mini",
+        # AutoGen needs this for models it does not list itself
+        model_info={
+            "vision": True,
+            "function_calling": True,
+            "json_output": True,
+            "structured_output": True,
+            "family": "unknown",
+        },
     )
 
     def get_weather(city: str) -> str:
@@ -100,7 +108,15 @@ AutogenAgentChatInstrumentor().instrument(tracer_provider=tracer_provider)
 
 async def main():
     model_client = OpenAIChatCompletionClient(
-        model="gpt-4",
+        model="gpt-5.4-mini",
+        # AutoGen needs this for models it does not list itself
+        model_info={
+            "vision": True,
+            "function_calling": True,
+            "json_output": True,
+            "structured_output": True,
+            "family": "unknown",
+        },
     )
 
     # Create two agents: a primary and a critic

@@ -62,10 +62,10 @@ class LocationModel(BaseModel):
     city: str
     country: str
 
-instrumentation = InstrumentationSettings(version=2)
+instrumentation = InstrumentationSettings(version=5)
 
 # Create and configure the agent
-model = OpenAIChatModel("gpt-4", provider=OpenAIProvider())
+model = OpenAIChatModel("gpt-5.4-mini", provider=OpenAIProvider())
 agent = Agent(model, output_type=LocationModel)
 agent.instrument = instrumentation
 
