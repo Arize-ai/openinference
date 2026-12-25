@@ -13,7 +13,6 @@ from typing import (
 
 from opentelemetry import trace as trace_api
 from opentelemetry.util.types import Attributes, AttributeValue
-from pydantic import BaseModel
 
 from openinference.instrumentation import safe_json_dumps
 from openinference.instrumentation.mistralai._with_span import _WithSpan
@@ -100,6 +99,9 @@ def _materialize_one_shot_iterables(value: Any) -> Any:
     Reading them to record the span would otherwise leave nothing for the SDK to send.
     Returns the original object when there is nothing to replace.
     """
+    # Imported here because pydantic is installed by mistralai, which may be absent at import time.
+    from pydantic import BaseModel
+
     # SDK models are iterable over their fields, but they are already validated values.
     if isinstance(value, (str, bytes, BaseModel)):
         return value

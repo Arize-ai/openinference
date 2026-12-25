@@ -9,6 +9,12 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from respx import MockRouter
 
 from openinference.instrumentation.mistralai._utils import _materialize_one_shot_iterables
+from openinference.semconv.trace import (
+    MessageAttributes,
+    SpanAttributes,
+    ToolAttributes,
+    ToolCallAttributes,
+)
 
 _MESSAGE = {"role": "user", "content": "weather?"}
 _TOOL_CALL = {
@@ -56,9 +62,15 @@ def _assert_sent_and_recorded(
     assert body["tools"][0]["function"]["name"] == "get_weather"
     (span,) = in_memory_span_exporter.get_finished_spans()
     attributes = dict(span.attributes or {})
-    assert attributes["llm.input_messages.0.message.content"] == "weather?"
-    assert attributes["llm.input_messages.1.message.tool_calls.0.tool_call.id"] == "call_1"
-    assert "get_weather" in str(attributes["llm.tools.0.tool.json_schema"])
+    message = f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"
+    assert attributes[message] == "weather?"
+    tool_call_id = (
+        f"{SpanAttributes.LLM_INPUT_MESSAGES}.1.{MessageAttributes.MESSAGE_TOOL_CALLS}.0."
+        f"{ToolCallAttributes.TOOL_CALL_ID}"
+    )
+    assert attributes[tool_call_id] == "call_1"
+    schema = attributes[f"{SpanAttributes.LLM_TOOLS}.0.{ToolAttributes.TOOL_JSON_SCHEMA}"]
+    assert json.loads(str(schema)) == _TOOL
 
 
 @pytest.mark.parametrize("resource", ["chat", "agents"])
