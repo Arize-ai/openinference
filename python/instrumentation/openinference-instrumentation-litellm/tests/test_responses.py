@@ -1,11 +1,16 @@
 import asyncio
+import json
 import os
 import threading
-from typing import Any, Dict, Iterator
+from typing import Any, Dict, Iterator, List
 
+import httpx
 import litellm
 import pytest
+from litellm.caching.caching import Cache
 from litellm.integrations.custom_logger import CustomLogger
+from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler, HTTPHandler
+from litellm.types.caching import LiteLLMCacheType
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import TracerProvider
 
@@ -640,3 +645,189 @@ async def test_acompletion_from_callback_during_aresponses_is_traced(
     assert judge.done.is_set()
     names = sorted(span.name for span in in_memory_span_exporter.get_finished_spans())
     assert names in (["aresponses", "completion"], ["acompletion", "aresponses"])
+
+
+_REPLAYED_RESPONSE: Dict[str, Any] = {
+    "id": "resp_1",
+    "object": "response",
+    "created_at": 1700000000,
+    "status": "completed",
+    "model": "gpt-4.1-mini-2025-04-14",
+    "output": [
+        {
+            "type": "message",
+            "id": "msg_1",
+            "status": "completed",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "Hello there, friend.", "annotations": []}],
+        }
+    ],
+    "parallel_tool_calls": True,
+    "tool_choice": "auto",
+    "tools": [],
+    "usage": {
+        "input_tokens": 5,
+        "output_tokens": 4,
+        "total_tokens": 9,
+        "input_tokens_details": {"cached_tokens": 0},
+        "output_tokens_details": {"reasoning_tokens": 0},
+    },
+}
+
+
+def _responses_api_reply(request: httpx.Request) -> httpx.Response:
+    if not json.loads(request.content).get("stream"):
+        return httpx.Response(200, json=_REPLAYED_RESPONSE)
+    created = {**_REPLAYED_RESPONSE, "status": "in_progress", "output": [], "usage": None}
+    events: List[Dict[str, Any]] = [
+        {"type": "response.created", "sequence_number": 0, "response": created},
+        {"type": "response.completed", "sequence_number": 1, "response": _REPLAYED_RESPONSE},
+    ]
+    body = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
+    return httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
+
+
+async def _aresponses_api_reply(request: httpx.Request) -> httpx.Response:
+    return _responses_api_reply(request)
+
+
+def _sync_http_handler() -> HTTPHandler:
+    return HTTPHandler(client=httpx.Client(transport=httpx.MockTransport(_responses_api_reply)))
+
+
+def _async_http_handler() -> AsyncHTTPHandler:
+    handler = AsyncHTTPHandler()
+    handler.client = httpx.AsyncClient(transport=httpx.MockTransport(_aresponses_api_reply))
+    return handler
+
+
+def _assert_replayed_stream_span(
+    in_memory_span_exporter: InMemorySpanExporter, name: str, input_text: str, model: str
+) -> None:
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert [span.name for span in spans] == [name]
+    assert spans[0].status.status_code.name == "OK"
+    attributes: Dict[str, Any] = dict(spans[0].attributes or {})
+    assert attributes.pop("input.mime_type") == "text/plain"
+    assert attributes.pop("input.value") == input_text
+    assert attributes.pop("llm.input_messages.0.message.content") == input_text
+    assert attributes.pop("llm.input_messages.0.message.role") == "user"
+    assert json.loads(attributes.pop("llm.invocation_parameters"))["stream"] is True
+    assert attributes.pop("llm.model_name") == model
+    o = "llm.output_messages.0.message"
+    assert attributes.pop(f"{o}.contents.0.message_content.text") == "Hello there, friend."
+    assert attributes.pop(f"{o}.contents.0.message_content.type") == "text"
+    assert attributes.pop(f"{o}.role") == "assistant"
+    assert attributes.pop("llm.provider") == "openai"
+    assert attributes.pop("llm.token_count.completion") == 4
+    assert attributes.pop("llm.token_count.completion_details.reasoning") == 0
+    assert attributes.pop("llm.token_count.prompt") == 5
+    assert attributes.pop("llm.token_count.prompt_details.cache_read") == 0
+    assert attributes.pop("llm.token_count.total") == 9
+    assert attributes.pop("openinference.span.kind") == "LLM"
+    assert attributes.pop("output.mime_type") == "application/json"
+    assert attributes.pop("output.value") == (
+        '[{"role": "assistant", "contents": [{"text": "Hello there, friend.", "type": "text"}]}]'
+    )
+    assert attributes.pop("llm.cost.total") > 0
+    assert attributes == {}
+
+
+@pytest.fixture
+def local_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(litellm, "cache", Cache(type=LiteLLMCacheType.LOCAL))
+
+
+@pytest.mark.usefixtures("local_cache")
+def test_responses_stream_cache_hit_records_output(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    kwargs: Dict[str, Any] = dict(
+        model="openai/gpt-4.1-mini",
+        api_key="sk-test",
+        input="say hi",
+        client=_sync_http_handler(),
+        caching=True,
+        stream=True,
+    )
+    miss: Any = litellm.responses(**kwargs)
+    list(miss)  # cache miss, fills the cache
+    in_memory_span_exporter.clear()
+    events: Any = litellm.responses(**kwargs)
+    assert (
+        type(getattr(events, "__wrapped__", events)).__name__
+        == "CachedResponsesAPIStreamingIterator"
+    )
+    list(events)
+    _assert_replayed_stream_span(
+        in_memory_span_exporter, "responses", "say hi", "gpt-4.1-mini-2025-04-14"
+    )
+
+
+@pytest.mark.usefixtures("local_cache")
+async def test_aresponses_stream_cache_hit_records_output(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    kwargs: Dict[str, Any] = dict(
+        model="openai/gpt-4.1-mini",
+        api_key="sk-test",
+        input="say hi async",
+        client=_async_http_handler(),
+        caching=True,
+        stream=True,
+    )
+    miss: Any = await litellm.aresponses(**kwargs)
+    async for _ in miss:  # cache miss, fills the cache
+        pass
+    in_memory_span_exporter.clear()
+    events: Any = await litellm.aresponses(**kwargs)
+    assert (
+        type(getattr(events, "__wrapped__", events)).__name__
+        == "CachedResponsesAPIStreamingIterator"
+    )
+    async for _ in events:
+        pass
+    _assert_replayed_stream_span(
+        in_memory_span_exporter, "aresponses", "say hi async", "gpt-4.1-mini-2025-04-14"
+    )
+
+
+def test_responses_fake_stream_records_output(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    # o1-pro has no native streaming, so LiteLLM sends a plain request and replays the
+    # reply as a stream with MockResponsesAPIStreamingIterator.
+    events: Any = litellm.responses(
+        model="openai/o1-pro",
+        api_key="sk-test",
+        input="say hi pro",
+        client=_sync_http_handler(),
+        stream=True,
+    )
+    assert (
+        type(getattr(events, "__wrapped__", events)).__name__ == "MockResponsesAPIStreamingIterator"
+    )
+    list(events)
+    _assert_replayed_stream_span(
+        in_memory_span_exporter, "responses", "say hi pro", "gpt-4.1-mini-2025-04-14"
+    )
+
+
+async def test_aresponses_fake_stream_records_output(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    events: Any = await litellm.aresponses(
+        model="openai/o1-pro",
+        api_key="sk-test",
+        input="say hi pro async",
+        client=_async_http_handler(),
+        stream=True,
+    )
+    assert (
+        type(getattr(events, "__wrapped__", events)).__name__ == "MockResponsesAPIStreamingIterator"
+    )
+    async for _ in events:
+        pass
+    _assert_replayed_stream_span(
+        in_memory_span_exporter, "aresponses", "say hi pro async", "gpt-4.1-mini-2025-04-14"
+    )
