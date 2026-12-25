@@ -4,6 +4,7 @@ import { RecursiveCharacterTextSplitter } from "@langchain/classic/text_splitter
 import { MemoryVectorStore } from "@langchain/classic/vectorstores/memory";
 import * as CallbackManager from "@langchain/core/callbacks/manager";
 import { ChatPromptTemplate } from "@langchain/core/prompts";
+import { BaseRetriever } from "@langchain/core/retrievers";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
 import {
   Annotation,
@@ -1148,6 +1149,38 @@ describe("LangGraph control flow", () => {
     await graph.invoke({ value: "" }, getInvokeConfig());
 
     expect(getSpanNames()).toEqual(expect.arrayContaining(["approve", "callTool", "LangGraph"]));
+    expect(getFailedSpanNames()).toEqual([]);
+  });
+
+  it("should not record an interrupt in a retriever or a model as an error", async () => {
+    class ApprovalRetriever extends BaseRetriever {
+      lc_namespace = ["test"];
+      async _getRelevantDocuments() {
+        return interrupt("approve?");
+      }
+    }
+    class ApprovalModel extends FakeListChatModel {
+      async _generate() {
+        return interrupt("approve?");
+      }
+    }
+    const graph = new StateGraph(GraphState)
+      .addNode("retrieve", async () => {
+        await new ApprovalRetriever().invoke("");
+        return {};
+      })
+      .addNode("generate", async () => {
+        await new ApprovalModel({ responses: [""] }).invoke("");
+        return {};
+      })
+      .addEdge(START, "retrieve")
+      .addEdge(START, "generate")
+      .compile({ checkpointer: new MemorySaver() });
+    await graph.invoke({ value: "" }, getInvokeConfig());
+
+    expect(getSpanNames()).toEqual(
+      expect.arrayContaining(["ApprovalRetriever", "ApprovalModel", "LangGraph"]),
+    );
     expect(getFailedSpanNames()).toEqual([]);
   });
 

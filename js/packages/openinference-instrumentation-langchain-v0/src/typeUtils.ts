@@ -18,6 +18,8 @@ export function isObject(value: unknown): value is Record<string | number | symb
 /**
  * Tells whether an error is one that LangGraph throws to steer the graph, such as an interrupt or a
  * handoff to the parent graph. LangGraph marks these with `is_bubble_up`; nothing has failed.
+ * @param error - The value that was thrown
+ * @returns Whether the error is a LangGraph control-flow signal
  * @see https://github.com/langchain-ai/langgraphjs/blob/main/libs/langgraph-core/src/errors.ts
  */
 export function isGraphBubbleUp(error: unknown): boolean {

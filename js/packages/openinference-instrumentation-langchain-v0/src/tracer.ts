@@ -103,12 +103,33 @@ export class LangChainTracer extends BaseTracer {
     this.runs[run.id] = { run, span };
   }
 
+  /**
+   * Notes whether a model call ended on a LangGraph control-flow signal before the error is recorded.
+   * @param args - The arguments of `BaseTracer.handleLLMError`, starting with the error and run id
+   * @returns The ended run
+   */
+  async handleLLMError(...args: Parameters<BaseTracer["handleLLMError"]>): Promise<Run> {
+    const [error, runId] = args;
+    this.recordGraphBubbleUp(error, runId);
+    return super.handleLLMError(...args);
+  }
+
+  /**
+   * Notes whether a chain ended on a LangGraph control-flow signal before the error is recorded.
+   * @param args - The arguments of `BaseTracer.handleChainError`, starting with the error and run id
+   * @returns The ended run
+   */
   async handleChainError(...args: Parameters<BaseTracer["handleChainError"]>): Promise<Run> {
     const [error, runId] = args;
     this.recordGraphBubbleUp(error, runId);
     return super.handleChainError(...args);
   }
 
+  /**
+   * Notes whether a tool call ended on a LangGraph control-flow signal before the error is recorded.
+   * @param args - The arguments of `BaseTracer.handleToolError`, starting with the error and run id
+   * @returns The ended run
+   */
   async handleToolError(...args: Parameters<BaseTracer["handleToolError"]>): Promise<Run> {
     const [error, runId] = args;
     this.recordGraphBubbleUp(error, runId);
@@ -116,8 +137,23 @@ export class LangChainTracer extends BaseTracer {
   }
 
   /**
+   * Notes whether a retriever call ended on a LangGraph control-flow signal before the error is recorded.
+   * @param args - The arguments of `BaseTracer.handleRetrieverError`, starting with the error and run id
+   * @returns The ended run
+   */
+  async handleRetrieverError(
+    ...args: Parameters<BaseTracer["handleRetrieverError"]>
+  ): Promise<Run> {
+    const [error, runId] = args;
+    this.recordGraphBubbleUp(error, runId);
+    return super.handleRetrieverError(...args);
+  }
+
+  /**
    * Remembers that a run ended on a LangGraph control-flow signal. `BaseTracer` turns the error into
    * a string before `_endTrace` runs, so it has to be recognized here.
+   * @param error - The value that ended the run
+   * @param runId - The id of the run that ended
    */
   private recordGraphBubbleUp(error: unknown, runId: string) {
     const runWithSpan = this.runs[runId];

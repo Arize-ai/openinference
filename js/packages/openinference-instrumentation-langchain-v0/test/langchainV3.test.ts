@@ -951,27 +951,33 @@ describe("LangChainTracer", () => {
     },
   );
 
-  it.each(["handleChainError", "handleToolError"] as const)(
-    "should not record LangGraph control flow as an error (%s)",
-    async (handler) => {
-      const exporter = new InMemorySpanExporter();
-      const provider = new NodeTracerProvider({
-        spanProcessors: [new SimpleSpanProcessor(exporter)],
-      });
-      const langChainTracer = new LangChainTracer(
-        new OITracer({ tracer: provider.getTracer("test") }),
-      );
-      const interrupt = Object.assign(new Error("[]"), { is_bubble_up: true });
-      if (handler === "handleChainError") {
-        await langChainTracer.handleChainStart(testSerialized, {}, "runId");
-      } else {
-        await langChainTracer.handleToolStart(testSerialized, "", "runId");
-      }
-      await langChainTracer[handler](interrupt, "runId");
+  it.each([
+    "handleLLMError",
+    "handleChainError",
+    "handleToolError",
+    "handleRetrieverError",
+  ] as const)("should not record LangGraph control flow as an error (%s)", async (handler) => {
+    const exporter = new InMemorySpanExporter();
+    const provider = new NodeTracerProvider({
+      spanProcessors: [new SimpleSpanProcessor(exporter)],
+    });
+    const langChainTracer = new LangChainTracer(
+      new OITracer({ tracer: provider.getTracer("test") }),
+    );
+    const interrupt = Object.assign(new Error("[]"), { is_bubble_up: true });
+    if (handler === "handleLLMError") {
+      await langChainTracer.handleLLMStart(testSerialized, [""], "runId");
+    } else if (handler === "handleChainError") {
+      await langChainTracer.handleChainStart(testSerialized, {}, "runId");
+    } else if (handler === "handleToolError") {
+      await langChainTracer.handleToolStart(testSerialized, "", "runId");
+    } else {
+      await langChainTracer.handleRetrieverStart(testSerialized, "", "runId");
+    }
+    await langChainTracer[handler](interrupt, "runId");
 
-      const [span] = exporter.getFinishedSpans();
-      expect(span.status.code).toBe(SpanStatusCode.OK);
-      expect(span.events).toEqual([]);
-    },
-  );
+    const [span] = exporter.getFinishedSpans();
+    expect(span.status.code).toBe(SpanStatusCode.OK);
+    expect(span.events).toEqual([]);
+  });
 });
