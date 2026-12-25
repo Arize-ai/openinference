@@ -16,6 +16,13 @@ from openinference.instrumentation import (
     get_output_attributes,
     safe_json_dumps,
 )
+from openinference.instrumentation.config import REDACTED_VALUE
+from openinference.instrumentation.litellm._anthropic_messages_attributes import (
+    _redact_tool_credentials,
+)
+
+# The field of each Responses input item type that holds an image.
+_IMAGE_FIELDS = {"input_image": "image_url", "image_generation_call": "result"}
 
 T = TypeVar("T", bound=type)
 
@@ -128,7 +135,9 @@ def _get_attributes_from_response_input_item_param(obj: Any) -> Optional[Message
         if (encrypted := obj.get("encrypted_content")) is not None:
             reasoning_content["encrypted_content"] = encrypted
         return Message(role="assistant", contents=[reasoning_content])
-    elif obj_type in ["file_search_call", "web_search_call"]:
+    elif obj_type in ["file_search_call", "web_search_call", "image_generation_call"]:
+        # An image_generation_call's `result` is the generated image as base64, which recorded
+        # as text would escape the trace config's image masking.
         function = ToolCallFunction(name=obj_type)
         return Message(
             role="assistant",
@@ -154,6 +163,26 @@ def _get_attributes_from_response_input_item_param(obj: Any) -> Optional[Message
     else:
         return Message(role="assistant", content=safe_json_dumps(obj))
     return None
+
+
+def _redact_response_input_images(value: Any) -> Any:
+    """Redacts the images in Responses input: input_image URLs and the base64 results of replayed
+    image_generation_call items, which input.value would otherwise record despite the trace
+    config hiding input images."""
+    if isinstance(value, (list, tuple)):
+        return [_redact_response_input_images(item) for item in value]
+    if not isinstance(value, Mapping) and hasattr(value, "model_dump"):
+        try:
+            value = value.model_dump()
+        except Exception:
+            return value
+    if not isinstance(value, Mapping):
+        return value
+    image_field = _IMAGE_FIELDS.get(value.get("type"))  # type: ignore[arg-type]
+    return {
+        key: REDACTED_VALUE if key == image_field and item else _redact_response_input_images(item)
+        for key, item in value.items()
+    }
 
 
 def _get_attributes_from_response_input(kwargs: Dict[str, Any]) -> List[Message]:
@@ -287,7 +316,9 @@ def _get_attributes_from_response_output(obj: Any) -> Dict[str, Any]:
     tool_attributes: Mapping[str, Any] = {}
     tools = obj.get("tools")
     if isinstance(tools, Iterable):
-        tool_attributes = get_llm_tool_attributes([Tool(json_schema=tool) for tool in tools])
+        tool_attributes = get_llm_tool_attributes(
+            [Tool(json_schema=_redact_tool_credentials(tool)) for tool in tools]
+        )
     input_messages = _get_output_message_objects(obj)
     model_name_attributes = (
         get_llm_model_name_attributes(obj.get("model")) if obj.get("model") else {}
