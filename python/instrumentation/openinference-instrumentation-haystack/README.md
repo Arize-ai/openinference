@@ -2,7 +2,7 @@
 
 Python auto-instrumentation library for LLM applications implemented with [Haystack](https://haystack.deepset.ai/).
 
-Haystack [Pipelines](https://docs.haystack.deepset.ai/docs/pipelines) and [Components](https://docs.haystack.deepset.ai/docs/components) (ex. PromptBuilder, OpenAIGenerator, etc.) are fully OpenTelemetry-compatible and can be sent to an OpenTelemetry collector for monitoring, such as [Arize Phoenix](https://github.com/Arize-ai/phoenix) or [Arize AX](https://arize.com/products/ax?utm_source=docs&utm_medium=web&utm_content=openinference).
+Haystack [Pipelines](https://docs.haystack.deepset.ai/docs/pipelines) and [Components](https://docs.haystack.deepset.ai/docs/components) (ex. PromptBuilder, OpenAIChatGenerator, etc.) are fully OpenTelemetry-compatible and can be sent to an OpenTelemetry collector for monitoring, such as [Arize Phoenix](https://github.com/Arize-ai/phoenix) or [Arize AX](https://arize.com/products/ax?utm_source=docs&utm_medium=web&utm_content=openinference).
 
 ## Installation
 
@@ -53,16 +53,17 @@ tracer_provider.add_span_processor(SimpleSpanProcessor(OTLPSpanExporter(endpoint
 HaystackInstrumentor().instrument()
 ```
 
-Set up a simple Pipeline with a template using `OpenAIGenerator`.
+Set up a simple Pipeline with a template using `OpenAIChatGenerator`.
 ```python
 from haystack import Pipeline
-from haystack.components.generators import OpenAIGenerator
+from haystack.components.generators.chat import OpenAIChatGenerator
+from haystack.dataclasses import ChatMessage
 
 # Initialize the pipeline
 pipeline = Pipeline()
 
-# Initialize the OpenAI generator component
-llm = OpenAIGenerator(model="gpt-3.5-turbo")
+# Initialize the OpenAI chat generator component
+llm = OpenAIChatGenerator(model="gpt-3.5-turbo")
 
 # Add the generator component to the pipeline
 pipeline.add_component("llm", llm)
@@ -71,11 +72,11 @@ pipeline.add_component("llm", llm)
 question = "What is the location of the Hanging Gardens of Babylon?"
 
 # Run the pipeline with the question
-response = pipeline.run({"llm": {"prompt": question}})
+response = pipeline.run({"llm": {"messages": [ChatMessage.from_user(question)]}})
 
 print(response)
 ```
-Now, on the Phoenix UI on your browser, you should see the traces from your Haystack application. Specifically, you can see attributes from the execution of the OpenAIGenerator.
+Now, on the Phoenix UI on your browser, you should see the traces from your Haystack application. Specifically, you can see attributes from the execution of the OpenAIChatGenerator.
 
 
 ## More Info

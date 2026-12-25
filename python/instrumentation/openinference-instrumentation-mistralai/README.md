@@ -39,7 +39,7 @@ In a python file, setup the `MistralAIInstrumentor` and configure the tracer to 
 
 ```python
 from mistralai.client import Mistral
-from mistralai.models.chat_completion import ChatMessage
+from mistralai.client.models import UserMessage
 from openinference.instrumentation.mistralai import MistralAIInstrumentor
 from opentelemetry import trace as trace_api
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -58,12 +58,11 @@ MistralAIInstrumentor().instrument()
 
 if __name__ == "__main__":
     client = Mistral()
-    response = client.chat(
+    response = client.chat.complete(
         model="mistral-large-latest",
         messages=[
-            ChatMessage(
+            UserMessage(
                 content="Who won the World Cup in 2018?",
-                role="user",
             )
         ],
     )

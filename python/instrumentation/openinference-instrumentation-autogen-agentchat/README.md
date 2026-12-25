@@ -19,7 +19,7 @@ In this example we will instrument a simple Autogen AgentChat application and ob
 Install required packages.
 
 ```shell
-pip install openinference-instrumentation-autogen-agentchat autogen-agentchat arize-phoenix opentelemetry-sdk opentelemetry-exporter-otlp
+pip install openinference-instrumentation-autogen-agentchat autogen-agentchat "autogen-ext[openai]" arize-phoenix opentelemetry-sdk opentelemetry-exporter-otlp
 ```
 
 Start the phoenix server so that it is ready to collect traces.
