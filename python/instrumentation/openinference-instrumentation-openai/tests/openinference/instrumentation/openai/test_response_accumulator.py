@@ -148,3 +148,56 @@ def test_streamed_tool_calls_with_index_are_unchanged() -> None:
         (0, "call_a"),
         (1, "call_b"),
     ]
+
+
+def test_streamed_tool_call_repeating_its_id_without_index_keeps_the_id_once() -> None:
+    chunks = [
+        _unvalidated_chunk(
+            {"role": "assistant", "tool_calls": [_tool_call("call_1", "search", '{"q":')]}
+        ),
+        _unvalidated_chunk(
+            {"tool_calls": [_tool_call("call_1", None, '"cats"}')]}, finish_reason="tool_calls"
+        ),
+    ]
+
+    message = _accumulated_message(chunks)
+
+    assert [(tool_call["id"], tool_call["function"]) for tool_call in message["tool_calls"]] == [
+        ("call_1", {"name": "search", "arguments": '{"q":"cats"}'}),
+    ]
+
+
+def test_streamed_tool_call_continues_an_indexed_call_with_the_same_id() -> None:
+    chunks = [
+        _unvalidated_chunk(
+            {
+                "role": "assistant",
+                "tool_calls": [{"index": 0, **_tool_call("call_1", "search", '{"q":')}],
+            }
+        ),
+        _unvalidated_chunk(
+            {"tool_calls": [_tool_call("call_1", None, '"cats"}')]}, finish_reason="tool_calls"
+        ),
+    ]
+
+    message = _accumulated_message(chunks)
+
+    assert [(tool_call["id"], tool_call["function"]) for tool_call in message["tool_calls"]] == [
+        ("call_1", {"name": "search", "arguments": '{"q":"cats"}'}),
+    ]
+
+
+def test_streamed_tool_calls_without_index_or_id_are_split_by_function_name() -> None:
+    chunks = [
+        _unvalidated_chunk({"role": "assistant", "tool_calls": [_tool_call(None, "a", "{}")]}),
+        _unvalidated_chunk(
+            {"tool_calls": [_tool_call(None, "b", "{}")]}, finish_reason="tool_calls"
+        ),
+    ]
+
+    message = _accumulated_message(chunks)
+
+    assert [tool_call["function"] for tool_call in message["tool_calls"]] == [
+        {"name": "a", "arguments": "{}"},
+        {"name": "b", "arguments": "{}"},
+    ]

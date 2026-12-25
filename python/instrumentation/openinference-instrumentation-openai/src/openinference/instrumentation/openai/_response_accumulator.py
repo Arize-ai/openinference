@@ -407,12 +407,12 @@ class _ToolCallsAccumulator(_IndexedAccumulator):
     call.
     """
 
-    __slots__ = ("_latest_index", "_latest_id", "_next_index")
+    __slots__ = ("_latest_index", "_ids", "_next_index")
 
     def __init__(self, factory: Callable[[], _ValuesAccumulator]) -> None:
         super().__init__(factory)
         self._latest_index = -1
-        self._latest_id: Optional[str] = None
+        self._ids: Dict[int, str] = {}
         self._next_index = 0
 
     def __iadd__(self, values: Optional[Mapping[str, Any]]) -> "_ToolCallsAccumulator":
@@ -425,12 +425,15 @@ class _ToolCallsAccumulator(_IndexedAccumulator):
             call_id = values.get("id")
             function = values.get("function")
             names_function = isinstance(function, Mapping) and function.get("name") is not None
-            if self._latest_index < 0 or (
-                call_id != self._latest_id if call_id else names_function
-            ):
+            latest_id = self._ids.get(self._latest_index)
+            if self._latest_index < 0 or (call_id != latest_id if call_id else names_function):
                 self._latest_index = self._next_index
                 self._next_index += 1
-                self._latest_id = call_id
+            elif call_id:
+                # The accumulator concatenates strings, so don't add the same id again.
+                values = {key: value for key, value in values.items() if key != "id"}
             values = {**values, "index": self._latest_index}
+        if call_id := values.get("id"):
+            self._ids.setdefault(self._latest_index, call_id)
         super().__iadd__(values)
         return self
