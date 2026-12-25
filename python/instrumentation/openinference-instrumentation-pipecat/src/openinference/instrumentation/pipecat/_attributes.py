@@ -1,7 +1,7 @@
 """Attribute extraction from Pipecat frames."""
 
 import logging
-from typing import Any, Callable, Dict, List, Type
+from typing import Any, Callable, Dict, List, Optional, Type
 
 from openinference.instrumentation.helpers import safe_json_dumps
 from openinference.semconv.trace import (
@@ -739,6 +739,34 @@ class BaseServiceAttributeExtractor(ServiceAttributeExtractor):
 _base_service_attribute_extractor = BaseServiceAttributeExtractor()
 
 
+def get_llm_settings(service: FrameProcessor) -> Optional[Dict[str, Any]]:
+    """
+    Return the scalar top-level settings of an LLM service.
+
+    Nested values are left out: ``extra`` (which Pipecat merges into the SDK call, e.g. as
+    ``extra_headers``), realtime ``session_properties`` and similar structures can carry
+    credentials, so they must never reach span attributes.
+    """
+    if not hasattr(service, "_settings"):
+        return None
+    settings = service._settings
+    if not isinstance(settings, dict):
+        # Convert Pydantic models, dataclasses, or other objects to dicts
+        if hasattr(settings, "model_dump") and callable(settings.model_dump):
+            settings = settings.model_dump()
+        elif hasattr(settings, "dict") and callable(settings.dict):
+            settings = settings.dict()
+        elif hasattr(settings, "__dict__"):
+            settings = settings.__dict__
+    if not isinstance(settings, dict):
+        return None
+    return {
+        str(key): value
+        for key, value in settings.items()
+        if value is None or isinstance(value, (str, int, float, bool))
+    }
+
+
 class LLMServiceAttributeExtractor(ServiceAttributeExtractor):
     """Extract attributes from an LLM service for span creation."""
 
@@ -762,16 +790,8 @@ class LLMServiceAttributeExtractor(ServiceAttributeExtractor):
         results = super().extract_from_service(service)
 
         # Extract LLM settings/configuration as metadata
-        if hasattr(service, "_settings"):
-            settings = service._settings
-            if not isinstance(settings, dict):
-                # Convert Pydantic models, dataclasses, or other objects to dicts
-                if hasattr(settings, "model_dump") and callable(settings.model_dump):
-                    settings = settings.model_dump()
-                elif hasattr(settings, "dict") and callable(settings.dict):
-                    settings = settings.dict()
-                elif hasattr(settings, "__dict__"):
-                    settings = settings.__dict__
+        settings = get_llm_settings(service)
+        if settings is not None:
             results[SpanAttributes.METADATA] = safe_json_dumps(settings)
 
         return results

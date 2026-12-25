@@ -13,8 +13,10 @@ from opentelemetry.trace import Span
 from openinference.instrumentation import OITracer, TraceConfig
 from openinference.instrumentation.helpers import safe_json_dumps
 from openinference.semconv.trace import (
+    MessageAttributes,
     OpenInferenceSpanKindValues,
     SpanAttributes,
+    ToolCallAttributes,
 )
 from pipecat.frames.frames import (
     Frame,
@@ -47,6 +49,7 @@ from ._attributes import (  # noqa: F401
     detect_service_type_from_class_string,
     extract_attributes_from_frame,
     extract_service_attributes,
+    get_llm_settings,
 )
 
 # Suppress OpenTelemetry context detach errors - these are expected in async code
@@ -174,6 +177,14 @@ class OpenInferenceObserver(TurnTrackingObserver):
             except Exception as e:
                 logger.error(f"Error closing debug log file: {e}")
                 pass
+
+    def _hides_input_messages(self) -> bool:
+        """Whether the TraceConfig withholds the text of input messages."""
+        return bool(
+            self._config.hide_inputs
+            or self._config.hide_input_messages
+            or self._config.hide_input_text
+        )
 
     @property
     def observe_every_push(self) -> bool:
@@ -355,7 +366,15 @@ class OpenInferenceObserver(TurnTrackingObserver):
                         self._active_stt_service_id = service_id
 
                     if isinstance(frame, LLMContextFrame):
-                        span.set_attributes(extract_attributes_from_frame(frame))
+                        context_attrs = extract_attributes_from_frame(frame)
+                        # TraceConfig.mask() does not know the bare message.content key
+                        if self._hides_input_messages():
+                            context_attrs.pop(MessageAttributes.MESSAGE_CONTENT, None)
+                        # input.value repeats the last user message, which mask() redacts
+                        # only for hide_inputs
+                        if self._config.hide_input_messages or self._config.hide_input_text:
+                            context_attrs.pop(SpanAttributes.INPUT_VALUE, None)
+                        span.set_attributes(context_attrs)
 
                 # BaseOutputTransport's service_id isn't in self._active_spans but that's ok;
                 # just collect text for the turn, not the span
@@ -510,6 +529,11 @@ class OpenInferenceObserver(TurnTrackingObserver):
 
             # Extract attributes from the frame
             frame_attrs = extract_attributes_from_frame(frame)
+            # TraceConfig.mask() does not know these keys, so withhold them here
+            if self._config.hide_inputs:
+                frame_attrs.pop(ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON, None)
+            if self._config.hide_outputs:
+                frame_attrs.pop("tool.result", None)
 
             # Get arguments and result directly from frame
             arguments = getattr(frame, "arguments", None)
@@ -621,7 +645,7 @@ class OpenInferenceObserver(TurnTrackingObserver):
         if accumulated_input:
             span.set_attribute(SpanAttributes.INPUT_VALUE, accumulated_input)
             # For tool spans, also set tool.parameters for Phoenix/Arize UI
-            if service_type == "tool":
+            if service_type == "tool" and not self._config.hide_inputs:
                 span.set_attribute(SpanAttributes.TOOL_PARAMETERS, accumulated_input)
 
         if accumulated_output:
@@ -670,6 +694,13 @@ class OpenInferenceObserver(TurnTrackingObserver):
 
         # Extract and apply service-specific attributes
         service_attrs = extract_service_attributes(service)
+        if service_type == "llm" and self._hides_input_messages():
+            # The system instruction is prompt content that TraceConfig.mask() cannot see
+            # inside metadata
+            settings = get_llm_settings(service)
+            if settings is not None:
+                settings.pop("system_instruction", None)
+                service_attrs[SpanAttributes.METADATA] = safe_json_dumps(settings)
         span.set_attributes(service_attrs)
         self._log_debug(f"  Set attributes: {service_attrs}")
 
