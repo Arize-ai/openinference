@@ -64,6 +64,7 @@ from openinference.instrumentation._attributes import (
     _MODEL_PREFIX_TO_SYSTEM,
 )
 from openinference.instrumentation._tracers import _infer_tool_parameters
+from openinference.instrumentation.logging import logger as openinference_logger
 from openinference.semconv.trace import (
     ImageAttributes,
     MessageAttributes,
@@ -3181,6 +3182,73 @@ def test_infer_tool_parameters_for_pydantic_model_emits_no_deprecation_warning()
         schema = _infer_tool_parameters(callable=lookup, tool_name="lookup", tool_description=None)
 
     assert schema["properties"]["location"] == Location.model_json_schema()
+
+
+def test_infer_tool_parameters_resolves_string_annotations() -> None:
+    def get_weather(city: "str", days: "Optional[int]" = None) -> "str":
+        return city
+
+    schema = _infer_tool_parameters(
+        callable=get_weather, tool_name="get_weather", tool_description=None
+    )
+
+    assert schema["properties"] == {
+        "city": {"type": "string"},
+        "days": {"default": None, "anyOf": [{"type": "integer"}, {"type": "null"}]},
+    }
+
+
+def test_infer_tool_parameters_keeps_unresolvable_string_annotations() -> None:
+    def lookup(key: "OnlyForTypeCheckers", limit: "int" = 1) -> None:  # type: ignore[name-defined]  # noqa: F821
+        pass
+
+    schema = _infer_tool_parameters(callable=lookup, tool_name="lookup", tool_description=None)
+
+    assert schema["properties"] == {"key": {}, "limit": {"default": 1}}
+
+
+class _ModelWithoutJsonSchema(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(arbitrary_types_allowed=True)
+    kind: type
+
+
+def test_tool_runs_when_a_string_annotation_has_no_json_schema(
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer: OITracer,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The package logger does not propagate, so caplog sees it only when it does.
+    monkeypatch.setattr(openinference_logger, "propagate", True)
+
+    @tracer.tool
+    def describe(model: "_ModelWithoutJsonSchema") -> str:
+        return model.kind.__name__
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert describe(_ModelWithoutJsonSchema(kind=int)) == "int"
+    assert "parameter 'model'" in caplog.text
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    parameters = json.loads(str(spans[0].attributes[SpanAttributes.TOOL_PARAMETERS]))
+    assert parameters["properties"] == {"model": {}}
+
+
+def test_infer_tool_parameters_for_pep_604_union() -> None:
+    def search(query: str | None, tags: list[str] | None = None) -> None:
+        pass
+
+    schema = _infer_tool_parameters(callable=search, tool_name="search", tool_description=None)
+
+    assert schema["properties"] == {
+        "query": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "tags": {
+            "default": None,
+            "anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "null"}],
+        },
+    }
 
 
 def test_infer_tool_parameters() -> None:
