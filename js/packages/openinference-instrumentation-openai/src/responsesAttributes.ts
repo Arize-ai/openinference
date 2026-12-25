@@ -2,6 +2,7 @@ import type { Attributes } from "@opentelemetry/api";
 import type {
   Response as ResponseType,
   ResponseCreateParamsBase,
+  ResponseFunctionCallOutputItemList,
   ResponseInputItem,
   ResponseOutputItem,
   ResponseStreamEvent,
@@ -13,6 +14,46 @@ import { SemanticConventions } from "@arizeai/openinference-semantic-conventions
 
 import { getImageDataURL } from "./imageAttributes";
 import { getNumberProperty } from "./typeUtils";
+
+/**
+ * Get attributes for the parts of an array-valued function call output. They are
+ * recorded as message contents so that the images a tool returns are under
+ * `message_content.image`, where hideInputImages and base64ImageMaxLength apply.
+ * File parts are kept as JSON text parts, as the whole output was before.
+ * @param params.output - The text, image and file parts the tool returned
+ * @param params.prefix - The prefix of the tool message's attributes
+ * @returns The attributes for the parts
+ */
+function getFunctionCallOutputContentAttributes({
+  output,
+  prefix,
+}: {
+  output: ResponseFunctionCallOutputItemList;
+  prefix: string;
+}): Attributes {
+  const attributes: Attributes = {};
+  output.forEach((part, index) => {
+    const contentsIndexPrefix = `${prefix}${SemanticConventions.MESSAGE_CONTENTS}.${index}.`;
+    if (part.type === "input_text") {
+      attributes[`${contentsIndexPrefix}${SemanticConventions.MESSAGE_CONTENT_TYPE}`] =
+        "input_text";
+      attributes[`${contentsIndexPrefix}${SemanticConventions.MESSAGE_CONTENT_TEXT}`] = part.text;
+    } else if (part.type === "input_image") {
+      attributes[`${contentsIndexPrefix}${SemanticConventions.MESSAGE_CONTENT_TYPE}`] = "image";
+      if (part.image_url) {
+        attributes[
+          `${contentsIndexPrefix}${SemanticConventions.MESSAGE_CONTENT_IMAGE}.${SemanticConventions.IMAGE_URL}`
+        ] = part.image_url;
+      }
+    } else {
+      attributes[`${contentsIndexPrefix}${SemanticConventions.MESSAGE_CONTENT_TYPE}`] =
+        "input_text";
+      attributes[`${contentsIndexPrefix}${SemanticConventions.MESSAGE_CONTENT_TEXT}`] =
+        safelyJSONStringify(part) ?? undefined;
+    }
+  });
+  return attributes;
+}
 
 /**
  * Get attributes for responses api Items that are not typical messages with role
@@ -46,9 +87,10 @@ function getResponseItemAttributes(
       if (typeof item.output === "string") {
         attributes[`${prefix}${SemanticConventions.MESSAGE_CONTENT}`] = item.output;
       } else {
-        // TODO(2410): figure out how to serialize the list of tools
-        attributes[`${prefix}${SemanticConventions.MESSAGE_CONTENT}`] =
-          safelyJSONStringify(item.output) ?? undefined;
+        Object.assign(
+          attributes,
+          getFunctionCallOutputContentAttributes({ output: item.output, prefix }),
+        );
       }
 
       break;
@@ -102,7 +144,14 @@ function getResponseItemAttributes(
     case "computer_call_output": {
       attributes[`${prefix}${SemanticConventions.MESSAGE_ROLE}`] = "tool";
       attributes[`${prefix}${SemanticConventions.MESSAGE_TOOL_CALL_ID}`] = item.call_id;
-      attributes[`${prefix}${SemanticConventions.MESSAGE_CONTENT}`] = JSON.stringify(item.output);
+      // The screenshot is recorded as an image content so that image masking applies to it
+      const contentsIndexPrefix = `${prefix}${SemanticConventions.MESSAGE_CONTENTS}.0.`;
+      attributes[`${contentsIndexPrefix}${SemanticConventions.MESSAGE_CONTENT_TYPE}`] = "image";
+      if (item.output.image_url) {
+        attributes[
+          `${contentsIndexPrefix}${SemanticConventions.MESSAGE_CONTENT_IMAGE}.${SemanticConventions.IMAGE_URL}`
+        ] = item.output.image_url;
+      }
       break;
     }
     case "web_search_call": {

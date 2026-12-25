@@ -17,7 +17,7 @@ import { context, SpanStatusCode, trace } from "@opentelemetry/api";
 import { isTracingSuppressed } from "@opentelemetry/core";
 
 import type { TraceConfigOptions } from "@arizeai/openinference-core";
-import { OITracer, safelyJSONStringify } from "@arizeai/openinference-core";
+import { isArray, OITracer, safelyJSONStringify } from "@arizeai/openinference-core";
 import {
   GRAPH_NODE_ID,
   GRAPH_NODE_PARENT_ID,
@@ -41,6 +41,7 @@ import {
   LLMProvider,
   LLMSystem,
   MESSAGE_CONTENT,
+  MESSAGE_CONTENT_IMAGE,
   MESSAGE_CONTENT_TEXT,
   MESSAGE_CONTENT_TYPE,
   MESSAGE_CONTENTS,
@@ -83,8 +84,8 @@ const DEFAULT_MAX_ROOT_SPANS_IN_FLIGHT = 1000;
 
 /**
  * Maximum number of per-agent lifted input/output accumulators kept in
- * memory. Entries are removed when the owning agent span ends; the cap guards
- * against leaks when an agent span never ends.
+ * memory. Entries are removed when the owning agent span or its trace ends;
+ * the cap guards against leaks when neither ever ends.
  */
 const MAX_AGENT_IO_IN_FLIGHT = 1000;
 
@@ -321,9 +322,68 @@ function assignFunctionCallResultMessageAttributes({
   } else if (isString(message.output)) {
     attributes[`${messagePrefix}.${MESSAGE_CONTENT}`] = message.output;
   } else if (message.output != null) {
-    const output = safelyJSONStringify(message.output);
-    if (output != null) {
-      attributes[`${messagePrefix}.${MESSAGE_CONTENT}`] = output;
+    assignToolOutputContentAttributes({ attributes, messagePrefix, output: message.output });
+  }
+}
+
+/**
+ * Returns the URL to record for an image a tool returned: the URL itself, or a
+ * data URL built from inline base64 data. File ids and binary data give no URL.
+ *
+ * @param image - The `image` field of a tool output image part: a URL or data
+ * URL string, or an object holding `url`, `data` and `mediaType`, or `fileId`
+ */
+function getToolOutputImageURL(image: unknown): string | undefined {
+  if (isNonEmptyString(image)) return image;
+  if (!isRecord(image)) return undefined;
+  if (isNonEmptyString(image.url)) return image.url;
+  if (!isNonEmptyString(image.data)) return undefined;
+  if (image.data.startsWith("data:")) return image.data;
+  const mediaType =
+    isString(image.mediaType) && image.mediaType.startsWith("image/")
+      ? image.mediaType
+      : "image/png";
+  return `data:${mediaType};base64,${image.data}`;
+}
+
+/**
+ * Writes a structured tool output as indexed message contents, so that images
+ * the tool returned are recorded under `message_content.image`, where
+ * `hideInputImages` and `base64ImageMaxLength` apply to them. Parts that are
+ * neither text nor an image, such as files, are kept as JSON text parts.
+ *
+ * @param params.attributes - The attributes to write onto
+ * @param params.messagePrefix - The prefix of the tool message's attributes
+ * @param params.output - A single tool output part, or an array of parts
+ */
+function assignToolOutputContentAttributes({
+  attributes,
+  messagePrefix,
+  output,
+}: {
+  attributes: Attributes;
+  messagePrefix: string;
+  output: unknown;
+}) {
+  const parts: ReadonlyArray<unknown> = isArray(output) ? output : [output];
+  for (let partIndex = 0; partIndex < parts.length; partIndex++) {
+    const part = parts[partIndex];
+    if (!isRecord(part)) continue;
+    const partPrefix = `${messagePrefix}.${MESSAGE_CONTENTS}.${partIndex}`;
+    if (isMessageTextPart(part)) {
+      attributes[`${partPrefix}.${MESSAGE_CONTENT_TYPE}`] = "text";
+      attributes[`${partPrefix}.${MESSAGE_CONTENT_TEXT}`] = part.text;
+    } else if (part.type === "image" || part.type === "input_image") {
+      attributes[`${partPrefix}.${MESSAGE_CONTENT_TYPE}`] = "image";
+      const imageURL = getToolOutputImageURL(part.image);
+      if (imageURL) {
+        attributes[`${partPrefix}.${MESSAGE_CONTENT_IMAGE}.${IMAGE_URL}`] = imageURL;
+      }
+    } else {
+      const partJSON = safelyJSONStringify(part);
+      if (partJSON == null) continue;
+      attributes[`${partPrefix}.${MESSAGE_CONTENT_TYPE}`] = "text";
+      attributes[`${partPrefix}.${MESSAGE_CONTENT_TEXT}`] = partJSON;
     }
   }
 }
@@ -1030,6 +1090,15 @@ type LiftedIO = {
 };
 
 /**
+ * Input/output lifted for a per-agent span, with the trace it belongs to so it
+ * can be released when that trace ends.
+ */
+type AgentLiftedIO = LiftedIO & {
+  /** The id of the trace the agent span belongs to. */
+  traceId: string;
+};
+
+/**
  * Merges newly observed LLM-span input/output into an accumulator. The first
  * observed input wins (the original request); the last observed output wins
  * (the final answer).
@@ -1220,10 +1289,11 @@ export class OpenInferenceTracingProcessor implements TracingProcessor {
   private readonly traceIO = new Map<string, LiftedIO>();
   /**
    * SDK parent span_id → input/output lifted from child LLM spans, applied to
-   * the parent AGENT span when it ends. `Map` insertion order is used as an
-   * LRU bound by {@link MAX_AGENT_IO_IN_FLIGHT}.
+   * the parent AGENT span when it ends, and released when its trace ends if the
+   * agent span is still open (a run interrupted for a tool approval). `Map`
+   * insertion order is used as an LRU bound by {@link MAX_AGENT_IO_IN_FLIGHT}.
    */
-  private readonly agentIO = new Map<string, LiftedIO>();
+  private readonly agentIO = new Map<string, AgentLiftedIO>();
   /** trace_id values whose trace start happened under suppressed tracing. */
   private readonly suppressedTraceIds = new Set<string>();
   /** span_id values skipped at start, so their end event can be ignored safely. */
@@ -1266,6 +1336,7 @@ export class OpenInferenceTracingProcessor implements TracingProcessor {
     this.suppressedTraceIds.delete(agentTrace.traceId);
     const liftedIO = this.traceIO.get(agentTrace.traceId);
     this.traceIO.delete(agentTrace.traceId);
+    this.releaseAgentIO(agentTrace.traceId);
     const rootSpan = this.rootSpans.get(agentTrace.traceId);
     if (!rootSpan) return;
     rootSpan.setAttributes(liftedIOAttributes(liftedIO));
@@ -1422,7 +1493,7 @@ export class OpenInferenceTracingProcessor implements TracingProcessor {
     if (span.parentId != null && this.otelSpans.has(span.parentId)) {
       let agentEntry = this.agentIO.get(span.parentId);
       if (!agentEntry) {
-        agentEntry = {};
+        agentEntry = { traceId: span.traceId };
         this.agentIO.set(span.parentId, agentEntry);
         while (this.agentIO.size > MAX_AGENT_IO_IN_FLIGHT) {
           const oldest = this.agentIO.keys().next().value;
@@ -1431,6 +1502,23 @@ export class OpenInferenceTracingProcessor implements TracingProcessor {
         }
       }
       mergeLiftedIO(agentEntry, liftedIO);
+    }
+  }
+
+  /**
+   * Releases the input/output lifted for the agent spans of a trace that has
+   * ended. Agent spans normally end before their trace, so this only finds the
+   * agent spans the SDK leaves open, as when a run is interrupted for a tool
+   * approval that may never come; their buffered input would otherwise stay in
+   * memory until evicted.
+   *
+   * @param traceId - The id of the trace that ended
+   */
+  private releaseAgentIO(traceId: string): void {
+    for (const [spanId, agentEntry] of this.agentIO) {
+      if (agentEntry.traceId === traceId) {
+        this.agentIO.delete(spanId);
+      }
     }
   }
 
