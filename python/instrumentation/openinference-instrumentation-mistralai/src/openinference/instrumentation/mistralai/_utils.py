@@ -1,8 +1,19 @@
 import logging
-from typing import Any, Iterator, NamedTuple, Optional, Protocol, Tuple
+from typing import (
+    Any,
+    Iterable,
+    Iterator,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Protocol,
+    Sequence,
+    Tuple,
+)
 
 from opentelemetry import trace as trace_api
 from opentelemetry.util.types import Attributes, AttributeValue
+from pydantic import BaseModel
 
 from openinference.instrumentation import safe_json_dumps
 from openinference.instrumentation.mistralai._with_span import _WithSpan
@@ -81,3 +92,23 @@ def _as_output_attributes(
 def _is_tool_call_id(value: Any) -> bool:
     # The mistralai SDK fills a tool call's missing id with the string "null".
     return isinstance(value, str) and bool(value) and value != "null"
+
+
+def _materialize_one_shot_iterables(value: Any) -> Any:
+    """
+    Turns one-shot iterables (e.g. generators) anywhere in the request arguments into lists.
+    Reading them to record the span would otherwise leave nothing for the SDK to send.
+    Returns the original object when there is nothing to replace.
+    """
+    # SDK models are iterable over their fields, but they are already validated values.
+    if isinstance(value, (str, bytes, BaseModel)):
+        return value
+    if isinstance(value, Mapping):
+        items = {key: _materialize_one_shot_iterables(item) for key, item in value.items()}
+        return value if all(items[key] is item for key, item in value.items()) else items
+    if isinstance(value, Sequence):
+        elements = [_materialize_one_shot_iterables(item) for item in value]
+        return value if all(new is old for new, old in zip(elements, value)) else elements
+    if isinstance(value, Iterable):
+        return [_materialize_one_shot_iterables(item) for item in value]
+    return value
