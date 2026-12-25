@@ -20,7 +20,7 @@ You've already installed openinference-instrumentation-smolagents. Next is to in
 Phoenix and `opentelemetry-instrument`, which exports traces to it.
 
 ```shell
-pip install smolagents arize-phoenix opentelemetry-sdk opentelemetry-exporter-otlp-proto-grpc opentelemetry-distro
+pip install smolagents ddgs arize-phoenix opentelemetry-sdk opentelemetry-exporter-otlp-proto-grpc opentelemetry-distro
 ```
 
 Start Phoenix in the background as a collector, which listens on `http://localhost:6006` and default gRPC port 4317.
@@ -33,9 +33,9 @@ python -m phoenix.server.main serve
 Create an example like this:
 
 ```python
-from smolagents import CodeAgent, DuckDuckGoSearchTool, HfApiModel
+from smolagents import CodeAgent, DuckDuckGoSearchTool, InferenceClientModel
 
-agent = CodeAgent(tools=[DuckDuckGoSearchTool()], model=HfApiModel())
+agent = CodeAgent(tools=[DuckDuckGoSearchTool()], model=InferenceClientModel())
 
 agent.run("How many seconds would it take for a leopard at full speed to run through Pont des Arts?")
 ```
