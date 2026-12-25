@@ -7,11 +7,16 @@ import com.arize.instrumentation.OITracer;
 import com.arize.instrumentation.TraceConfig;
 import com.arize.semconv.trace.SemanticConventions;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
+import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.agent.tool.ToolSpecification;
+import dev.langchain4j.data.message.AiMessage;
+import dev.langchain4j.data.message.ToolExecutionResultMessage;
+import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.openai.OpenAiChatModel;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.SpanKind;
@@ -443,6 +448,46 @@ class LangChain4jModelListenerTest {
                 .isEqualTo("The weather in London is sunny.");
         assertThat(secondSpan.getAttributes().get(AttributeKey.stringKey(SemanticConventions.OUTPUT_VALUE)))
                 .isEqualTo("The weather in London is sunny.");
+    }
+
+    @Test
+    void inputValueKeepsTextAndToolCallsOfAssistantMessages() throws Exception {
+        stubChatCompletion("Sunny", "stop");
+        ToolExecutionRequest toolCall = ToolExecutionRequest.builder()
+                .id("call_1")
+                .name("get_weather")
+                .arguments("{\"city\":\"London\"}")
+                .build();
+        ToolExecutionRequest toolCallWithoutId = ToolExecutionRequest.builder()
+                .name("get_weather")
+                .arguments("{\"city\":\"Paris\"}")
+                .build();
+
+        buildModel(new LangChain4jModelListener(oiTracer))
+                .chat(
+                        UserMessage.from("What's the weather?"),
+                        AiMessage.from(toolCall),
+                        ToolExecutionResultMessage.from(toolCall, "Sunny"),
+                        AiMessage.from("Let me check Paris too.", List.of(toolCallWithoutId)),
+                        ToolExecutionResultMessage.from(toolCallWithoutId, "Rainy"));
+
+        SpanData span = spanExporter.getFinishedSpanItems().get(0);
+        JsonNode messages =
+                JSON.readTree(span.getAttributes().get(AttributeKey.stringKey(SemanticConventions.INPUT_VALUE)));
+        assertThat(messages.get(1))
+                .isEqualTo(
+                        JSON.readTree(
+                                """
+                                {"role": "assistant", "tool_calls": [{"id": "call_1", "function":
+                                  {"name": "get_weather", "arguments": "{\\"city\\":\\"London\\"}"}}]}
+                                """));
+        assertThat(messages.get(3))
+                .isEqualTo(
+                        JSON.readTree(
+                                """
+                                {"role": "assistant", "content": "Let me check Paris too.", "tool_calls": [{"id": null, "function":
+                                  {"name": "get_weather", "arguments": "{\\"city\\":\\"Paris\\"}"}}]}
+                                """));
     }
 
     // ── Error handling ──────────────────────────────────────────────────
