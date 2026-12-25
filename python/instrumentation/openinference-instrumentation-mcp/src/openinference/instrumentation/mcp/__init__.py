@@ -164,7 +164,9 @@ class InstrumentedStreamReader(ObjectProxy):  # type: ignore[misc,name-defined,t
             if request.params:
                 meta = request.params.get("_meta")
                 if meta:
-                    ctx = propagate.extract(meta)
+                    # Layer the peer's context on the current one so the application's
+                    # masking, suppression and context attributes still apply.
+                    ctx = propagate.extract(meta, context=context.get_current())
                     restore = context.attach(ctx)
                     try:
                         self._self_last_context = contextvars.copy_context()
