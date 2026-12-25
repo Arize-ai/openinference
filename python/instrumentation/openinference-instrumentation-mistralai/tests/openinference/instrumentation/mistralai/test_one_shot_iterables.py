@@ -11,6 +11,10 @@ from respx import MockRouter
 from openinference.instrumentation.mistralai._utils import _materialize_one_shot_iterables
 from openinference.semconv.trace import (
     MessageAttributes,
+    OpenInferenceLLMProviderValues,
+    OpenInferenceLLMSystemValues,
+    OpenInferenceMimeTypeValues,
+    OpenInferenceSpanKindValues,
     SpanAttributes,
     ToolAttributes,
     ToolCallAttributes,
@@ -39,6 +43,36 @@ _RESPONSE = {
 }
 
 
+_INPUT = SpanAttributes.LLM_INPUT_MESSAGES
+_OUTPUT = SpanAttributes.LLM_OUTPUT_MESSAGES
+_ROLE = MessageAttributes.MESSAGE_ROLE
+_CONTENT = MessageAttributes.MESSAGE_CONTENT
+_CALL = f"{_INPUT}.1.{MessageAttributes.MESSAGE_TOOL_CALLS}.0"
+_EXPECTED_ATTRIBUTES: Dict[str, Any] = {
+    SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.LLM.value,
+    SpanAttributes.LLM_PROVIDER: OpenInferenceLLMProviderValues.MISTRALAI.value,
+    SpanAttributes.LLM_SYSTEM: OpenInferenceLLMSystemValues.MISTRALAI.value,
+    SpanAttributes.LLM_MODEL_NAME: "mistral-large-latest",
+    SpanAttributes.LLM_FINISH_REASON: "stop",
+    SpanAttributes.INPUT_MIME_TYPE: OpenInferenceMimeTypeValues.JSON.value,
+    SpanAttributes.OUTPUT_MIME_TYPE: OpenInferenceMimeTypeValues.JSON.value,
+    f"{_INPUT}.0.{_ROLE}": "user",
+    f"{_INPUT}.0.{_CONTENT}": "weather?",
+    f"{_INPUT}.1.{_ROLE}": "assistant",
+    f"{_CALL}.{ToolCallAttributes.TOOL_CALL_ID}": "call_1",
+    f"{_CALL}.{ToolCallAttributes.TOOL_CALL_FUNCTION_NAME}": "get_weather",
+    f"{_CALL}.{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}": "{}",
+    f"{_INPUT}.2.{_ROLE}": "tool",
+    f"{_INPUT}.2.{_CONTENT}": "sunny",
+    f"{_INPUT}.2.{MessageAttributes.MESSAGE_TOOL_CALL_ID}": "call_1",
+    f"{_OUTPUT}.0.{_ROLE}": "assistant",
+    f"{_OUTPUT}.0.{_CONTENT}": "sunny",
+    SpanAttributes.LLM_TOKEN_COUNT_PROMPT: 1,
+    SpanAttributes.LLM_TOKEN_COUNT_COMPLETION: 1,
+    SpanAttributes.LLM_TOKEN_COUNT_TOTAL: 2,
+}
+
+
 def _one_shot(*items: Any) -> Iterator[Any]:
     return (item for item in items)
 
@@ -62,15 +96,18 @@ def _assert_sent_and_recorded(
     assert body["tools"][0]["function"]["name"] == "get_weather"
     (span,) = in_memory_span_exporter.get_finished_spans()
     attributes = dict(span.attributes or {})
-    message = f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"
-    assert attributes[message] == "weather?"
-    tool_call_id = (
-        f"{SpanAttributes.LLM_INPUT_MESSAGES}.1.{MessageAttributes.MESSAGE_TOOL_CALLS}.0."
-        f"{ToolCallAttributes.TOOL_CALL_ID}"
-    )
-    assert attributes[tool_call_id] == "call_1"
-    schema = attributes[f"{SpanAttributes.LLM_TOOLS}.0.{ToolAttributes.TOOL_JSON_SCHEMA}"]
-    assert json.loads(str(schema)) == _TOOL
+    for key, value in _EXPECTED_ATTRIBUTES.items():
+        assert attributes.pop(key) == value, key
+    schema = f"{SpanAttributes.LLM_TOOLS}.0.{ToolAttributes.TOOL_JSON_SCHEMA}"
+    assert json.loads(str(attributes.pop(schema))) == _TOOL
+    # Their exact contents differ between the streaming and non-streaming calls.
+    for key in (
+        SpanAttributes.INPUT_VALUE,
+        SpanAttributes.LLM_INVOCATION_PARAMETERS,
+        SpanAttributes.OUTPUT_VALUE,
+    ):
+        assert attributes.pop(key), key
+    assert not attributes
 
 
 @pytest.mark.parametrize("resource", ["chat", "agents"])
@@ -115,7 +152,14 @@ async def test_one_shot_arguments_reach_the_provider_when_streaming(
     chunk = {
         "id": "test_id",
         "model": "mistral-large-latest",
-        "choices": [{"index": 0, "delta": {"content": "sunny"}, "finish_reason": "stop"}],
+        "choices": [
+            {
+                "index": 0,
+                "delta": {"role": "assistant", "content": "sunny"},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": _RESPONSE["usage"],
     }
     respx_mock.post("https://api.mistral.ai/v1/chat/completions").mock(
         return_value=Response(
