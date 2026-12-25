@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import copy
 import json
 import logging
 from abc import ABC
+from contextlib import aclosing
 from enum import Enum
 from inspect import signature
 from typing import (
@@ -37,11 +39,14 @@ from autogen_agentchat.messages import BaseAgentEvent, BaseChatMessage
 from autogen_agentchat.teams import BaseGroupChat
 from openinference.instrumentation import (
     TokenCount,
+    TraceConfig,
     get_attributes_from_context,
+    get_current_trace_config,
     get_llm_token_count_attributes,
     get_output_attributes,
     safe_json_dumps,
 )
+from openinference.instrumentation.config import REDACTED_VALUE
 from openinference.semconv.trace import (
     ImageAttributes,
     MessageAttributes,
@@ -294,10 +299,13 @@ class _BaseGroupChatRunStreamWrapper(_WithTracer):
         kwargs: Mapping[str, Any],
     ) -> Any:
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
-            async for res in wrapped(*args, **kwargs):
-                yield res
+            async with aclosing(wrapped(*args, **kwargs)) as stream:
+                async for res in stream:
+                    yield res
             return
 
+        config = _current_trace_config(self._tracer)
+        hide_inputs = bool(config and config.hide_inputs)
         span_name = f"{instance.__class__.__name__}.run_stream"
         with self._tracer.start_as_current_span(
             span_name,
@@ -329,16 +337,90 @@ class _BaseGroupChatRunStreamWrapper(_WithTracer):
                 span.set_attribute("participant_descriptions", participant_descriptions)
 
             try:
-                async for res in wrapped(*args, **kwargs):
-                    if isinstance(res, TaskResult):
-                        span.set_attributes(dict(get_output_attributes(res)))
-                    yield res
+                async with aclosing(wrapped(*args, **kwargs)) as stream:
+                    async for res in stream:
+                        if isinstance(res, TaskResult):
+                            span.set_attributes(
+                                dict(
+                                    _task_result_attributes(res, hide_inputs, wrapped, args, kwargs)
+                                )
+                            )
+                        yield res
             except Exception as exception:
                 span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
                 span.record_exception(exception)
                 raise
             span.set_status(trace_api.StatusCode.OK)
             span.set_attributes(dict(get_attributes_from_context()))
+
+
+def _task_result_attributes(
+    result: TaskResult,
+    hide_inputs: bool,
+    wrapped: Callable[..., Any],
+    args: Tuple[Any, ...],
+    kwargs: Mapping[str, Any],
+) -> Mapping[str, AttributeValue]:
+    if not hide_inputs:
+        return get_output_attributes(result)
+    # AutoGen echoes the task at the start of TaskResult.messages, and some teams
+    # (e.g. MagenticOne's task ledger) quote it in later messages. When inputs are
+    # hidden, leave the task messages out and redact the task text quoted elsewhere,
+    # so the task does not reach output.value.
+    try:
+        task = _bind_arguments(wrapped, *args, **kwargs).get("task")
+        if task is None:
+            task = []
+        elif isinstance(task, (str, BaseChatMessage)):
+            task = [task]
+        task_messages = [
+            ("user", m) if isinstance(m, str) else (getattr(m, "source", None), m.content)
+            for m in task
+        ]
+        task_texts = [
+            text
+            for _, content in task_messages
+            for text in (content if isinstance(content, list) else [content])
+            if isinstance(text, str) and text
+        ]
+        messages = list(result.messages)
+        skip = 0
+        for (source, content), message in zip(task_messages, messages):
+            if getattr(message, "source", None) != source:
+                break
+            if getattr(message, "content", None) != content:
+                break
+            skip += 1
+        output = copy.copy(result)
+        output.messages = [_redact_task_text(m, task_texts) for m in messages[skip:]]
+        return get_output_attributes(output)
+    except Exception:
+        # Fail closed: without a task-free copy, record no output rather than the task.
+        logger.exception("Failed to remove the task from the team's output")
+        return {}
+
+
+def _redact_task_text(message: Any, task_texts: Sequence[str]) -> Any:
+    content = getattr(message, "content", None)
+    if isinstance(content, str):
+        redacted: Any = _redact_text(content, task_texts)
+    elif isinstance(content, list):
+        redacted = [
+            _redact_text(item, task_texts) if isinstance(item, str) else item for item in content
+        ]
+    else:
+        return message
+    if redacted == content:
+        return message
+    message = copy.copy(message)
+    setattr(message, "content", redacted)
+    return message
+
+
+def _redact_text(text: str, task_texts: Sequence[str]) -> str:
+    for task_text in task_texts:
+        text = text.replace(task_text, REDACTED_VALUE)
+    return text
 
 
 class _AssistantAgentExecuteToolCallWrapper(_WithTracer):
@@ -421,8 +503,9 @@ class _AssistantAgentExecuteToolCallWrapper(_WithTracer):
                         span.set_attribute(
                             SpanAttributes.OUTPUT_MIME_TYPE, OpenInferenceMimeTypeValues.JSON.value
                         )
-                    except (json.JSONDecodeError, TypeError):
-                        # Fallback to text
+                    except Exception:
+                        # Fallback to text, e.g. on invalid JSON, an integer over the
+                        # int/str digit limit (ValueError) or deep nesting (RecursionError)
                         span.set_attribute(
                             SpanAttributes.OUTPUT_MIME_TYPE, OpenInferenceMimeTypeValues.TEXT.value
                         )
@@ -482,7 +565,11 @@ class _BaseOpenAIChatCompletionClientCreateWrapper(_WithTracer):
                     {
                         OPENINFERENCE_SPAN_KIND: LLM,
                         **dict(_llm_model_name(instance)),
-                        **dict(_llm_messages_attributes(messages, "input")),
+                        **dict(
+                            _llm_messages_attributes(
+                                messages, "input", _hides_input_text(self._tracer)
+                            )
+                        ),
                         **dict(_get_llm_tool_attributes(tools)),
                         **dict(get_attributes_from_context()),
                     }
@@ -559,7 +646,11 @@ class _BaseOpenAIChatCompletionClientCreateStreamWrapper(_WithTracer):
                     {
                         OPENINFERENCE_SPAN_KIND: LLM,
                         **dict(_llm_model_name(instance)),
-                        **dict(_llm_messages_attributes(messages, "input")),
+                        **dict(
+                            _llm_messages_attributes(
+                                messages, "input", _hides_input_text(self._tracer)
+                            )
+                        ),
                         **dict(_get_llm_tool_attributes(tools)),
                         **dict(get_attributes_from_context()),
                     }
@@ -750,10 +841,24 @@ def _llm_model_name(
     return attributes
 
 
+def _current_trace_config(tracer: trace_api.Tracer) -> Optional[TraceConfig]:
+    """The tracer's config with any active ``using_trace_config`` override applied."""
+    config = getattr(tracer, "_self_config", None)
+    return get_current_trace_config(config) if isinstance(config, TraceConfig) else None
+
+
+def _hides_input_text(tracer: trace_api.Tracer) -> bool:
+    config = _current_trace_config(tracer)
+    return bool(config and config.hide_input_text)
+
+
 def _llm_messages_attributes(
     messages: Optional["Sequence[LLMMessage]"],
     message_type: Literal["input", "output"],
+    hide_text: bool = False,
 ) -> Iterator[Tuple[str, AttributeValue]]:
+    # TraceConfig.mask() only redacts message content keys, so the thought and
+    # tool result text below are redacted here when message text is hidden.
     base_key = LLM_INPUT_MESSAGES if message_type == "input" else LLM_OUTPUT_MESSAGES
     if not isinstance(messages, Sequence):
         return
@@ -865,7 +970,10 @@ def _llm_messages_attributes(
             # thought
             thought = getattr(message, "thought", None)
             if thought is not None:
-                yield f"{base_key}.{message_index}.thought", thought
+                yield (
+                    f"{base_key}.{message_index}.thought",
+                    REDACTED_VALUE if hide_text else thought,
+                )
 
         # FunctionExecutionResultMessage: content is list[FunctionExecutionResult]
         elif message.type == "FunctionExecutionResultMessage":
@@ -885,7 +993,11 @@ def _llm_messages_attributes(
 
                     func_content = getattr(func_result, "content", None)
                     if func_content is not None:
-                        if not isinstance(func_content, (str, bool, int, float, bytes, type(None))):
+                        if hide_text:
+                            func_content = REDACTED_VALUE
+                        elif not isinstance(
+                            func_content, (str, bool, int, float, bytes, type(None))
+                        ):
                             func_content = safe_json_dumps(func_content)
                         function_obj["content"] = func_content
 
