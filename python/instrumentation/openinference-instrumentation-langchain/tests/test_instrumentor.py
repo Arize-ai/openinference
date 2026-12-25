@@ -584,7 +584,44 @@ def test_input_messages(
             assert attributes[key] == message.tool_call_id
 
 
+@pytest.mark.parametrize(
+    "usage, expected_token_counts",
+    [
+        pytest.param(
+            {
+                "input_tokens": 22,
+                "output_tokens": 5,
+                "cache_read_input_tokens": 9,
+                "cache_creation_input_tokens": 2,
+            },
+            {
+                SpanAttributes.LLM_TOKEN_COUNT_PROMPT: 33,
+                SpanAttributes.LLM_TOKEN_COUNT_COMPLETION: 5,
+                SpanAttributes.LLM_TOKEN_COUNT_TOTAL: 38,
+                SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE: 2,
+                SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ: 9,
+            },
+            id="cache",
+        ),
+        pytest.param(
+            {
+                "input_tokens": 22,
+                "output_tokens": 5,
+                "cache_read_input_tokens": None,
+                "cache_creation_input_tokens": None,
+            },
+            {
+                SpanAttributes.LLM_TOKEN_COUNT_PROMPT: 22,
+                SpanAttributes.LLM_TOKEN_COUNT_COMPLETION: 5,
+                SpanAttributes.LLM_TOKEN_COUNT_TOTAL: 27,
+            },
+            id="null_cache",
+        ),
+    ],
+)
 def test_anthropic_token_counts(
+    usage: Dict[str, Any],
+    expected_token_counts: Dict[str, int],
     respx_mock: MockRouter,
     in_memory_span_exporter: InMemorySpanExporter,
     anthropic_api_key: str,
@@ -603,12 +640,7 @@ def test_anthropic_token_counts(
         "content": [{"type": "text", "text": "Argentina."}],
         "stop_reason": "end_turn",
         "stop_sequence": None,
-        "usage": {
-            "input_tokens": 22,
-            "output_tokens": 5,
-            "cache_read_input_tokens": 9,
-            "cache_creation_input_tokens": 2,
-        },
+        "usage": usage,
     }
 
     if int(anthropic.__version__.split(".")[0]) >= 1:
@@ -639,10 +671,10 @@ def test_anthropic_token_counts(
     span = spans[0]
     llm_attributes = dict(span.attributes or {})
     assert llm_attributes.pop(OPENINFERENCE_SPAN_KIND, None) == LLM.value
-    assert llm_attributes.pop(LLM_TOKEN_COUNT_PROMPT, None) == 33
-    assert llm_attributes.pop(LLM_TOKEN_COUNT_COMPLETION, None) == 5
-    assert llm_attributes.pop(LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE) == 2
-    assert llm_attributes.pop(LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ) == 9
+    for key, value in expected_token_counts.items():
+        assert llm_attributes.pop(key, None) == value
+    assert LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE not in llm_attributes
+    assert LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ not in llm_attributes
 
 
 @pytest.mark.parametrize(
