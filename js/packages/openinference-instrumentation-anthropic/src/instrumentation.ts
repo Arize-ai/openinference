@@ -2456,7 +2456,6 @@ function traceRunnableTool({
   tool: RunnableTool;
   oiTracer: OITracer;
 }): RunnableTool {
-  const run = tool.run.bind(tool);
   const tracedRun: RunnableTool["run"] = (args, runContext) => {
     const span = oiTracer.startSpan(tool.name, {
       kind: SpanKind.INTERNAL,
@@ -2467,7 +2466,10 @@ function traceRunnableTool({
     });
     let result: ReturnType<RunnableTool["run"]>;
     try {
-      result = context.with(trace.setSpan(context.active(), span), () => run(args, runContext));
+      result = context.with(trace.setSpan(context.active(), span), () =>
+        // Read at call time, as the SDK does, so a `run` replaced mid-run is used.
+        tool.run(args, runContext),
+      );
     } catch (error) {
       recordSpanError(span, error);
       span.end();
