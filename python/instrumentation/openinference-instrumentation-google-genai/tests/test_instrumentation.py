@@ -2869,6 +2869,52 @@ async def test_async_stream_closed_before_reading_ends_span(
     assert span.status.status_code == StatusCode.UNSET
 
 
+def test_stream_dropped_before_reading_ends_span(
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    setup_google_genai_instrumentation: None,
+    mock_gemini_api: Any,
+) -> None:
+    client = genai.Client(api_key="fake-key")
+    _mock_stream_generate_content(mock_gemini_api)
+    stream = client.models.generate_content_stream(model="gemini-2.5-flash-lite", contents="hi")
+    del stream
+    gc.collect()
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    assert span.status.status_code == StatusCode.UNSET
+    attributes = dict(span.attributes or {})
+    assert (
+        attributes.get(f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}")
+        == "hi"
+    )
+
+
+async def test_async_stream_dropped_before_reading_ends_span(
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    setup_google_genai_instrumentation: None,
+    mock_gemini_api: Any,
+) -> None:
+    client = genai.Client(api_key="fake-key").aio
+    _mock_stream_generate_content(mock_gemini_api)
+    stream = await client.models.generate_content_stream(
+        model="gemini-2.5-flash-lite", contents="hi"
+    )
+    del stream
+    gc.collect()
+    await asyncio.sleep(0)
+    gc.collect()
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    assert span.status.status_code == StatusCode.UNSET
+    attributes = dict(span.attributes or {})
+    assert (
+        attributes.get(f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}")
+        == "hi"
+    )
+
+
 async def test_streams_keep_their_own_kind(
     in_memory_span_exporter: InMemorySpanExporter,
     tracer_provider: TracerProvider,

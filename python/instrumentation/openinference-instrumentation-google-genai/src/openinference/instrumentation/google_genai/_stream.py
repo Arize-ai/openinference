@@ -154,10 +154,24 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
         )
         self._finish_tracing(status=status)
 
+    def __del__(self) -> None:
+        # Dropped without iterating or closing: iteration never starts, so the
+        # GeneratorExit path never runs. End the span with whatever was captured.
+        try:
+            try:
+                self._capture_request_once()
+            except BaseException:
+                pass
+            self._finish_tracing()
+        except BaseException:
+            pass
+
     def _finish_tracing(
         self,
         status: trace_api.Status | None = None,
     ) -> None:
+        if self._with_span.is_finished:
+            return
         response_extractor = _ResponseExtractor(
             response_accumulator=self._response_accumulator,
             config=self._config,
