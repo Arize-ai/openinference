@@ -23,7 +23,6 @@ import {
   OITracer,
   safelyJSONStringify,
 } from "@arizeai/openinference-core";
-import type { OISpan } from "@arizeai/openinference-core";
 import {
   MimeType,
   OpenInferenceSpanKind,
@@ -259,16 +258,16 @@ function getAgentAttributes({
  * @param params - The tool and where to find its spans.
  * @param params.tool - A server tool of the run.
  * @param params.registry - The run's traced copies.
- * @param params.getToolSpan - Finds the open TOOL span of a tool call.
+ * @param params.getToolContext - Returns the run's context with the open TOOL span of a tool call.
  */
 function getTracedTool({
   tool,
   registry,
-  getToolSpan,
+  getToolContext,
 }: {
   tool: TanStackTool & { execute: NonNullable<TanStackTool["execute"]> };
   registry: TracedToolRegistry;
-  getToolSpan: (toolCallId: string) => OISpan | undefined;
+  getToolContext: (toolCallId: string) => Context | undefined;
 }): TanStackTool {
   const cached = registry.copies.get(tool);
   if (isDefined(cached)) {
@@ -279,13 +278,11 @@ function getTracedTool({
     ...tool,
     execute: (...args: Parameters<typeof originalExecute>) => {
       const toolCallId = args[1]?.toolCallId;
-      const toolSpan = isDefined(toolCallId) ? getToolSpan(toolCallId) : undefined;
-      if (!isDefined(toolSpan)) {
+      const toolContext = isDefined(toolCallId) ? getToolContext(toolCallId) : undefined;
+      if (!isDefined(toolContext)) {
         return originalExecute.apply(tool, args);
       }
-      return context.with(trace.setSpan(context.active(), toolSpan), () =>
-        originalExecute.apply(tool, args),
-      );
+      return context.with(toolContext, () => originalExecute.apply(tool, args));
     },
   };
   registry.copies.set(tool, tracedTool);
@@ -299,17 +296,17 @@ function getTracedTool({
  * @param params - The config and where to find the tool spans.
  * @param params.config - The resolved config of the run or model call.
  * @param params.registry - The run's traced copies.
- * @param params.getToolSpan - Finds the open TOOL span of a tool call.
+ * @param params.getToolContext - Returns the run's context with the open TOOL span of a tool call.
  * @returns The new tool list, or `undefined` when no tool needed a copy.
  */
 function getTracedTools({
   config,
   registry,
-  getToolSpan,
+  getToolContext,
 }: {
   config: ChatMiddlewareConfig;
   registry: TracedToolRegistry;
-  getToolSpan: (toolCallId: string) => OISpan | undefined;
+  getToolContext: (toolCallId: string) => Context | undefined;
 }): TanStackTool[] | undefined {
   let hasNewCopy = false;
   const tools = config.tools.map((tool) => {
@@ -317,7 +314,7 @@ function getTracedTools({
       return tool;
     }
     hasNewCopy = true;
-    return getTracedTool({ tool, registry, getToolSpan });
+    return getTracedTool({ tool, registry, getToolContext });
   });
   return hasNewCopy ? tools : undefined;
 }
@@ -374,7 +371,7 @@ function startLLMSpan({
         }),
       },
     },
-    trace.setSpan(context.active(), state.agentSpan),
+    trace.setSpan(state.runContext, state.agentSpan),
   );
   state.currentLLMSpan = { span, outputText: "", outputToolCalls: new Map() };
 }
@@ -520,6 +517,7 @@ export function openInferenceMiddleware({
           );
           requestStates.set(ctx, {
             agentSpan,
+            runContext: activeContext,
             toolSpans: new Map(),
             llmSpanCount: 0,
             startTime: Date.now(),
@@ -536,13 +534,19 @@ export function openInferenceMiddleware({
           // `init` runs before `onStart`. Wrapping the tools here covers tool
           // calls resumed from the conversation, which run before any model call.
           const isTracedRun = isDefined(state) || ctx.phase === "init";
-          if (!isTracedRun || isTracingSuppressed(context.active())) {
+          if (!isTracedRun || isTracingSuppressed(state?.runContext ?? context.active())) {
             return undefined;
           }
           const tools = getTracedTools({
             config,
             registry: getToolRegistry(ctx),
-            getToolSpan: (toolCallId) => requestStates.get(ctx)?.toolSpans.get(toolCallId),
+            getToolContext: (toolCallId) => {
+              const runState = requestStates.get(ctx);
+              const toolSpan = runState?.toolSpans.get(toolCallId);
+              return isDefined(runState) && isDefined(toolSpan)
+                ? trace.setSpan(runState.runContext, toolSpan)
+                : undefined;
+            },
           });
           const isModelCall = ctx.phase === "beforeModel" || ctx.phase === "structuredOutput";
           if (isModelCall && isDefined(state)) {
@@ -622,7 +626,7 @@ export function openInferenceMiddleware({
                   : {}),
               },
             },
-            trace.setSpan(context.active(), state.agentSpan),
+            trace.setSpan(state.runContext, state.agentSpan),
           );
           state.toolSpans.set(hookCtx.toolCallId, toolSpan);
         },

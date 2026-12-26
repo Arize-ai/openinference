@@ -1,4 +1,4 @@
-import type { Tracer } from "@opentelemetry/api";
+import type { Context, Tracer } from "@opentelemetry/api";
 import type { TokenUsage, Tool as TanStackTool } from "@tanstack/ai";
 
 import type {
@@ -47,6 +47,12 @@ export type CurrentLLMSpanState = {
 export type RequestState = {
   /** The AGENT span that covers the whole run. */
   agentSpan: OISpan;
+  /**
+   * The context active when the run started, at the first read of the stream.
+   * Child spans use it because `chat()` is an async generator: `context.active()`
+   * belongs to whoever reads the next chunk.
+   */
+  runContext: Context;
   /** The open TOOL spans, by tool-call id. */
   toolSpans: Map<string, OISpan>;
   /** The LLM span of the model call in progress, if any. */
