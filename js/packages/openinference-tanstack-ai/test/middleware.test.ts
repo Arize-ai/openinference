@@ -19,7 +19,7 @@ import { fakeText } from "@tanstack/ai/testing";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { setMetadata, setSession, setUser } from "@arizeai/openinference-core";
+import { getUser, setMetadata, setSession, setUser } from "@arizeai/openinference-core";
 import {
   OpenInferenceSpanKind,
   SemanticConventions,
@@ -751,6 +751,52 @@ describe("openInferenceMiddleware", () => {
         [SemanticConventions.METADATA]: JSON.stringify({ feature: "chat" }),
       });
     }
+  });
+
+  it("keeps the context of the request that started the run when another one reads it", async () => {
+    const adapter = fakeText();
+    adapter.setResponses([
+      { toolCalls: [{ id: "call-1", name: "get_weather", input: { city: "Paris" } }] },
+      { text: "It is sunny in Paris." },
+    ]);
+    const bob = setUser(context.active(), { userId: "bob" });
+    const alice = setUser(context.active(), { userId: "alice" });
+    const usersSeenByTool: unknown[] = [];
+    const tool = toolDefinition({
+      name: "get_weather",
+      description: "Get the weather for a city",
+      inputSchema: z.object({ city: z.string() }),
+    }).server(async () => {
+      usersSeenByTool.push(getUser(context.active())?.userId);
+      return "sunny";
+    });
+
+    const stream = context.with(bob, () =>
+      chat({
+        adapter,
+        threadId: "thread-1",
+        messages: USER_MESSAGES,
+        tools: [tool],
+        middleware: [openInferenceMiddleware({ tracer })],
+      }),
+    );
+    const reader = stream[Symbol.asyncIterator]();
+    await context.with(bob, () => reader.next());
+    await context.with(alice, () => drain({ [Symbol.asyncIterator]: () => reader }));
+
+    const spans = [
+      getOnlySpanOfKind(OpenInferenceSpanKind.AGENT),
+      ...getSpansOfKind(OpenInferenceSpanKind.LLM),
+      getOnlySpanOfKind(OpenInferenceSpanKind.TOOL),
+    ];
+    expect(spans).toHaveLength(4);
+    expect(spans.map((span) => span.attributes[SemanticConventions.USER_ID])).toEqual([
+      "bob",
+      "bob",
+      "bob",
+      "bob",
+    ]);
+    expect(usersSeenByTool).toEqual(["bob"]);
   });
 
   it("respects traceConfig masking", async () => {
