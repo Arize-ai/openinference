@@ -83,5 +83,7 @@ class _ResponseAttributesExtractor:
             yield SpanAttributes.LLM_TOKEN_COUNT_TOTAL, total_tokens
         if (prompt_tokens := getattr(usage, "prompt_tokens", None)) is not None:
             yield SpanAttributes.LLM_TOKEN_COUNT_PROMPT, prompt_tokens
+        if (cached_tokens := getattr(usage, "cached_tokens", None)) is not None:
+            yield SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ, cached_tokens
         if (completion_tokens := getattr(usage, "completion_tokens", None)) is not None:
             yield SpanAttributes.LLM_TOKEN_COUNT_COMPLETION, completion_tokens
