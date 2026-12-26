@@ -534,7 +534,7 @@ export function openInferenceMiddleware({
           // `init` runs before `onStart`. Wrapping the tools here covers tool
           // calls resumed from the conversation, which run before any model call.
           const isTracedRun = isDefined(state) || ctx.phase === "init";
-          if (!isTracedRun || isTracingSuppressed(context.active())) {
+          if (!isTracedRun || isTracingSuppressed(state?.runContext ?? context.active())) {
             return undefined;
           }
           const tools = getTracedTools({

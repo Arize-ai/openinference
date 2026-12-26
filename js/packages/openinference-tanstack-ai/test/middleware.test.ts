@@ -753,7 +753,7 @@ describe("openInferenceMiddleware", () => {
     }
   });
 
-  it("keeps the context of the request that started the run when another one reads it", async () => {
+  it("keeps the context of the first read when another request reads the rest of the run", async () => {
     const adapter = fakeText();
     adapter.setResponses([
       { toolCalls: [{ id: "call-1", name: "get_weather", input: { city: "Paris" } }] },
@@ -797,6 +797,35 @@ describe("openInferenceMiddleware", () => {
       "bob",
     ]);
     expect(usersSeenByTool).toEqual(["bob"]);
+  });
+
+  it("records the whole run when a later read suppresses tracing", async () => {
+    const adapter = fakeText();
+    adapter.setResponses([
+      { toolCalls: [{ id: "call-1", name: "get_weather", input: { city: "Paris" } }] },
+      { text: "It is sunny in Paris." },
+    ]);
+    const tool = toolDefinition({
+      name: "get_weather",
+      description: "Get the weather for a city",
+      inputSchema: z.object({ city: z.string() }),
+    }).server(async () => "sunny");
+
+    const stream = chat({
+      adapter,
+      threadId: "thread-1",
+      messages: USER_MESSAGES,
+      tools: [tool],
+      middleware: [openInferenceMiddleware({ tracer })],
+    });
+    const reader = stream[Symbol.asyncIterator]();
+    await reader.next();
+    await context.with(suppressTracing(context.active()), () =>
+      drain({ [Symbol.asyncIterator]: () => reader }),
+    );
+
+    expect(getSpansOfKind(OpenInferenceSpanKind.LLM)).toHaveLength(2);
+    expect(getSpansOfKind(OpenInferenceSpanKind.TOOL)).toHaveLength(1);
   });
 
   it("respects traceConfig masking", async () => {
