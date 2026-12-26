@@ -156,12 +156,10 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
 
     def __del__(self) -> None:
         # Dropped without iterating or closing: iteration never starts, so the
-        # GeneratorExit path never runs. End the span with whatever was captured.
+        # GeneratorExit path never runs. End the span only. Do not read or reset
+        # the shared request-capture ContextVar here: collection can run in
+        # another call's context and would steal or wipe that call's request.
         try:
-            try:
-                self._capture_request_once()
-            except BaseException:
-                pass
             self._finish_tracing()
         except BaseException:
             pass
