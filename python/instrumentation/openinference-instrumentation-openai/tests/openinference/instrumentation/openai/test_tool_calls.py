@@ -286,6 +286,58 @@ def test_custom_tool_calls(
     }
 
 
+def test_streamed_custom_tool_calls(
+    respx_mock: MockRouter,
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: trace_api.TracerProvider,
+) -> None:
+    openai = import_module("openai")
+    tool_call_deltas = [
+        {"index": 0, "id": "call_1", "type": "custom", "custom": {"name": "a", "input": ""}},
+        {"index": 0, "custom": {"input": "print("}},
+        {"index": 0, "custom": {"input": "2 + 2)"}},
+        {"index": 1, "id": "call_2", "type": "function", "function": {"name": "b"}},
+        {"index": 1, "function": {"arguments": '{"x"'}},
+        {"index": 1, "function": {"arguments": ": 1}"}},
+    ]
+    chunks = [
+        {
+            "id": "chatcmpl-123",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "gpt-5",
+            "choices": [{"index": 0, "delta": {"tool_calls": [delta]}, "finish_reason": None}],
+        }
+        for delta in tool_call_deltas
+    ]
+    respx_mock.post("https://api.openai.com/v1/chat/completions").mock(
+        return_value=Response(
+            status_code=200,
+            headers={"content-type": "text/event-stream"},
+            text="".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n",
+        )
+    )
+    client = openai.OpenAI(api_key="sk-")
+    for _ in client.chat.completions.create(
+        model="gpt-5",
+        messages=[{"role": "user", "content": "Print 2 + 2."}],
+        stream=True,
+    ):
+        pass
+    spans = get_openai_llm_spans(in_memory_span_exporter.get_finished_spans())
+    assert len(spans) == 1
+    attributes = dict(spans[0].attributes or {})
+    prefix = "llm.output_messages.0.message.tool_calls"
+    assert {key: value for key, value in attributes.items() if ".tool_calls." in key} == {
+        f"{prefix}.0.tool_call.id": "call_1",
+        f"{prefix}.0.tool_call.function.name": "a",
+        f"{prefix}.0.tool_call.function.arguments": json.dumps({"input": "print(2 + 2)"}),
+        f"{prefix}.1.tool_call.id": "call_2",
+        f"{prefix}.1.tool_call.function.name": "b",
+        f"{prefix}.1.tool_call.function.arguments": '{"x": 1}',
+    }
+
+
 def _openai_version() -> Tuple[int, int, int]:
     return cast(Tuple[int, int, int], tuple(map(int, version("openai").split(".")[:3])))
 
