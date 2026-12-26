@@ -507,40 +507,73 @@ def test_processor_round_trip_mcp_call_output_and_replayed_input() -> None:
         if attrs.get("llm.input_messages.2.message.tool_calls.0.tool_call.id") == mcp_id
     )
 
-    assert first_attrs["llm.output_messages.0.message.tool_calls.0.tool_call.function.name"] == (
-        "get_weather"
-    )
-    assert (
-        first_attrs["llm.output_messages.0.message.tool_calls.0.tool_call.function.arguments"]
-        == args_json
-    )
-    assert first_attrs["llm.output_messages.1.message.role"] == "tool"
-    assert first_attrs["llm.output_messages.1.message.tool_call_id"] == mcp_id
-    assert first_attrs["llm.output_messages.1.message.content"] == result_text
-    assert first_attrs["llm.output_messages.2.message.content"] == "Tokyo is 22C and clear."
+    first_output_msgs = {
+        k: v for k, v in first_attrs.items() if k.startswith("llm.output_messages.")
+    }
+    assert first_output_msgs == {
+        "llm.output_messages.0.message.role": "assistant",
+        "llm.output_messages.0.message.tool_calls.0.tool_call.id": mcp_id,
+        "llm.output_messages.0.message.tool_calls.0.tool_call.function.name": "get_weather",
+        "llm.output_messages.0.message.tool_calls.0.tool_call.function.arguments": args_json,
+        "llm.output_messages.1.message.role": "tool",
+        "llm.output_messages.1.message.tool_call_id": mcp_id,
+        "llm.output_messages.1.message.content": result_text,
+        "llm.output_messages.2.message.role": "assistant",
+        "llm.output_messages.2.message.contents.0.message_content.type": "text",
+        "llm.output_messages.2.message.contents.0.message_content.text": "Tokyo is 22C and clear.",
+        "llm.output_messages.2.message.content": "Tokyo is 22C and clear.",
+    }
 
-    assert follow_up_attrs["llm.input_messages.2.message.role"] == "assistant"
-    assert follow_up_attrs["llm.input_messages.3.message.role"] == "tool"
-    assert follow_up_attrs["llm.input_messages.3.message.tool_call_id"] == mcp_id
-    assert follow_up_attrs["llm.input_messages.3.message.content"] == result_text
-    assert follow_up_attrs["llm.input_messages.4.message.content"] == "Tokyo is 22C and clear."
-    assert follow_up_attrs["llm.input_messages.5.message.content"] == "Thanks!"
+    follow_up_input_msgs = {
+        k: v for k, v in follow_up_attrs.items() if k.startswith("llm.input_messages.")
+    }
+    assert follow_up_input_msgs == {
+        "llm.input_messages.1.message.role": "user",
+        "llm.input_messages.1.message.content": "Weather in Tokyo?",
+        "llm.input_messages.2.message.role": "assistant",
+        "llm.input_messages.2.message.tool_calls.0.tool_call.id": mcp_id,
+        "llm.input_messages.2.message.tool_calls.0.tool_call.function.name": "get_weather",
+        "llm.input_messages.2.message.tool_calls.0.tool_call.function.arguments": args_json,
+        "llm.input_messages.3.message.role": "tool",
+        "llm.input_messages.3.message.tool_call_id": mcp_id,
+        "llm.input_messages.3.message.content": result_text,
+        "llm.input_messages.4.message.role": "assistant",
+        "llm.input_messages.4.message.content": "Tokyo is 22C and clear.",
+        "llm.input_messages.5.message.role": "user",
+        "llm.input_messages.5.message.content": "Thanks!",
+    }
 
 
 @pytest.mark.parametrize(
-    ("config", "expect_content", "expect_raw_masked"),
+    ("config", "expected_output_msgs", "expect_raw_redacted"),
     [
-        pytest.param(TraceConfig(hide_output_text=True), REDACTED_VALUE, False, id="hide_text"),
-        pytest.param(TraceConfig(hide_output_messages=True), None, False, id="hide_messages"),
-        pytest.param(TraceConfig(hide_outputs=True), None, True, id="hide_outputs"),
+        pytest.param(
+            TraceConfig(hide_output_text=True),
+            {
+                "llm.output_messages.0.message.role": "assistant",
+                "llm.output_messages.0.message.tool_calls.0.tool_call.id": "mcp_secret",
+                "llm.output_messages.0.message.tool_calls.0.tool_call.function.name": (
+                    "read_secret"
+                ),
+                "llm.output_messages.0.message.tool_calls.0.tool_call.function.arguments": (
+                    '{"key": "api_token"}'
+                ),
+                "llm.output_messages.1.message.role": "tool",
+                "llm.output_messages.1.message.tool_call_id": "mcp_secret",
+                "llm.output_messages.1.message.content": REDACTED_VALUE,
+            },
+            False,
+            id="hide_text",
+        ),
+        pytest.param(TraceConfig(hide_output_messages=True), {}, False, id="hide_messages"),
+        pytest.param(TraceConfig(hide_outputs=True), {}, True, id="hide_outputs"),
     ],
 )
 def test_mcp_call_output_respects_trace_config_masking(
     config: TraceConfig,
-    expect_content: Optional[str],
-    expect_raw_masked: bool,
+    expected_output_msgs: dict[str, Any],
+    expect_raw_redacted: bool,
 ) -> None:
-    processor, exporter = _make_processor(config=config)
     secret = "super-secret-mcp-result"
     response = Response(
         id="resp-mask",
@@ -562,6 +595,21 @@ def test_mcp_call_output_respects_trace_config_masking(
         tool_choice="auto",
         tools=[],
     )
+
+    # Positive control: unmasked processor actually emits the MCP tool message containing secret.
+    unmasked_processor, unmasked_exporter = _make_processor()
+    _run_spans(
+        unmasked_processor,
+        [_FakeSpan("s-baseline", None, ResponseSpanData(response=response, input=None))],
+    )
+    [baseline_attrs] = [
+        _attrs(s)
+        for s in unmasked_exporter.get_finished_spans()
+        if _attrs(s).get("openinference.span.kind") == "LLM"
+    ]
+    assert baseline_attrs["llm.output_messages.1.message.content"] == secret
+
+    processor, exporter = _make_processor(config=config)
     _run_spans(processor, [_FakeSpan("s1", None, ResponseSpanData(response=response, input=None))])
 
     [llm_attrs] = [
@@ -569,29 +617,46 @@ def test_mcp_call_output_respects_trace_config_masking(
         for s in exporter.get_finished_spans()
         if _attrs(s).get("openinference.span.kind") == "LLM"
     ]
-    assert llm_attrs.get("llm.output_messages.1.message.content") == expect_content
     output_message_attrs = {
         k: v for k, v in llm_attrs.items() if k.startswith("llm.output_messages.")
     }
+    assert output_message_attrs == expected_output_msgs
     assert secret not in str(output_message_attrs)
-    if expect_raw_masked:
+    if expect_raw_redacted:
+        assert llm_attrs["output.value"] == REDACTED_VALUE
         assert secret not in str(llm_attrs)
 
 
 @pytest.mark.parametrize(
-    ("config", "expect_content", "expect_raw_masked"),
+    ("config", "expected_input_msgs", "expect_raw_redacted"),
     [
-        pytest.param(TraceConfig(hide_input_text=True), REDACTED_VALUE, False, id="hide_text"),
-        pytest.param(TraceConfig(hide_input_messages=True), None, False, id="hide_messages"),
-        pytest.param(TraceConfig(hide_inputs=True), None, True, id="hide_inputs"),
+        pytest.param(
+            TraceConfig(hide_input_text=True),
+            {
+                "llm.input_messages.1.message.role": "assistant",
+                "llm.input_messages.1.message.tool_calls.0.tool_call.id": "mcp_in_secret",
+                "llm.input_messages.1.message.tool_calls.0.tool_call.function.name": (
+                    "read_secret"
+                ),
+                "llm.input_messages.1.message.tool_calls.0.tool_call.function.arguments": (
+                    '{"key": "api_token"}'
+                ),
+                "llm.input_messages.2.message.role": "tool",
+                "llm.input_messages.2.message.tool_call_id": "mcp_in_secret",
+                "llm.input_messages.2.message.content": REDACTED_VALUE,
+            },
+            False,
+            id="hide_text",
+        ),
+        pytest.param(TraceConfig(hide_input_messages=True), {}, False, id="hide_messages"),
+        pytest.param(TraceConfig(hide_inputs=True), {}, True, id="hide_inputs"),
     ],
 )
 def test_mcp_call_replayed_input_respects_trace_config_masking(
     config: TraceConfig,
-    expect_content: Optional[str],
-    expect_raw_masked: bool,
+    expected_input_msgs: dict[str, Any],
+    expect_raw_redacted: bool,
 ) -> None:
-    processor, exporter = _make_processor(config=config)
     secret = "super-secret-replayed-mcp-result"
     replayed_input: list[ResponseInputItemParam] = [
         ResponseMcpCallParam(
@@ -604,6 +669,27 @@ def test_mcp_call_replayed_input_respects_trace_config_masking(
             status="completed",
         )
     ]
+
+    # Positive control: unmasked processor actually emits the replayed MCP tool message.
+    unmasked_processor, unmasked_exporter = _make_processor()
+    _run_spans(
+        unmasked_processor,
+        [
+            _FakeSpan(
+                "s-baseline",
+                None,
+                ResponseSpanData(response=_text_response("ok"), input=replayed_input),
+            )
+        ],
+    )
+    [baseline_attrs] = [
+        _attrs(s)
+        for s in unmasked_exporter.get_finished_spans()
+        if _attrs(s).get("openinference.span.kind") == "LLM"
+    ]
+    assert baseline_attrs["llm.input_messages.2.message.content"] == secret
+
+    processor, exporter = _make_processor(config=config)
     _run_spans(
         processor,
         [
@@ -620,10 +706,11 @@ def test_mcp_call_replayed_input_respects_trace_config_masking(
         for s in exporter.get_finished_spans()
         if _attrs(s).get("openinference.span.kind") == "LLM"
     ]
-    assert llm_attrs.get("llm.input_messages.2.message.content") == expect_content
     input_message_attrs = {
         k: v for k, v in llm_attrs.items() if k.startswith("llm.input_messages.")
     }
+    assert input_message_attrs == expected_input_msgs
     assert secret not in str(input_message_attrs)
-    if expect_raw_masked:
+    if expect_raw_redacted:
+        assert llm_attrs["input.value"] == REDACTED_VALUE
         assert secret not in str(llm_attrs)
