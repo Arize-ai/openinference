@@ -303,13 +303,18 @@ def _extract_embedding_attributes(gen_ai_attrs: Mapping[str, Any]) -> Iterator[T
                 yield f"{prefix}.{index}.{EmbeddingAttributes.EMBEDDING_VECTOR}", vector
 
 
-def _extract_common_attributes(gen_ai_attrs: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
-    """Extract attributes common to all operation types."""
-    # We want to ignore token counts on non LLM spans. Pydantic adds token counts to agents
-    ignore_token_counts = (
+def is_agent_span_attributes(gen_ai_attrs: Mapping[str, Any]) -> bool:
+    """Return True when attributes identify a PydanticAI agent-run span."""
+    return (
         PydanticAgentName.AGENT in gen_ai_attrs
         or gen_ai_attrs.get(GEN_AI_OPERATION_NAME) in _AGENT_OPERATION_NAMES
     )
+
+
+def _extract_common_attributes(gen_ai_attrs: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
+    """Extract attributes common to all operation types."""
+    # We want to ignore token counts on non LLM spans. Pydantic adds token counts to agents
+    ignore_token_counts = is_agent_span_attributes(gen_ai_attrs)
     if GEN_AI_OPERATION_NAME in gen_ai_attrs:
         try:
             operation = gen_ai_attrs[GEN_AI_OPERATION_NAME]
@@ -370,8 +375,9 @@ def _extract_common_attributes(gen_ai_attrs: Mapping[str, Any]) -> Iterator[Tupl
                     yield oi_key, value
                     break
 
-    if GenAIConversationID.CONVERSATION_ID in gen_ai_attrs:
-        yield SpanAttributes.SESSION_ID, gen_ai_attrs[GenAIConversationID.CONVERSATION_ID]
+    conversation_id = gen_ai_attrs.get(GenAIConversationID.CONVERSATION_ID)
+    if isinstance(conversation_id, str) and conversation_id:
+        yield SpanAttributes.SESSION_ID, conversation_id
 
 
 def _extract_agent_attributes(gen_ai_attrs: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
