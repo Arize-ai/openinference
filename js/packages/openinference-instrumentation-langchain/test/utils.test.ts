@@ -370,6 +370,279 @@ describe("formatMessages", () => {
         ],
       });
     });
+
+    it("should record tool_call.id from additional_kwargs.tool_calls without duplicating standard tool_calls", () => {
+      const result = safelyFormatInputMessages({
+        messages: [
+          [
+            getLangchainMessage({
+              lc_id: ["langchain_core", "messages", "AIMessage"],
+              lc_kwargs: {
+                content: "",
+                additional_kwargs: {
+                  tool_calls: [
+                    {
+                      id: "call_openai_1",
+                      type: "function",
+                      function: {
+                        name: "get_weather",
+                        arguments: '{"city":"NYC"}',
+                      },
+                    },
+                  ],
+                },
+                tool_calls: [
+                  {
+                    id: "call_openai_1",
+                    name: "get_weather",
+                    args: { city: "NYC" },
+                    type: "tool_call",
+                  },
+                ],
+              },
+            }),
+          ],
+        ],
+      });
+      expect(result).toEqual({
+        [SemanticConventions.LLM_INPUT_MESSAGES]: [
+          {
+            [SemanticConventions.MESSAGE_ROLE]: "assistant",
+            [SemanticConventions.MESSAGE_CONTENT]: "",
+            [SemanticConventions.MESSAGE_TOOL_CALLS]: [
+              {
+                [SemanticConventions.TOOL_CALL_ID]: "call_openai_1",
+                [SemanticConventions.TOOL_CALL_FUNCTION_NAME]: "get_weather",
+                [SemanticConventions.TOOL_CALL_FUNCTION_ARGUMENTS_JSON]: '{"city":"NYC"}',
+              },
+            ],
+          },
+        ],
+      });
+    });
+
+    it("should record standard tool_calls when additional_kwargs is absent or lacks tool_calls", () => {
+      const result = safelyFormatInputMessages({
+        messages: [
+          [
+            getLangchainMessage({
+              lc_id: ["langchain_core", "messages", "AIMessage"],
+              lc_kwargs: {
+                content: "",
+                tool_calls: [
+                  {
+                    id: "toolu_1",
+                    name: "get_weather",
+                    args: { city: "Rome" },
+                    type: "tool_call",
+                  },
+                  {
+                    name: "get_time",
+                    args: {},
+                    type: "tool_call",
+                  },
+                ],
+              },
+            }),
+            getLangchainMessage({
+              lc_id: ["langchain_core", "messages", "AIMessage"],
+              lc_kwargs: {
+                content: "",
+                additional_kwargs: {
+                  tool_calls: [],
+                },
+                tool_calls: [
+                  {
+                    id: "tooluse_1",
+                    name: "lookup_order",
+                    args: '{"orderId":42}',
+                    type: "tool_call",
+                  },
+                ],
+              },
+            }),
+          ],
+        ],
+      });
+      expect(result).toEqual({
+        [SemanticConventions.LLM_INPUT_MESSAGES]: [
+          {
+            [SemanticConventions.MESSAGE_ROLE]: "assistant",
+            [SemanticConventions.MESSAGE_CONTENT]: "",
+            [SemanticConventions.MESSAGE_TOOL_CALLS]: [
+              {
+                [SemanticConventions.TOOL_CALL_ID]: "toolu_1",
+                [SemanticConventions.TOOL_CALL_FUNCTION_NAME]: "get_weather",
+                [SemanticConventions.TOOL_CALL_FUNCTION_ARGUMENTS_JSON]: '{"city":"Rome"}',
+              },
+              {
+                [SemanticConventions.TOOL_CALL_FUNCTION_NAME]: "get_time",
+                [SemanticConventions.TOOL_CALL_FUNCTION_ARGUMENTS_JSON]: "{}",
+              },
+            ],
+          },
+          {
+            [SemanticConventions.MESSAGE_ROLE]: "assistant",
+            [SemanticConventions.MESSAGE_CONTENT]: "",
+            [SemanticConventions.MESSAGE_TOOL_CALLS]: [
+              {
+                [SemanticConventions.TOOL_CALL_ID]: "tooluse_1",
+                [SemanticConventions.TOOL_CALL_FUNCTION_NAME]: "lookup_order",
+                [SemanticConventions.TOOL_CALL_FUNCTION_ARGUMENTS_JSON]: '{"orderId":42}',
+              },
+            ],
+          },
+        ],
+      });
+    });
+
+    it("should omit message.tool_calls when standard tool_calls is empty", () => {
+      const result = safelyFormatInputMessages({
+        messages: [
+          [
+            getLangchainMessage({
+              lc_id: ["langchain_core", "messages", "AIMessage"],
+              lc_kwargs: {
+                content: "Just text",
+                additional_kwargs: {},
+                tool_calls: [],
+              },
+            }),
+          ],
+        ],
+      });
+      expect(result).toEqual({
+        [SemanticConventions.LLM_INPUT_MESSAGES]: [
+          {
+            [SemanticConventions.MESSAGE_ROLE]: "assistant",
+            [SemanticConventions.MESSAGE_CONTENT]: "Just text",
+          },
+        ],
+      });
+    });
+
+    it("should skip malformed entries in additional_kwargs.tool_calls without dropping messages", () => {
+      const result = safelyFormatInputMessages({
+        messages: [
+          [
+            getLangchainMessage({
+              lc_id: ["langchain_core", "messages", "AIMessage"],
+              lc_kwargs: {
+                content: "",
+                additional_kwargs: {
+                  tool_calls: [
+                    null,
+                    { id: "call_missing_fn", type: "function" },
+                    {
+                      id: "call_valid",
+                      type: "function",
+                      function: {
+                        name: "get_weather",
+                        arguments: '{"city":"Paris"}',
+                      },
+                    },
+                  ],
+                },
+              },
+            }),
+          ],
+        ],
+      });
+      expect(result).toEqual({
+        [SemanticConventions.LLM_INPUT_MESSAGES]: [
+          {
+            [SemanticConventions.MESSAGE_ROLE]: "assistant",
+            [SemanticConventions.MESSAGE_CONTENT]: "",
+            [SemanticConventions.MESSAGE_TOOL_CALLS]: [
+              {
+                [SemanticConventions.TOOL_CALL_ID]: "call_valid",
+                [SemanticConventions.TOOL_CALL_FUNCTION_NAME]: "get_weather",
+                [SemanticConventions.TOOL_CALL_FUNCTION_ARGUMENTS_JSON]: '{"city":"Paris"}',
+              },
+            ],
+          },
+        ],
+      });
+    });
+
+    it("should record tool_call_id from a ToolMessage as message.tool_call_id", () => {
+      const result = safelyFormatInputMessages({
+        messages: [
+          [
+            getLangchainMessage({
+              lc_id: ["langchain_core", "messages", "ToolMessage"],
+              lc_kwargs: {
+                content: "sunny",
+                tool_call_id: "toolu_1",
+              },
+            }),
+            getLangchainMessage({
+              lc_id: ["langchain_core", "messages", "ToolMessage"],
+              lc_kwargs: {
+                content: "cloudy",
+                tool_call_id: "",
+              },
+            }),
+          ],
+        ],
+      });
+      expect(result).toEqual({
+        [SemanticConventions.LLM_INPUT_MESSAGES]: [
+          {
+            [SemanticConventions.MESSAGE_ROLE]: "tool",
+            [SemanticConventions.MESSAGE_CONTENT]: "sunny",
+            [SemanticConventions.MESSAGE_TOOL_CALL_ID]: "toolu_1",
+          },
+          {
+            [SemanticConventions.MESSAGE_ROLE]: "tool",
+            [SemanticConventions.MESSAGE_CONTENT]: "cloudy",
+          },
+        ],
+      });
+    });
+
+    it("should handle unserializable standard tool_call args without dropping the tool call", () => {
+      const diagSpy = vi.spyOn(diag, "warn").mockImplementation(() => {});
+      const result = safelyFormatOutputMessages({
+        generations: [
+          [
+            {
+              message: getLangchainMessage({
+                lc_id: ["langchain_core", "messages", "AIMessage"],
+                lc_kwargs: {
+                  content: "",
+                  additional_kwargs: {},
+                  tool_calls: [
+                    {
+                      id: "toolu_bigint",
+                      name: "get_weather",
+                      args: { count: BigInt(1) },
+                      type: "tool_call",
+                    },
+                  ],
+                },
+              }),
+            },
+          ],
+        ],
+      });
+      expect(result).toEqual({
+        [SemanticConventions.LLM_OUTPUT_MESSAGES]: [
+          {
+            [SemanticConventions.MESSAGE_ROLE]: "assistant",
+            [SemanticConventions.MESSAGE_CONTENT]: "",
+            [SemanticConventions.MESSAGE_TOOL_CALLS]: [
+              {
+                [SemanticConventions.TOOL_CALL_ID]: "toolu_bigint",
+                [SemanticConventions.TOOL_CALL_FUNCTION_NAME]: "get_weather",
+              },
+            ],
+          },
+        ],
+      });
+      expect(diagSpy).toHaveBeenCalled();
+      diagSpy.mockRestore();
+    });
     it("should parse add function call information", () => {
       const result = safelyFormatInputMessages({
         messages: [

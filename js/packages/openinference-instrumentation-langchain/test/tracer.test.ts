@@ -3,6 +3,9 @@ import { createRetrievalChain } from "@langchain/classic/chains/retrieval";
 import { RecursiveCharacterTextSplitter } from "@langchain/classic/text_splitter";
 import { MemoryVectorStore } from "@langchain/classic/vectorstores/memory";
 import * as CallbackManager from "@langchain/core/callbacks/manager";
+import { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import { AIMessage, AIMessageChunk, HumanMessage, ToolMessage } from "@langchain/core/messages";
+import { ChatGenerationChunk } from "@langchain/core/outputs";
 import { ChatPromptTemplate } from "@langchain/core/prompts";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
 import { ChatOpenAI, OpenAIEmbeddings } from "@langchain/openai";
@@ -100,6 +103,14 @@ const {
   OUTPUT_MIME_TYPE,
   MESSAGE_ROLE,
   MESSAGE_CONTENT,
+  MESSAGE_CONTENTS,
+  MESSAGE_CONTENT_TYPE,
+  MESSAGE_CONTENT_TEXT,
+  MESSAGE_TOOL_CALL_ID,
+  MESSAGE_TOOL_CALLS,
+  TOOL_CALL_ID,
+  TOOL_CALL_FUNCTION_NAME,
+  TOOL_CALL_FUNCTION_ARGUMENTS_JSON,
   DOCUMENT_CONTENT,
   DOCUMENT_METADATA,
   OPENINFERENCE_SPAN_KIND,
@@ -207,6 +218,337 @@ describe("LangChainInstrumentation", () => {
     );
     expect(llmSpan).toBeDefined();
     expect(llmSpan?.attributes[LLM_MODEL_NAME]).toBe("gemini-2.5-flash");
+  });
+
+  it("should record standard tool calls and tool_call_id for Anthropic-shaped messages", async () => {
+    /** Chat model returning the `@langchain/anthropic` tool-call message shape. */
+    class AnthropicLikeChatModel extends BaseChatModel {
+      /** Returns the fake model identifier. */
+      _llmType() {
+        return "anthropic-like";
+      }
+
+      /** Produces an `AIMessage` whose tool call exists only in `tool_calls`. */
+      async _generate() {
+        const outputMessage = new AIMessage({
+          content: [
+            {
+              type: "tool_use",
+              id: "toolu_2",
+              name: "get_weather",
+              input: { city: "Paris" },
+            },
+          ],
+          tool_calls: [
+            {
+              id: "toolu_2",
+              name: "get_weather",
+              args: { city: "Paris" },
+              type: "tool_call",
+            },
+          ],
+        });
+        return { generations: [{ text: "", message: outputMessage }] };
+      }
+    }
+
+    await new AnthropicLikeChatModel({}).invoke([
+      new HumanMessage("What is the weather in Rome and Paris?"),
+      new AIMessage({
+        content: "",
+        tool_calls: [
+          {
+            id: "toolu_1",
+            name: "get_weather",
+            args: { city: "Rome" },
+            type: "tool_call",
+          },
+        ],
+      }),
+      new ToolMessage({ content: "sunny", tool_call_id: "toolu_1" }),
+    ]);
+
+    const spans = memoryExporter.getFinishedSpans();
+    const llmSpan = spans.find(
+      (span) => span.attributes[OPENINFERENCE_SPAN_KIND] === OpenInferenceSpanKind.LLM,
+    );
+    expect(llmSpan).toBeDefined();
+    expect(llmSpan?.attributes).toMatchObject({
+      [`${LLM_INPUT_MESSAGES}.0.${MESSAGE_ROLE}`]: "user",
+      [`${LLM_INPUT_MESSAGES}.0.${MESSAGE_CONTENT}`]: "What is the weather in Rome and Paris?",
+      [`${LLM_INPUT_MESSAGES}.1.${MESSAGE_ROLE}`]: "assistant",
+      [`${LLM_INPUT_MESSAGES}.1.${MESSAGE_CONTENT}`]: "",
+      [`${LLM_INPUT_MESSAGES}.1.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_ID}`]: "toolu_1",
+      [`${LLM_INPUT_MESSAGES}.1.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_FUNCTION_NAME}`]: "get_weather",
+      [`${LLM_INPUT_MESSAGES}.1.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_FUNCTION_ARGUMENTS_JSON}`]:
+        '{"city":"Rome"}',
+      [`${LLM_INPUT_MESSAGES}.2.${MESSAGE_ROLE}`]: "tool",
+      [`${LLM_INPUT_MESSAGES}.2.${MESSAGE_CONTENT}`]: "sunny",
+      [`${LLM_INPUT_MESSAGES}.2.${MESSAGE_TOOL_CALL_ID}`]: "toolu_1",
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_ROLE}`]: "assistant",
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_ID}`]: "toolu_2",
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_FUNCTION_NAME}`]:
+        "get_weather",
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_FUNCTION_ARGUMENTS_JSON}`]:
+        '{"city":"Paris"}',
+    });
+  });
+
+  it("should record standard tool calls for Bedrock Converse-shaped invoke and stream responses", async () => {
+    /** Chat model returning the `@langchain/aws` `ChatBedrockConverse` tool-call shape. */
+    class BedrockConverseLikeChatModel extends BaseChatModel {
+      /** Returns the fake model identifier. */
+      _llmType() {
+        return "bedrock-converse-like";
+      }
+
+      /** Produces an `AIMessage` with text and `tool_use` content blocks plus standard `tool_calls`. */
+      async _generate() {
+        const outputMessage = new AIMessage({
+          content: [
+            { type: "text", text: "Checking weather in London." },
+            {
+              type: "tool_use",
+              id: "tooluse_bedrock_1",
+              name: "get_weather",
+              input: { city: "London" },
+            },
+          ],
+          tool_calls: [
+            {
+              id: "tooluse_bedrock_1",
+              name: "get_weather",
+              args: { city: "London" },
+              type: "tool_call",
+            },
+          ],
+        });
+        return { generations: [{ text: "", message: outputMessage }] };
+      }
+
+      /** Streams `AIMessageChunk` tool call chunks that LangChain merges into standard `tool_calls`. */
+      async *_streamResponseChunks() {
+        yield new ChatGenerationChunk({
+          text: "",
+          message: new AIMessageChunk({
+            content: "",
+            tool_call_chunks: [
+              {
+                id: "tooluse_bedrock_stream_1",
+                name: "get_weather",
+                args: '{"city":',
+                index: 0,
+                type: "tool_call_chunk",
+              },
+            ],
+          }),
+        });
+        yield new ChatGenerationChunk({
+          text: "",
+          message: new AIMessageChunk({
+            content: "",
+            tool_call_chunks: [
+              {
+                args: '"Berlin"}',
+                index: 0,
+                type: "tool_call_chunk",
+              },
+            ],
+          }),
+        });
+      }
+    }
+
+    const bedrockModel = new BedrockConverseLikeChatModel({});
+    await bedrockModel.invoke([new HumanMessage("Weather in London?")]);
+
+    const invokeSpan = memoryExporter
+      .getFinishedSpans()
+      .find((span) => span.attributes[OPENINFERENCE_SPAN_KIND] === OpenInferenceSpanKind.LLM);
+    expect(invokeSpan).toBeDefined();
+    expect(invokeSpan?.attributes).toMatchObject({
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_ROLE}`]: "assistant",
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_CONTENTS}.0.${MESSAGE_CONTENT_TYPE}`]: "text",
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_CONTENTS}.0.${MESSAGE_CONTENT_TEXT}`]:
+        "Checking weather in London.",
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_ID}`]: "tooluse_bedrock_1",
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_FUNCTION_NAME}`]:
+        "get_weather",
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_FUNCTION_ARGUMENTS_JSON}`]:
+        '{"city":"London"}',
+    });
+
+    memoryExporter.reset();
+    const stream = await bedrockModel.stream([new HumanMessage("Weather in Berlin?")]);
+    for await (const _chunk of stream) {
+      // Consume stream so the tracer ends the LLM span.
+    }
+
+    const streamSpan = memoryExporter
+      .getFinishedSpans()
+      .find((span) => span.attributes[OPENINFERENCE_SPAN_KIND] === OpenInferenceSpanKind.LLM);
+    expect(streamSpan).toBeDefined();
+    expect(streamSpan?.attributes).toMatchObject({
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_ROLE}`]: "assistant",
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_ID}`]:
+        "tooluse_bedrock_stream_1",
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_FUNCTION_NAME}`]:
+        "get_weather",
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_FUNCTION_ARGUMENTS_JSON}`]:
+        '{"city":"Berlin"}',
+    });
+  });
+
+  it("should record parallel standard tool calls for Google Generative AI-shaped messages", async () => {
+    /** Chat model returning the `@langchain/google-genai` tool-call message shape. */
+    class GoogleGenAILikeChatModel extends BaseChatModel {
+      /** Returns the fake model identifier. */
+      _llmType() {
+        return "google-genai-like";
+      }
+
+      /** Produces an `AIMessage` with parallel tool calls (including one without an `id`). */
+      async _generate() {
+        const outputMessage = new AIMessage({
+          content: "",
+          tool_calls: [
+            {
+              id: "call_gemini_1",
+              name: "get_weather",
+              args: { city: "Tokyo" },
+              type: "tool_call",
+            },
+            {
+              name: "get_current_time",
+              args: {},
+              type: "tool_call",
+            },
+          ],
+        });
+        return { generations: [{ text: "", message: outputMessage }] };
+      }
+    }
+
+    await new GoogleGenAILikeChatModel({}).invoke([new HumanMessage("Weather and time in Tokyo?")]);
+
+    const llmSpan = memoryExporter
+      .getFinishedSpans()
+      .find((span) => span.attributes[OPENINFERENCE_SPAN_KIND] === OpenInferenceSpanKind.LLM);
+    expect(llmSpan).toBeDefined();
+    expect(llmSpan?.attributes).toMatchObject({
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_ROLE}`]: "assistant",
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_ID}`]: "call_gemini_1",
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_FUNCTION_NAME}`]:
+        "get_weather",
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_FUNCTION_ARGUMENTS_JSON}`]:
+        '{"city":"Tokyo"}',
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_TOOL_CALLS}.1.${TOOL_CALL_FUNCTION_NAME}`]:
+        "get_current_time",
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_TOOL_CALLS}.1.${TOOL_CALL_FUNCTION_ARGUMENTS_JSON}`]:
+        "{}",
+    });
+    expect(
+      llmSpan?.attributes[`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_TOOL_CALLS}.1.${TOOL_CALL_ID}`],
+    ).toBeUndefined();
+  });
+
+  it("should record tool_call.id and tool_call_id for ChatOpenAI without duplicating tool calls", async () => {
+    server.use(
+      http.post("https://api.openai.com/v1/chat/completions", () => {
+        return HttpResponse.json({
+          id: "chatcmpl-tool-calls",
+          object: "chat.completion",
+          created: 1712910548,
+          model: "gpt-4o-mini",
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  {
+                    id: "call_openai_out_1",
+                    type: "function",
+                    function: {
+                      name: "get_weather",
+                      arguments: '{"city":"Paris"}',
+                    },
+                  },
+                ],
+              },
+              logprobs: null,
+              finish_reason: "tool_calls",
+            },
+          ],
+          usage: {
+            prompt_tokens: 20,
+            completion_tokens: 10,
+            total_tokens: 30,
+          },
+        });
+      }),
+    );
+
+    const chatModel = new ChatOpenAI({
+      apiKey: "test-api-key",
+      modelName: "gpt-4o-mini",
+    });
+
+    await chatModel.invoke([
+      new HumanMessage("What is the weather in Rome and Paris?"),
+      new AIMessage({
+        content: "",
+        additional_kwargs: {
+          tool_calls: [
+            {
+              id: "call_openai_in_1",
+              type: "function",
+              function: {
+                name: "get_weather",
+                arguments: '{"city":"Rome"}',
+              },
+            },
+          ],
+        },
+        tool_calls: [
+          {
+            id: "call_openai_in_1",
+            name: "get_weather",
+            args: { city: "Rome" },
+            type: "tool_call",
+          },
+        ],
+      }),
+      new ToolMessage({ content: "sunny", tool_call_id: "call_openai_in_1" }),
+    ]);
+
+    const llmSpan = memoryExporter
+      .getFinishedSpans()
+      .find((span) => span.attributes[OPENINFERENCE_SPAN_KIND] === OpenInferenceSpanKind.LLM);
+    expect(llmSpan).toBeDefined();
+    expect(llmSpan?.attributes).toMatchObject({
+      [`${LLM_INPUT_MESSAGES}.1.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_ID}`]: "call_openai_in_1",
+      [`${LLM_INPUT_MESSAGES}.1.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_FUNCTION_NAME}`]: "get_weather",
+      [`${LLM_INPUT_MESSAGES}.1.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_FUNCTION_ARGUMENTS_JSON}`]:
+        '{"city":"Rome"}',
+      [`${LLM_INPUT_MESSAGES}.2.${MESSAGE_TOOL_CALL_ID}`]: "call_openai_in_1",
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_ID}`]: "call_openai_out_1",
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_FUNCTION_NAME}`]:
+        "get_weather",
+      [`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_FUNCTION_ARGUMENTS_JSON}`]:
+        '{"city":"Paris"}',
+    });
+    expect(
+      llmSpan?.attributes[
+        `${LLM_INPUT_MESSAGES}.1.${MESSAGE_TOOL_CALLS}.1.${TOOL_CALL_FUNCTION_NAME}`
+      ],
+    ).toBeUndefined();
+    expect(
+      llmSpan?.attributes[
+        `${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_TOOL_CALLS}.1.${TOOL_CALL_FUNCTION_NAME}`
+      ],
+    ).toBeUndefined();
   });
 
   const testDocuments = ["dogs are cute", "rainbows are colorful", "water is wet"];
@@ -807,6 +1149,64 @@ describe("LangChainInstrumentation with TraceConfigOptions", () => {
     expect(span.attributes["output.mime_type"]).toBe("application/json");
     // Output value is unstable, so we don't check it
     expect(span.attributes["session.id"]).toBe("session-id");
+  });
+
+  it("should hide input tool calls and tool_call_id when hideInputs is enabled", async () => {
+    /** Chat model returning a standard tool call while inputs are redacted by TraceConfig. */
+    class StandardToolCallChatModel extends BaseChatModel {
+      /** Returns the fake model identifier. */
+      _llmType() {
+        return "standard-tool-call";
+      }
+
+      /** Produces an `AIMessage` with a standard tool call. */
+      async _generate() {
+        return {
+          generations: [
+            {
+              text: "",
+              message: new AIMessage({
+                content: "",
+                tool_calls: [
+                  {
+                    id: "toolu_out",
+                    name: "get_weather",
+                    args: { city: "Paris" },
+                    type: "tool_call",
+                  },
+                ],
+              }),
+            },
+          ],
+        };
+      }
+    }
+
+    await new StandardToolCallChatModel({}).invoke([
+      new AIMessage({
+        content: "",
+        tool_calls: [
+          {
+            id: "toolu_in",
+            name: "get_weather",
+            args: { city: "Rome" },
+            type: "tool_call",
+          },
+        ],
+      }),
+      new ToolMessage({ content: "sunny", tool_call_id: "toolu_in" }),
+    ]);
+
+    const spans = memoryExporter.getFinishedSpans();
+    expect(spans).toHaveLength(1);
+    const spanAttributes = spans[0].attributes;
+    expect(
+      spanAttributes[`${LLM_INPUT_MESSAGES}.0.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_ID}`],
+    ).toBeUndefined();
+    expect(spanAttributes[`${LLM_INPUT_MESSAGES}.1.${MESSAGE_TOOL_CALL_ID}`]).toBeUndefined();
+    expect(spanAttributes[`${LLM_OUTPUT_MESSAGES}.0.${MESSAGE_TOOL_CALLS}.0.${TOOL_CALL_ID}`]).toBe(
+      "toolu_out",
+    );
   });
 });
 
