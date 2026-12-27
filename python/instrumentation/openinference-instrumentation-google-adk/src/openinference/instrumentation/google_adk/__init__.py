@@ -21,6 +21,7 @@ from openinference.instrumentation import (
     get_output_attributes,
     safe_json_dumps,
 )
+from openinference.instrumentation.google_adk._trace_config import with_adk_masking
 from openinference.instrumentation.google_adk.version import __version__
 from openinference.semconv.trace import (
     OpenInferenceMimeTypeValues,
@@ -55,6 +56,8 @@ class GoogleADKInstrumentor(BaseInstrumentor):  # type: ignore
             config = TraceConfig()
         else:
             assert isinstance(config, TraceConfig)
+        # ADK writes its own copy of the content onto the spans this tracer starts.
+        config = with_adk_masking(config)
 
         self._tracer = cast(
             Tracer,
