@@ -875,10 +875,10 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
                 requestFormat: body.output_format,
               }),
             );
-            endImagesSpanWithoutResult({
+            endSpanWithoutResult({
               promise: wrappedPromise,
               span,
-              getUploadAttributes,
+              getFinalAttributes: getUploadAttributes,
               recordError,
             });
             return context.bind(execContext, wrappedPromise);
@@ -924,10 +924,10 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
                 requestFormat: body.output_format,
               }),
             );
-            endImagesSpanWithoutResult({
+            endSpanWithoutResult({
               promise: wrappedPromise,
               span,
-              getUploadAttributes,
+              getFinalAttributes: getUploadAttributes,
               recordError,
             });
             return context.bind(execContext, wrappedPromise);
@@ -972,10 +972,10 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
                 requestFormat: "png",
               }),
             );
-            endImagesSpanWithoutResult({
+            endSpanWithoutResult({
               promise: wrappedPromise,
               span,
-              getUploadAttributes,
+              getFinalAttributes: getUploadAttributes,
               recordError,
             });
             return context.bind(execContext, wrappedPromise);
@@ -1140,26 +1140,26 @@ function recordImagesResult<T extends ImagesResult>({
 }
 
 /**
- * Ends an Images span when its APIPromise finishes without a result to record, which happens when
- * the caller only asks for the raw response, or when the response body fails to parse.
+ * Ends a span when its APIPromise finishes without a result to record, which happens when the
+ * caller only asks for the raw response, or when the response body fails to parse.
  *
  * This watches the promise's own methods because parsing the body from here would consume it
  * before the caller reads it.
  *
  * @param params.promise - The promise returned to the caller
  * @param params.span - The span to end
- * @param params.getUploadAttributes - Gets the input attributes read so far
+ * @param params.getFinalAttributes - Gets attributes to set just before the span ends
  * @param params.recordError - Records an error on the span and ends it
  */
-function endImagesSpanWithoutResult({
+function endSpanWithoutResult({
   promise,
   span,
-  getUploadAttributes,
+  getFinalAttributes,
   recordError,
 }: {
   promise: unknown;
   span: Span;
-  getUploadAttributes: () => Attributes;
+  getFinalAttributes?: () => Attributes;
   recordError: (error: unknown) => void;
 }): void {
   if (!isAPIPromise<unknown>(promise)) return;
@@ -1182,7 +1182,7 @@ function endImagesSpanWithoutResult({
       () => {
         // withResponse() also parses, which records the result and ends the span.
         if (isParsing || !span.isRecording()) return;
-        span.setAttributes(getUploadAttributes());
+        if (getFinalAttributes) span.setAttributes(getFinalAttributes());
         span.setStatus({ code: SpanStatusCode.OK });
         span.end();
       },
