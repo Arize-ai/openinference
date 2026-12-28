@@ -199,12 +199,12 @@ public class ChatMessageAttributeUtils {
                 }
                 case AI -> {
                     messageMap.put("role", "assistant");
-                    if (message instanceof AiMessage aiMessage && Objects.nonNull(aiMessage.text())) {
-                        messageMap.put("content", aiMessage.text());
-                        if (Objects.nonNull(aiMessage.toolExecutionRequests())
-                                && !aiMessage.toolExecutionRequests().isEmpty()) {
+                    if (message instanceof AiMessage aiMessage) {
+                        if (Objects.nonNull(aiMessage.text())) {
+                            messageMap.put("content", aiMessage.text());
+                        }
+                        if (aiMessage.hasToolExecutionRequests()) {
                             List<Map<String, Object>> toolCalls = aiMessage.toolExecutionRequests().stream()
-                                    .filter(t -> t.id() != null && t.name() != null && t.arguments() != null)
                                     .map(t -> {
                                         Map<String, Object> function = new LinkedHashMap<>();
                                         function.put("arguments", t.arguments());
@@ -216,11 +216,7 @@ public class ChatMessageAttributeUtils {
                                         return toolCall;
                                     })
                                     .collect(Collectors.toList());
-                            if (!toolCalls.isEmpty()) {
-                                Map<String, Object> content = new LinkedHashMap<>();
-                                content.put("tool_calls", toolCalls);
-                                messageMap.put("content", content);
-                            }
+                            messageMap.put("tool_calls", toolCalls);
                         }
                     }
                 }
