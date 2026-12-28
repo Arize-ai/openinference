@@ -643,6 +643,77 @@ describe("formatMessages", () => {
       expect(diagSpy).toHaveBeenCalled();
       diagSpy.mockRestore();
     });
+
+    it("should fall back to standard tool_calls when additional_kwargs.tool_calls is only partially parseable", () => {
+      const result = safelyFormatOutputMessages({
+        generations: [
+          [
+            {
+              message: getLangchainMessage({
+                lc_id: ["langchain_core", "messages", "AIMessage"],
+                lc_kwargs: {
+                  content: "",
+                  additional_kwargs: {
+                    tool_calls: [
+                      {
+                        id: "call_fn_1",
+                        type: "function",
+                        function: {
+                          name: "get_weather",
+                          arguments: '{"city":"Paris"}',
+                        },
+                      },
+                      {
+                        id: "call_custom_1",
+                        type: "custom",
+                        custom: {
+                          name: "sql_exec",
+                          input: "SELECT 1",
+                        },
+                      },
+                    ],
+                  },
+                  tool_calls: [
+                    {
+                      id: "call_fn_1",
+                      name: "get_weather",
+                      args: { city: "Paris" },
+                      type: "tool_call",
+                    },
+                    {
+                      id: "call_custom_1",
+                      name: "sql_exec",
+                      args: { input: "SELECT 1" },
+                      type: "tool_call",
+                    },
+                  ],
+                },
+              }),
+            },
+          ],
+        ],
+      });
+      expect(result).toEqual({
+        [SemanticConventions.LLM_OUTPUT_MESSAGES]: [
+          {
+            [SemanticConventions.MESSAGE_ROLE]: "assistant",
+            [SemanticConventions.MESSAGE_CONTENT]: "",
+            [SemanticConventions.MESSAGE_TOOL_CALLS]: [
+              {
+                [SemanticConventions.TOOL_CALL_ID]: "call_fn_1",
+                [SemanticConventions.TOOL_CALL_FUNCTION_NAME]: "get_weather",
+                [SemanticConventions.TOOL_CALL_FUNCTION_ARGUMENTS_JSON]: '{"city":"Paris"}',
+              },
+              {
+                [SemanticConventions.TOOL_CALL_ID]: "call_custom_1",
+                [SemanticConventions.TOOL_CALL_FUNCTION_NAME]: "sql_exec",
+                [SemanticConventions.TOOL_CALL_FUNCTION_ARGUMENTS_JSON]: '{"input":"SELECT 1"}',
+              },
+            ],
+          },
+        ],
+      });
+    });
     it("should parse add function call information", () => {
       const result = safelyFormatInputMessages({
         messages: [

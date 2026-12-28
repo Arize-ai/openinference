@@ -385,9 +385,10 @@ function getToolCallDataFromMessage({
   messageKwargs: Record<string, unknown>;
 }): LLMMessageToolCalls {
   const additionalKwargs = messageKwargs.additional_kwargs;
+  let rawToolCalls: LLMMessageToolCall[] = [];
   if (isObject(additionalKwargs) && isNonEmptyArray(additionalKwargs.tool_calls)) {
-    const rawToolCalls = additionalKwargs.tool_calls.map(parseRawToolCall).filter(isPresent);
-    if (rawToolCalls.length > 0) {
+    rawToolCalls = additionalKwargs.tool_calls.map(parseRawToolCall).filter(isPresent);
+    if (rawToolCalls.length > 0 && rawToolCalls.length === additionalKwargs.tool_calls.length) {
       return {
         [SemanticConventions.MESSAGE_TOOL_CALLS]: rawToolCalls,
       };
@@ -397,16 +398,21 @@ function getToolCallDataFromMessage({
   const standardToolCalls = isNonEmptyArray(messageKwargs.tool_calls)
     ? messageKwargs.tool_calls
     : messageData.tool_calls;
-  if (!isNonEmptyArray(standardToolCalls)) {
-    return {};
+  if (isNonEmptyArray(standardToolCalls)) {
+    const formattedToolCalls = standardToolCalls.map(parseStandardToolCall).filter(isPresent);
+    if (formattedToolCalls.length > 0) {
+      return {
+        [SemanticConventions.MESSAGE_TOOL_CALLS]: formattedToolCalls,
+      };
+    }
   }
-  const formattedToolCalls = standardToolCalls.map(parseStandardToolCall).filter(isPresent);
-  if (formattedToolCalls.length === 0) {
-    return {};
+
+  if (rawToolCalls.length > 0) {
+    return {
+      [SemanticConventions.MESSAGE_TOOL_CALLS]: rawToolCalls,
+    };
   }
-  return {
-    [SemanticConventions.MESSAGE_TOOL_CALLS]: formattedToolCalls,
-  };
+  return {};
 }
 
 /**
