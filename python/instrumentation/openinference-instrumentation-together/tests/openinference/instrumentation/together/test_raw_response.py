@@ -22,7 +22,7 @@ COMPLETION: Dict[str, Any] = {
             "message": {"role": "assistant", "content": "Paris."},
         }
     ],
-    "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12},
+    "usage": {"prompt_tokens": 10, "cached_tokens": 6, "completion_tokens": 2, "total_tokens": 12},
 }
 
 CHUNK: Dict[str, Any] = {
@@ -53,6 +53,7 @@ def _assert_completion_attributes(exporter: InMemorySpanExporter) -> None:
     assert span.status.status_code == StatusCode.OK
     assert attributes[SpanAttributes.LLM_MODEL_NAME] == "llama-3.3-70b-versatile"
     assert attributes[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 10
+    assert attributes[SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] == 6
     assert attributes[SpanAttributes.LLM_TOKEN_COUNT_COMPLETION] == 2
     assert attributes[SpanAttributes.LLM_TOKEN_COUNT_TOTAL] == 12
     output = f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0"

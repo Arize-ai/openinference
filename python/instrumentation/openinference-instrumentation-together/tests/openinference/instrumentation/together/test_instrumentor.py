@@ -170,6 +170,7 @@ def test_chat_stream(in_memory_span_exporter: InMemorySpanExporter) -> None:
     assert attrs[SpanAttributes.LLM_PROVIDER] == OpenInferenceLLMProviderValues.TOGETHER.value
     assert attrs[SpanAttributes.LLM_MODEL_NAME] == _MODEL
     assert attrs[SpanAttributes.LLM_FINISH_REASON] == "stop"
+    assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] == 0
     assert attrs[SpanAttributes.OUTPUT_VALUE] == content
     assert (
         attrs[f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_ROLE}"]
