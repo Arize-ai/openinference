@@ -7,7 +7,7 @@
 ```bash
 # requires Python 3.10+
 cd python
-pip install tox-uv==1.11.2
+pip install tox-uv
 pip install -r dev-requirements.txt
 tox run -e add_symlinks  # required before any imports work
 pip install -e openinference-instrumentation

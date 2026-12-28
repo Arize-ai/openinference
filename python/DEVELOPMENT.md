@@ -26,7 +26,7 @@
 
 This project uses [ruff](https://github.com/astral-sh/ruff) for formatting and linting, [mypy](https://github.com/python/mypy) for type checking, and [tox](https://github.com/tox-dev/tox) for automation. To start, install `tox-uv`:
 ```console
-pip install tox-uv==1.11.2
+pip install tox-uv
 ```
 
 From the root of the repository install development dependencies:
