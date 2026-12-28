@@ -1,8 +1,7 @@
 name: Factory Review
 
 # Reviews new PRs when they are ready, and PRs a maintainer labels `factory-review` or
-# dispatches by number, in the factory sandbox. It covers fork PRs, which Claude Code Review
-# skips because `pull_request` gets no secrets for a fork.
+# dispatches by number, in the factory sandbox, including fork PRs.
 on:
   # zizmor: ignore[dangerous-triggers] The job checks out only the base branch and runs
   # review.py from it. The PR's code runs in the Managed Agents sandbox with read-only
@@ -20,9 +19,9 @@ permissions:
 
 jobs:
   review:
-    # Automatic reviews skip bot PRs: Dependabot's runs get no secrets, and the factory's own,
-    # release and canary PRs come from this repo, where Claude Code Review covers them. A
-    # `factory-review` label still reviews any PR.
+    # Automatic reviews skip bot PRs: Dependabot's runs get no secrets, the factory's own PRs
+    # pass its language reviewers before they open, and release and canary PRs are generated.
+    # A `factory-review` label still reviews any PR.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.event.label.name == 'factory-review' ||

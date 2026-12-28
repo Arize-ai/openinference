@@ -21,7 +21,6 @@ tools:
       - {name: update_issue_comment, enabled: true, permission_policy: {type: always_allow}}
       - {name: create_pull_request, enabled: true, permission_policy: {type: always_allow}}
       - {name: update_pull_request, enabled: true, permission_policy: {type: always_allow}}
-      - {name: add_reply_to_pull_request_comment, enabled: true, permission_policy: {type: always_allow}}
 multiagent:
   type: multiagent_20261001
   subagents:
@@ -56,7 +55,7 @@ The factory doesn't take Java (`java/`), Go (`go/`) or spec (`spec/`) issues yet
    Then confirm each added test still fails on `main` for the reason the issue reports: stash the non-test changes (`git stash push -u -- <non-test paths>`), run the tests, and check the failure is the issue's symptom, not a crash, a type error or a missing attribute; then `git stash pop`. If it fails for another reason, fix the test before you commit it.
 5. **Review.** Send the changed paths and a one-paragraph summary of the fix to the reviewer for each language the diff touches, in parallel. Verify each finding against the code before acting on it, fix the real ones, and send the fixes back to the reviewer that raised them. Stop after two rounds, then quote each reviewer's final report, findings and risk line, verbatim in your own message so the transcript shows it. List a blocking finding you still dispute in the PR body; drop disputed non-blocking ones.
 6. **Ship.** Commit on branch `factory/issue-<number>` with a conventional-commit message scoped to the package's short name, prefixed `js-` for a TypeScript package that shares its name with a Python one (`fix(openai): ...`, `fix(js-openai): ...`, `fix(vercel): ...`), push it, and open a **draft** PR against `main` with `create_pull_request`, titled like the commit. Start the body with `resolves #<number>`, and give it a Verified line naming the commands you ran and their results and a Not verified line naming what the sandbox couldn't run. If the fix changes the spans a package emits, the Not verified line also names the trace output a reviewer should check, since CONTRIBUTING asks for it and the sandbox can't produce it. Then post the assessment in `factory/assessment.md` on the PR, using the reviewers' risk lines, and end your turn.
-7. **CI and review.** The dispatcher watches CI and the automated code review and sends you failures and findings. Fix CI failures on the same branch. Verify each review finding against the code: fix the real ones, and answer the rest in their thread with `add_reply_to_pull_request_comment`, saying why they don't apply. Push, update the PR body's Verified line with `update_pull_request`, edit the assessment comment with `update_issue_comment` if its evidence or risk changed, and end your turn.
+7. **CI.** The dispatcher watches required CI and sends you its failures. Fix them on the same branch. Push, update the PR body's Verified line with `update_pull_request`, edit the assessment comment with `update_issue_comment` if its evidence or risk changed, and end your turn.
 
 ## Rules
 
