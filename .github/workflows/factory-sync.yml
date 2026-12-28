@@ -11,6 +11,13 @@ on:
     paths: [factory/**]
   # Applies main by hand, e.g. after deleting factory-state to switch workspaces.
   workflow_dispatch:
+    inputs:
+      force:
+        description: >-
+          Overwrite resources that changed outside this config (ant apply --force).
+          Check the live resource first: the edit it carries is lost.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -102,7 +109,9 @@ jobs:
       - name: Apply
         env:
           ANTHROPIC_API_KEY: ${{ secrets.FACTORY_ANTHROPIC_API_KEY }}
-        run: ant apply --yes .
+          # Only '--force' or empty: a dispatch asked to overwrite drifted resources.
+          FORCE_FLAG: ${{ github.event_name == 'workflow_dispatch' && inputs.force && '--force' || '' }}
+        run: ant apply --yes $FORCE_FLAG .
       # Push even when apply failed partway: a partial apply still records what it created,
       # and a lock file that loses those IDs makes the next apply create duplicates.
       - name: Push claude-lock.json
