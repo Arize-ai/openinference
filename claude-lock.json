@@ -9,9 +9,9 @@
     "./agents/bug-fixer.md": {
       "kind": "agent",
       "id": "agent_01NkFvouKXmdoiDJEycizTrs",
-      "version": "2",
-      "hash": "7cbaa9dde5116d9c3305a8de80a71cce",
-      "remote_hash": "50729a21f895476a778fb202a4aea454"
+      "version": "3",
+      "hash": "5bfefd2718a0cd3c17a0a03324e5fafa",
+      "remote_hash": "39ab760e718f557a7b86c0d5c4b58453"
     },
     "./agents/bug-reproducer.md": {
       "kind": "agent",
