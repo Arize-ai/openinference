@@ -1,3 +1,4 @@
+import logging
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterator, cast
 
 import pytest
@@ -12,6 +13,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from openinference.instrumentation.agno._runs_wrapper import _RunWrapper
+from openinference.semconv.trace import SpanAttributes
 
 
 @pytest.fixture
@@ -119,3 +121,61 @@ def test_failed_child_does_not_change_successful_run_status(
     spans = {span.name: span for span in exporter.get_finished_spans()}
     assert spans["failed-attempt"].status.status_code == trace_api.StatusCode.ERROR
     assert spans["Probe.run"].status.status_code == trace_api.StatusCode.OK
+
+
+def test_numeric_run_ids(
+    wrapper_and_exporter: tuple[_RunWrapper, InMemorySpanExporter, TracerProvider],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    wrapper, exporter, _ = wrapper_and_exporter
+
+    def run(actor: Agent, user_id: int, session_id: int) -> RunOutput:
+        return RunOutput(run_id="run-1", content="result")
+
+    with caplog.at_level(logging.DEBUG, logger="openinference.instrumentation.agno.utils"):
+        wrapper.run(run, None, (Agent(name="Probe"),), {"user_id": 0, "session_id": 12345678})
+
+    (span,) = exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert attrs[SpanAttributes.USER_ID] == "0"
+    assert attrs[SpanAttributes.SESSION_ID] == "12345678"
+    assert "user_id" in caplog.text
+    assert "12345678" not in caplog.text
+
+
+@pytest.mark.parametrize("actor_type", ["agent", "team"])
+def test_instance_user_id_does_not_add_session(
+    wrapper_and_exporter: tuple[_RunWrapper, InMemorySpanExporter, TracerProvider],
+    actor_type: str,
+) -> None:
+    wrapper, exporter, _ = wrapper_and_exporter
+    actor = Agent(name="Probe") if actor_type == "agent" else Team(name="Probe", members=[])
+    setattr(actor, "user_id", 0)
+    setattr(actor, "session_id", "auto-generated")
+
+    def run(actor: Any) -> RunOutput:
+        return RunOutput(run_id="run-1", content="result")
+
+    wrapper.run(run, None, (actor,), {})
+    (span,) = exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert attrs[SpanAttributes.USER_ID] == "0"
+    assert SpanAttributes.SESSION_ID not in attrs
+
+
+def test_unprintable_id_does_not_break_run(
+    wrapper_and_exporter: tuple[_RunWrapper, InMemorySpanExporter, TracerProvider],
+) -> None:
+    wrapper, exporter, _ = wrapper_and_exporter
+
+    class BadId:
+        def __str__(self) -> str:
+            raise RuntimeError("cannot convert")
+
+    def run(actor: Agent, user_id: BadId) -> RunOutput:
+        return RunOutput(run_id="run-1", content="result")
+
+    result = wrapper.run(run, None, (Agent(name="Probe"),), {"user_id": BadId()})
+    assert result.content == "result"
+    (span,) = exporter.get_finished_spans()
+    assert SpanAttributes.USER_ID not in dict(span.attributes or {})

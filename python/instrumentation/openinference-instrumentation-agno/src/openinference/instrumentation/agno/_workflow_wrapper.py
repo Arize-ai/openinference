@@ -21,6 +21,8 @@ from openinference.instrumentation.agno.utils import (
     _bind_arguments,
     _flatten,
     _generate_node_id,
+    _normalize_id,
+    _run_arguments,
 )
 from openinference.semconv.trace import (
     OpenInferenceMimeTypeValues,
@@ -165,22 +167,6 @@ def _step_attributes(
             yield "agno.step.agent_name", instance.agent.name
 
 
-def _workflow_run_arguments(arguments: Mapping[str, Any]) -> Iterator[Tuple[str, AttributeValue]]:
-    """Extract user_id and session_id from workflow run arguments."""
-    user_id = arguments.get("user_id")
-    session_id = arguments.get("session_id")
-
-    # For agno v2: session_id might be in the session object
-    session = arguments.get("session")
-    if session and hasattr(session, "session_id"):
-        session_id = session.session_id
-
-    if session_id:
-        yield SESSION_ID, session_id
-    if user_id:
-        yield USER_ID, user_id
-
-
 class _WorkflowWrapper:
     def __init__(
         self, tracer: trace_api.Tracer, activation: SpanActivation = DEFAULT_ACTIVATION
@@ -219,7 +205,7 @@ class _WorkflowWrapper:
                         GRAPH_NODE_ID: node_id,
                         INPUT_VALUE: _get_input_from_args(arguments),
                         **dict(_workflow_attributes(instance)),
-                        **dict(_workflow_run_arguments(arguments)),
+                        **dict(_run_arguments(arguments)),
                         **dict(get_attributes_from_context()),
                     }
                 )
@@ -270,9 +256,9 @@ class _WorkflowWrapper:
             if run_id:
                 span.set_attribute("agno.run.id", run_id)
 
-            # Check instance user_id
-            if hasattr(instance, "user_id") and instance.user_id:
-                span.set_attribute(USER_ID, instance.user_id)
+            user_id = _normalize_id(getattr(instance, "user_id", None), "user_id")
+            if user_id is not None:
+                span.set_attribute(USER_ID, user_id)
 
             return result
 
@@ -337,9 +323,9 @@ class _WorkflowWrapper:
             if run_id:
                 span.set_attribute("agno.run.id", run_id)
 
-            # Capture user_id from instance if available
-            if instance and hasattr(instance, "user_id") and instance.user_id:
-                span.set_attribute(USER_ID, instance.user_id)
+            user_id = _normalize_id(getattr(instance, "user_id", None), "user_id")
+            if user_id is not None:
+                span.set_attribute(USER_ID, user_id)
 
         except (StopIteration, StopAsyncIteration):
             raise
@@ -387,7 +373,7 @@ class _WorkflowWrapper:
                         GRAPH_NODE_ID: node_id,
                         INPUT_VALUE: _get_input_from_args(arguments),
                         **dict(_workflow_attributes(instance)),
-                        **dict(_workflow_run_arguments(arguments)),
+                        **dict(_run_arguments(arguments)),
                         **dict(get_attributes_from_context()),
                     }
                 )
@@ -454,9 +440,9 @@ class _WorkflowWrapper:
                 if run_id:
                     span.set_attribute("agno.run.id", run_id)
 
-                # Capture user_id from instance if available
-                if hasattr(instance, "user_id") and instance.user_id:
-                    span.set_attribute(USER_ID, instance.user_id)
+                user_id = _normalize_id(getattr(instance, "user_id", None), "user_id")
+                if user_id is not None:
+                    span.set_attribute(USER_ID, user_id)
 
                 return response
 
@@ -526,9 +512,9 @@ class _WorkflowWrapper:
             if run_id:
                 span.set_attribute("agno.run.id", run_id)
 
-            # Capture user_id from instance if available
-            if instance and hasattr(instance, "user_id") and instance.user_id:
-                span.set_attribute(USER_ID, instance.user_id)
+            user_id = _normalize_id(getattr(instance, "user_id", None), "user_id")
+            if user_id is not None:
+                span.set_attribute(USER_ID, user_id)
 
         except (StopIteration, StopAsyncIteration):
             raise
@@ -580,8 +566,8 @@ class _WorkflowExecuteWrapper:
         if run_id:
             span.set_attribute("agno.run.id", run_id)
 
-        user_id = getattr(run_output, "user_id", None)
-        if user_id:
+        user_id = _normalize_id(getattr(run_output, "user_id", None), "user_id")
+        if user_id is not None:
             span.set_attribute(USER_ID, user_id)
 
     async def aexecute(
@@ -615,7 +601,7 @@ class _WorkflowExecuteWrapper:
                         GRAPH_NODE_ID: node_id,
                         INPUT_VALUE: _get_input_from_args(arguments),
                         **dict(_workflow_attributes(instance)),
-                        **dict(_workflow_run_arguments(arguments)),
+                        **dict(_run_arguments(arguments)),
                         **dict(get_attributes_from_context()),
                     }
                 )
@@ -698,7 +684,7 @@ class _WorkflowExecuteWrapper:
                         GRAPH_NODE_ID: node_id,
                         INPUT_VALUE: _get_input_from_args(arguments),
                         **dict(_workflow_attributes(instance)),
-                        **dict(_workflow_run_arguments(arguments)),
+                        **dict(_run_arguments(arguments)),
                         **dict(get_attributes_from_context()),
                     }
                 )
@@ -1346,7 +1332,6 @@ def _setup_arun_spanned_context(activation: SpanActivation) -> Any:
 # span attributes
 INPUT_MIME_TYPE = SpanAttributes.INPUT_MIME_TYPE
 INPUT_VALUE = SpanAttributes.INPUT_VALUE
-SESSION_ID = SpanAttributes.SESSION_ID
 OPENINFERENCE_SPAN_KIND = SpanAttributes.OPENINFERENCE_SPAN_KIND
 OUTPUT_MIME_TYPE = SpanAttributes.OUTPUT_MIME_TYPE
 OUTPUT_VALUE = SpanAttributes.OUTPUT_VALUE
