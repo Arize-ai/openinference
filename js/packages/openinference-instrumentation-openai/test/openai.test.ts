@@ -1550,6 +1550,86 @@ describe("OpenAIInstrumentation", () => {
       expect(await response.json()).toEqual(completion);
     });
   });
+
+  describe("create() without a parsed result", () => {
+    // A stub fetch, not a post mock: a vi.spyOn mock awaits the returned
+    // APIPromise to record its result, which would itself parse the body.
+    const createClient = (body: string) =>
+      new OpenAI({
+        apiKey: "fake-api-key",
+        fetch: async () => new Response(body, { headers: { "content-type": "application/json" } }),
+      });
+    const messages = [{ role: "user" as const, content: "hi" }];
+
+    const createCalls: Array<[string, (client: OpenAI) => APIPromise<unknown>]> = [
+      [
+        "OpenAI Chat Completions",
+        (client) => client.chat.completions.create({ model: "gpt-4o", messages }),
+      ],
+      [
+        "OpenAI Completions",
+        (client) => client.completions.create({ model: "gpt-3.5-turbo-instruct", prompt: "hi" }),
+      ],
+      [
+        "OpenAI Embeddings",
+        (client) => client.embeddings.create({ model: "text-embedding-3-small", input: "hi" }),
+      ],
+      ["OpenAI Responses", (client) => client.responses.create({ model: "gpt-4o", input: "hi" })],
+      [
+        "OpenAI Decisions",
+        (client) =>
+          client.decisions.create({
+            model: "gpt-4o",
+            input: "hi",
+            decisions: [],
+          } as unknown as Parameters<typeof client.decisions.create>[0]),
+      ],
+    ];
+
+    it.each(createCalls)("ends the %s span for callers of asResponse()", async (name, create) => {
+      const response = await create(createClient(`{"id":"1"}`)).asResponse();
+
+      expect(await response.json()).toEqual({ id: "1" });
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans.map((span) => span.name)).toEqual([name]);
+      expect(spans[0].status).toEqual({ code: SpanStatusCode.OK });
+    });
+
+    it.each(createCalls)("ends the %s span when the body is not JSON", async (name, create) => {
+      await expect(create(createClient("not json")).then((result) => result)).rejects.toThrow(
+        SyntaxError,
+      );
+
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans.map((span) => span.name)).toEqual([name]);
+      expect(spans[0].status.code).toBe(SpanStatusCode.ERROR);
+      expect(spans[0].events.map((event) => event.name)).toEqual(["exception"]);
+    });
+
+    it("records the result once for callers of withResponse()", async () => {
+      const completion = { id: "1", object: "chat.completion", model: "gpt-4o", choices: [] };
+      const { data } = await createClient(JSON.stringify(completion))
+        .chat.completions.create({ model: "gpt-4o", messages })
+        .withResponse();
+
+      expect(data).toEqual(completion);
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans.length).toBe(1);
+      expect(spans[0].attributes["output.value"]).toBe(JSON.stringify(completion));
+    });
+
+    it("returns the result to callers that await after asResponse()", async () => {
+      const completion = { id: "1", object: "chat.completion", model: "gpt-4o", choices: [] };
+      const request = createClient(JSON.stringify(completion)).chat.completions.create({
+        model: "gpt-4o",
+        messages,
+      });
+      await request.asResponse();
+
+      expect(await request).toEqual(completion);
+      expect(memoryExporter.getFinishedSpans().length).toBe(1);
+    });
+  });
 });
 
 describe("OpenAIInstrumentation with TraceConfig", () => {

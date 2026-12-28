@@ -461,6 +461,8 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
               | Stream<openai.Chat.Completions.ChatCompletionChunk>
               | openai.Chat.Completions.ChatCompletion,
           ) => {
+            // The span is already ended when the caller read the raw response first.
+            if (!span.isRecording()) return result;
             if (isChatCompletionResponse(result)) {
               // Record the results
               span.setAttributes({
@@ -488,6 +490,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
           };
           observeRejection(execPromise, recordError);
           const wrappedPromise = invokeMaybeAPIPromise(execPromise, wrappedPromiseThen);
+          endSpanWithoutResult({ promise: wrappedPromise, span, recordError });
           return context.bind(execContext, wrappedPromise);
         };
       },
@@ -533,6 +536,8 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
             },
           );
           const wrappedPromiseThen = (result: Completion | Stream<Completion>) => {
+            // The span is already ended when the caller read the raw response first.
+            if (!span.isRecording()) return result;
             if (isCompletionResponse(result)) {
               // Record the results
               span.setAttributes({
@@ -551,6 +556,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
           };
           observeRejection(execPromise, recordError);
           const wrappedPromise = invokeMaybeAPIPromise(execPromise, wrappedPromiseThen);
+          endSpanWithoutResult({ promise: wrappedPromise, span, recordError });
           return context.bind(execContext, wrappedPromise);
         };
       },
@@ -599,6 +605,8 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
             },
           );
           const wrappedPromiseThen = (result: CreateEmbeddingResponse) => {
+            // The span is already ended when the caller read the raw response first.
+            if (!span.isRecording()) return result;
             if (result) {
               // Record the results
               span.setAttributes({
@@ -613,6 +621,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
           };
           observeRejection(execPromise, recordError);
           const wrappedPromise = invokeMaybeAPIPromise(execPromise, wrappedPromiseThen);
+          endSpanWithoutResult({ promise: wrappedPromise, span, recordError });
           return context.bind(execContext, wrappedPromise);
         };
       },
@@ -663,6 +672,8 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
               },
             );
             const wrappedPromiseThen = (result: Stream<ResponseStreamEvent> | ResponseType) => {
+              // The span is already ended when the caller read the raw response first.
+              if (!span.isRecording()) return result;
               const recordSpan = (result?: ResponseType) => {
                 if (!result) {
                   span.setStatus({ code: SpanStatusCode.ERROR });
@@ -713,6 +724,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
             };
             observeRejection(execPromise, recordError);
             const wrappedPromise = invokeMaybeAPIPromise(execPromise, wrappedPromiseThen);
+            endSpanWithoutResult({ promise: wrappedPromise, span, recordError });
             return context.bind(execContext, wrappedPromise);
           };
         },
@@ -756,6 +768,8 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
               },
             );
             const wrappedPromiseThen = (result: Decision) => {
+              // The span is already ended when the caller read the raw response first.
+              if (!span.isRecording()) return result;
               span.setAttributes(
                 getDecisionsResponseAttributes({ response: result, requestModelName: body.model }),
               );
@@ -765,6 +779,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
             };
             observeRejection(execPromise, recordError);
             const wrappedPromise = invokeMaybeAPIPromise(execPromise, wrappedPromiseThen);
+            endSpanWithoutResult({ promise: wrappedPromise, span, recordError });
             return context.bind(execContext, wrappedPromise);
           };
         },
