@@ -13,6 +13,7 @@ from opentelemetry import trace as trace_api
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from packaging.version import Version
 
 from openinference.instrumentation.openlit import OpenInferenceSpanProcessor
 from openinference.semconv.trace import (
@@ -35,10 +36,13 @@ REASONING = SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING
 TOKEN_COUNTS = {
     value for name, value in vars(SpanAttributes).items() if name.startswith("LLM_TOKEN_COUNT_")
 }
-# openlit < 1.45 records default sampling parameters that the request didn't set, and
-# reports Anthropic's input_tokens, which leave out cache reads and writes.
-_OPENLIT_BEFORE_1_45 = tuple(int(part) for part in version("openlit").split(".")[:2]) < (1, 45)
-ANTHROPIC_CACHED_PROMPT = 50 if _OPENLIT_BEFORE_1_45 else 1200
+# openlit before 1.45.1 records default sampling parameters that the request didn't set,
+# and reports Anthropic's input_tokens, which leave out cache reads and writes.
+_OPENLIT_BEFORE_1_45_1 = Version(version("openlit")) < Version("1.45.1")
+ANTHROPIC_CACHED_PROMPT = 50 if _OPENLIT_BEFORE_1_45_1 else 1200
+# anthropic 2 traces its own calls through the global tracer provider. The processor
+# turns those spans into a second LLM span: #4955.
+SDK_SCOPES = {"com.anthropic.sdk.python"}
 
 
 @pytest.fixture(scope="module")
@@ -83,14 +87,14 @@ def _mock_http_client(sdk: Any, body: Dict[str, Any]) -> Any:
 
 
 def _openlit_span_attributes(exporter: InMemorySpanExporter) -> Dict[str, Any]:
-    """Returns the attributes of the one span openlit recorded. anthropic 2 also traces
-    its own calls through the global tracer provider, so spans from other
-    instrumentation are ignored."""
-    (span,) = [
-        span
-        for span in exporter.get_finished_spans()
-        if span.instrumentation_scope and span.instrumentation_scope.name.startswith("openlit")
+    """Returns the attributes of the one span openlit recorded. Any other span must come
+    from an SDK's own tracing, in SDK_SCOPES."""
+    spans = exporter.get_finished_spans()
+    scopes = [
+        span.instrumentation_scope.name if span.instrumentation_scope else "" for span in spans
     ]
+    (span,) = [span for span, scope in zip(spans, scopes) if scope.startswith("openlit")]
+    assert {scope for scope in scopes if not scope.startswith("openlit")} <= SDK_SCOPES, scopes
     return dict(cast(Mapping[str, Any], span.attributes))
 
 
@@ -233,12 +237,12 @@ JSON_ATTRIBUTES = {
 JSON = OpenInferenceMimeTypeValues.JSON.value
 OPENAI_PARAMETERS = {
     "model": "gpt-4o-mini",
-    **({"temperature": 1.0, "top_p": 1.0} if _OPENLIT_BEFORE_1_45 else {}),
+    **({"temperature": 1.0, "top_p": 1.0} if _OPENLIT_BEFORE_1_45_1 else {}),
 }
 ANTHROPIC_PARAMETERS = {
     "model": "claude-sonnet-4-5",
     "max_tokens": 100,
-    **({"temperature": 1.0, "top_p": 1.0, "top_k": 1.0} if _OPENLIT_BEFORE_1_45 else {}),
+    **({"temperature": 1.0, "top_p": 1.0, "top_k": 1.0} if _OPENLIT_BEFORE_1_45_1 else {}),
 }
 
 

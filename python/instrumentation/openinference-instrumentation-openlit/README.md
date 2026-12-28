@@ -89,7 +89,7 @@ The traces will be visible in the Phoenix UI at `http://localhost:6006`.
 
 ## Token counts
 
-`llm.token_count.prompt` is openlit's `gen_ai.usage.input_tokens`, unchanged. Before openlit 1.45, on spans from openlit's Anthropic module that count leaves out cache reads and writes, as Anthropic's `input_tokens` does, so it can be smaller than `llm.token_count.prompt_details.cache_read` plus `cache_write`; the OpenInference convention counts them in, and so does openlit 1.45. The processor doesn't add them back: openlit's LangChain module writes the same `gen_ai.provider.name: anthropic` with a count that already includes the cache (streamed `ChatAnthropic` calls), and the span attributes don't tell the two apart.
+`llm.token_count.prompt` is openlit's `gen_ai.usage.input_tokens`, unchanged. Before openlit 1.45.1, on spans from openlit's Anthropic module that count leaves out cache reads and writes, as Anthropic's `input_tokens` does, so it can be smaller than `llm.token_count.prompt_details.cache_read` plus `cache_write`; the OpenInference convention counts them in, and so does openlit 1.45.1. The processor doesn't add them back: openlit's LangChain module writes the same `gen_ai.provider.name: anthropic` with a count that already includes the cache (streamed `ChatAnthropic` calls), and the span attributes don't tell the two apart.
 
 ## More Info
 
