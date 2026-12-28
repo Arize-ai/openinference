@@ -74,6 +74,9 @@ export function isResultMessage(msg: unknown): msg is SDKResultMessage {
  * message is not one. When an API error ends a run, the SDK sends a result with subtype
  * "success" and `is_error: true`, and puts the error text in `result`. That text is output,
  * so it is left out of the status message, which output masking does not cover.
+ *
+ * @param msg - An SDK message of any type
+ * @returns The ERROR status message for a failed result, or undefined for any other message
  */
 export function getResultErrorMessage(msg: unknown): string | undefined {
   if (isResultErrorMessage(msg)) return `Result error: ${msg.subtype}`;
