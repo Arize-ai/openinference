@@ -2,6 +2,7 @@ import base64
 import logging
 from collections import defaultdict
 from copy import deepcopy
+from enum import Enum
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -612,7 +613,10 @@ class _SimpleStringReplace:
     def __iadd__(self, value: Optional[str]) -> "_SimpleStringReplace":
         if not value:
             return self
-        self._str_val = value
+        # Chunks are dumped in python mode, so enum fields such as finish_reason arrive
+        # as google.genai enum members (str subclasses). Keep the plain value, as the
+        # non-streaming path does, so span attributes are builtin strings.
+        self._str_val = value.value if isinstance(value, Enum) else value
         return self
 
 

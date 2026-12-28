@@ -2435,6 +2435,108 @@ def test_finish_reason_values(
     assert attributes.get(SpanAttributes.LLM_FINISH_REASON) == finish_reason
 
 
+def _stream_with_candidates(
+    mock_gemini_api: Any, candidate_chunks: list[list[Dict[str, Any]]], is_async: bool
+) -> None:
+    """Stream one response through the real SDK, sync or async."""
+    chunks = [
+        {"candidates": candidates, "modelVersion": "gemini-2.5-flash-lite"}
+        for candidates in candidate_chunks
+    ]
+    chunks[-1]["usageMetadata"] = {
+        "promptTokenCount": 2,
+        "candidatesTokenCount": 4,
+        "totalTokenCount": 6,
+    }
+    body = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks)
+    mock_gemini_api.post(
+        r"/v1/models/gemini-2\.5-flash-lite:streamGenerateContent.*",
+        Response(200, text=body, headers={"content-type": "text/event-stream"}),
+    )
+    client = genai.Client(api_key="fake-key")
+    config = types.GenerateContentConfig(candidate_count=len(candidate_chunks[0]))
+
+    async def consume_async() -> None:
+        stream = await client.aio.models.generate_content_stream(
+            model="gemini-2.5-flash-lite", contents="hi", config=config
+        )
+        async for _ in stream:
+            pass
+
+    if is_async:
+        asyncio.run(consume_async())
+    else:
+        for _ in client.models.generate_content_stream(
+            model="gemini-2.5-flash-lite", contents="hi", config=config
+        ):
+            pass
+
+
+def _pop_stream_span_attributes(
+    in_memory_span_exporter: InMemorySpanExporter, outputs: list[str]
+) -> Dict[str, Any]:
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes: Dict[str, Any] = dict(spans[0].attributes or {})
+    assert attributes.pop(SpanAttributes.INPUT_MIME_TYPE) == "application/json"
+    assert json.loads(attributes.pop(SpanAttributes.INPUT_VALUE))["contents"] == [
+        {"parts": [{"text": "hi"}], "role": "user"}
+    ]
+    input_message = f"{SpanAttributes.LLM_INPUT_MESSAGES}.0"
+    assert attributes.pop(f"{input_message}.{MessageAttributes.MESSAGE_CONTENT}") == "hi"
+    assert attributes.pop(f"{input_message}.{MessageAttributes.MESSAGE_ROLE}") == "user"
+    assert json.loads(attributes.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS)) == {
+        "candidate_count": len(outputs)
+    }
+    assert attributes.pop(SpanAttributes.LLM_MODEL_NAME) == "gemini-2.5-flash-lite"
+    assert attributes.pop(SpanAttributes.LLM_PROVIDER) == "google"
+    for index, text in enumerate(outputs):
+        output_message = f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.{index}"
+        assert attributes.pop(f"{output_message}.{MessageAttributes.MESSAGE_CONTENT}") == text
+        assert attributes.pop(f"{output_message}.{MessageAttributes.MESSAGE_ROLE}") == "model"
+    assert attributes.pop(SpanAttributes.LLM_TOKEN_COUNT_COMPLETION) == 4
+    assert attributes.pop(SpanAttributes.LLM_TOKEN_COUNT_PROMPT) == 2
+    assert attributes.pop(SpanAttributes.LLM_TOKEN_COUNT_TOTAL) == 6
+    assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
+    assert attributes.pop(SpanAttributes.OUTPUT_MIME_TYPE) == "application/json"
+    output_value = json.loads(attributes.pop(SpanAttributes.OUTPUT_VALUE))
+    assert [c["content"]["parts"][0]["text"] for c in output_value["candidates"]] == outputs
+    return attributes
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("finish_reason", ["STOP", "MAX_TOKENS", "SAFETY"])
+def test_stream_finish_reason_is_a_plain_string(
+    finish_reason: str,
+    is_async: bool,
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    setup_google_genai_instrumentation: None,
+    mock_gemini_api: Any,
+) -> None:
+    _stream_with_candidates(
+        mock_gemini_api,
+        [
+            [{"content": {"role": "model", "parts": [{"text": "Hello"}]}, "index": 0}],
+            [
+                {
+                    "content": {"role": "model", "parts": [{"text": " there"}]},
+                    "finishReason": finish_reason,
+                    "index": 0,
+                }
+            ],
+        ],
+        is_async,
+    )
+    attributes = _pop_stream_span_attributes(in_memory_span_exporter, ["Hello there"])
+    recorded = attributes.pop(SpanAttributes.LLM_FINISH_REASON)
+    # Same as generate_content: the plain string, not a google.genai FinishReason member,
+    # whose str() is "FinishReason.STOP".
+    assert type(recorded) is str
+    assert recorded == finish_reason
+    assert attributes == {}
+
+
 def test_generate_content_with_parallel_function_responses(
     in_memory_span_exporter: InMemorySpanExporter,
     tracer_provider: TracerProvider,
