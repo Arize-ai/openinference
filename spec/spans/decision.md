@@ -103,7 +103,7 @@ Decision spans inherit the same context attributes as every other OpenInference 
 
 ## Example
 
-A TypeSafe System One call that asks Jev one Noul (yes/no) question about a piece of state. The call goes directly to TypeSafe, so `decision.system` and `decision.provider` are both `typesafe`. The caller requested the `jev-latest` alias and the provider answered with `jev-1.13.0`, so both model attributes are set and `decision.model_name` carries the resolved version. The response's `usage` block supplies the token counts.
+A TypeSafe System One call that asks Jev one Noul (yes/no) question about a piece of state. The call goes directly to TypeSafe, so `decision.system` and `decision.provider` are both `typesafe`. The caller requested the `jev-latest` alias and the provider answered with `jev-1.13.0`, so both model attributes are set and `decision.model_name` carries the resolved version. The response's `usage` block supplies the token counts. Each question carries its text in `instructions`, and each answer is typed by `type`: a Noul answer is the probability of yes under the `noul` key.
 
 ```
 openinference.span.kind = "DECISION"
@@ -115,9 +115,9 @@ decision.model_name = "jev-1.13.0"
 decision.token_count.input = 412
 decision.token_count.output = 2
 input.mime_type = "application/json"
-input.value = "{\"model\": \"jev-latest\", \"state\": \"The assistant replied: 'Per the 2024 audit (p. 12), revenue grew 8%.'\", \"questions\": {\"cites_source\": {\"type\": \"noul\", \"question\": \"Does the response cite a source?\"}}}"
+input.value = "{\"state\": \"The assistant replied: 'Per the 2024 audit (p. 12), revenue grew 8%.'\", \"model\": \"jev-latest\", \"questions\": {\"cites_source\": {\"type\": \"noul\", \"instructions\": \"Does the response cite a source?\"}}}"
 output.mime_type = "application/json"
-output.value = "{\"model\": \"jev-1.13.0\", \"answers\": {\"cites_source\": {\"answer\": true, \"probability\": 0.93}}, \"usage\": {\"input_tokens\": 412, \"output_tokens\": 2}}"
+output.value = "{\"model\": \"jev-1.13.0\", \"answers\": {\"cites_source\": {\"type\": \"noul\", \"noul\": 0.93}}, \"usage\": {\"input_tokens\": 412, \"output_tokens\": 2}}"
 ```
 
 ## References
