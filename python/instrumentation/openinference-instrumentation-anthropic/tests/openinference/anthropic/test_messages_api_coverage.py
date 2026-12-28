@@ -3,7 +3,7 @@ whose events fail to accumulate, and every content block type in input and outpu
 
 import json
 import warnings
-from typing import Any, Callable, Dict, Iterator, List
+from typing import Any, Callable, Dict, Iterator, List, Tuple
 
 import httpx2
 import pytest
@@ -11,6 +11,7 @@ from anthropic import Anthropic, AsyncAnthropic
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.semconv.attributes.server_attributes import SERVER_ADDRESS, SERVER_PORT
 
 from openinference.instrumentation.anthropic._content import _get_response_metadata
 from openinference.instrumentation.anthropic._wrappers import _get_llm_input_messages
@@ -939,11 +940,17 @@ async def test_platform_async_beta_messages_are_traced(
 _COUNT_CONTEXT_MANAGEMENT = {"original_input_tokens": 50}
 
 
-def _assert_count_tokens_span(span: ReadableSpan, name: str, provider: str = "anthropic") -> None:
+def _assert_count_tokens_span(
+    span: ReadableSpan,
+    name: str,
+    provider: str = "anthropic",
+    server: Tuple[str, int] = ("api.anthropic.com", 443),
+) -> None:
     assert span.name == name
     attributes = dict(span.attributes or {})
     assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
     assert attributes.pop(SpanAttributes.LLM_PROVIDER) == provider
+    assert (attributes.pop(SERVER_ADDRESS), attributes.pop(SERVER_PORT)) == server
     assert attributes.pop(SpanAttributes.LLM_SYSTEM) == "anthropic"
     assert attributes.pop(SpanAttributes.LLM_MODEL_NAME) == MODEL
     assert attributes.pop(SpanAttributes.LLM_REQUEST_MODEL_NAME) == MODEL
@@ -1004,7 +1011,37 @@ def test_platform_beta_count_tokens(
     client = _platform_clients(_text_message_handler)["google"]
     assert client.beta.messages.count_tokens(**_COUNT_TOKENS_KWARGS).input_tokens == 12
     _assert_count_tokens_span(
-        _get_span(in_memory_span_exporter), "beta.messages.count_tokens", provider="google"
+        _get_span(in_memory_span_exporter),
+        "beta.messages.count_tokens",
+        provider="google",
+        server=("us-east5-aiplatform.googleapis.com", 443),
+    )
+
+
+@pytest.mark.parametrize(
+    "base_url,server",
+    [
+        pytest.param("https://gateway.example/acme", ("gateway.example", 443), id="gateway"),
+        pytest.param("http://localhost:4000", ("localhost", 4000), id="explicit-port"),
+        pytest.param("http://proxy.internal", ("proxy.internal", 80), id="http-default-port"),
+        pytest.param("http://[::1]:8000", ("::1", 8000), id="ipv6"),
+    ],
+)
+async def test_server_is_the_host_and_port_of_the_base_url(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_anthropic_instrumentation: Any,
+    base_url: str,
+    server: Tuple[str, int],
+) -> None:
+    client = AsyncAnthropic(
+        api_key="sk-ant-fake",
+        base_url=base_url,
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(_text_message_handler)),
+    )
+    await client.messages.count_tokens(**_COUNT_TOKENS_KWARGS)
+    _assert_count_tokens_span(
+        _get_span(in_memory_span_exporter), "messages.count_tokens", server=server
     )
 
 
