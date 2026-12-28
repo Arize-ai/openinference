@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 from openinference.instrumentation.google_genai.interactions_attributes import (
     get_attributes_from_response,
+    get_reasoning_token_attributes,
     get_token_object_from_response,
 )
 from openinference.semconv.trace import SpanAttributes
@@ -107,3 +108,30 @@ def test_model_response_sets_llm_span_kind_without_create_request() -> None:
     assert attributes[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 7
     assert attributes[SpanAttributes.LLM_TOKEN_COUNT_COMPLETION] == 13
     assert attributes[SpanAttributes.LLM_TOKEN_COUNT_TOTAL] == 20
+
+
+def test_interaction_usage_reports_thought_tokens_as_reasoning_detail() -> None:
+    response = SimpleNamespace(
+        usage=SimpleNamespace(
+            total_tokens=1853,
+            total_input_tokens=1084,
+            input_tokens_by_modality=[],
+            total_cached_tokens=0,
+            total_output_tokens=600,
+            total_tool_use_tokens=0,
+            total_thought_tokens=169,
+        )
+    )
+
+    assert get_reasoning_token_attributes(response) == {
+        SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING: 169,
+    }
+    # The completion count still includes the thought tokens.
+    assert get_token_object_from_response(response)["completion"] == 769
+
+
+def test_interaction_usage_without_thought_tokens_has_no_reasoning_detail() -> None:
+    no_thoughts = SimpleNamespace(usage=SimpleNamespace(total_thought_tokens=0))
+
+    assert get_reasoning_token_attributes(no_thoughts) == {}
+    assert get_reasoning_token_attributes(SimpleNamespace(usage=None)) == {}

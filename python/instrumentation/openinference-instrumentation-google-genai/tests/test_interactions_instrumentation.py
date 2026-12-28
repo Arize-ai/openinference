@@ -83,6 +83,7 @@ def test_generate_interactions_simple_message(
         LLM_TOKEN_COUNT_PROMPT: usage_metadata.total_input_tokens,
         LLM_TOKEN_COUNT_COMPLETION: usage_metadata.total_thought_tokens
         + usage_metadata.total_output_tokens,
+        LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING: usage_metadata.total_thought_tokens,
     }
     for key, expected_value in expected_attributes.items():
         assert attributes.pop(key) == expected_value, (
@@ -171,6 +172,7 @@ def test_generate_interactions_multi_model_messages(
         LLM_TOKEN_COUNT_PROMPT: usage_metadata.total_input_tokens,
         LLM_TOKEN_COUNT_COMPLETION: usage_metadata.total_thought_tokens
         + usage_metadata.total_output_tokens,
+        LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING: usage_metadata.total_thought_tokens,
     }
     for key, expected_value in expected_attributes.items():
         assert attributes.pop(key) == expected_value, (
@@ -256,6 +258,7 @@ async def test_generate_interactions_async(
         LLM_TOKEN_COUNT_PROMPT: usage_metadata.total_input_tokens,
         LLM_TOKEN_COUNT_COMPLETION: usage_metadata.total_thought_tokens
         + usage_metadata.total_output_tokens,
+        LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING: usage_metadata.total_thought_tokens,
     }
     for key, expected_value in expected_attributes.items():
         assert attributes.pop(key) == expected_value, (
@@ -340,6 +343,10 @@ def test_interactions_with_thinking_stream(
     assert attributes.pop(LLM_TOKEN_COUNT_PROMPT) == usage_metadata.total_input_tokens
     assert attributes.pop(LLM_TOKEN_COUNT_COMPLETION) == (
         usage_metadata.total_thought_tokens + usage_metadata.total_output_tokens
+    )
+    assert (
+        attributes.pop(LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING)
+        == usage_metadata.total_thought_tokens
     )
 
     # Standard attributes
@@ -645,6 +652,9 @@ LLM_TOKEN_COUNT_TOTAL = SpanAttributes.LLM_TOKEN_COUNT_TOTAL
 LLM_TOKEN_COUNT_PROMPT = SpanAttributes.LLM_TOKEN_COUNT_PROMPT
 LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ = SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ
 LLM_TOKEN_COUNT_COMPLETION = SpanAttributes.LLM_TOKEN_COUNT_COMPLETION
+LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING = (
+    SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING
+)
 MESSAGE_ROLE = MessageAttributes.MESSAGE_ROLE
 MESSAGE_CONTENT = MessageAttributes.MESSAGE_CONTENT
 INPUT_MIME_TYPE = SpanAttributes.INPUT_MIME_TYPE
