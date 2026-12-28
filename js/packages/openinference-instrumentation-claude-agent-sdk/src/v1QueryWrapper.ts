@@ -8,6 +8,7 @@ import { context, SpanStatusCode, trace } from "@opentelemetry/api";
 import { isTracingSuppressed } from "@opentelemetry/core";
 
 import type { OITracer } from "@arizeai/openinference-core";
+import { isDefined } from "@arizeai/openinference-core";
 import {
   OpenInferenceSpanKind,
   SemanticConventions,
@@ -102,7 +103,7 @@ export function wrapQuery({
               );
 
               if (!result.done) {
-                if (getResultErrorMessage(result.value) !== undefined) {
+                if (isDefined(getResultErrorMessage(result.value))) {
                   hasError = true;
                 }
                 processMessage(result.value, span);
@@ -187,7 +188,7 @@ function processMessage(msg: SDKMessage, span: Span): void {
   }
 
   const errorMessage = getResultErrorMessage(msg);
-  if (errorMessage !== undefined) {
+  if (isDefined(errorMessage)) {
     span.setStatus({ code: SpanStatusCode.ERROR, message: errorMessage });
   }
 }

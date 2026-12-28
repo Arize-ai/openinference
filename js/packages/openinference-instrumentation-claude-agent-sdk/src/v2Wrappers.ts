@@ -10,6 +10,7 @@ import { context, SpanStatusCode, trace, TraceFlags } from "@opentelemetry/api";
 import { isTracingSuppressed } from "@opentelemetry/core";
 
 import type { OITracer } from "@arizeai/openinference-core";
+import { isDefined } from "@arizeai/openinference-core";
 import {
   OpenInferenceSpanKind,
   SemanticConventions,
@@ -91,7 +92,7 @@ export function wrapPrompt({
             span.setAttributes(extractResultErrorAttributes(result));
           }
           const errorMessage = getResultErrorMessage(result);
-          if (errorMessage !== undefined) {
+          if (isDefined(errorMessage)) {
             span.setStatus({ code: SpanStatusCode.ERROR, message: errorMessage });
           } else if (isResultSuccessMessage(result)) {
             span.setStatus({ code: SpanStatusCode.OK });
@@ -355,7 +356,7 @@ function createSessionProxy(
             try {
               for await (const msg of innerGen) {
                 processSessionMessage(msg, span!);
-                if (getResultErrorMessage(msg) !== undefined) {
+                if (isDefined(getResultErrorMessage(msg))) {
                   hasError = true;
                 }
                 yield msg;
@@ -457,7 +458,7 @@ function processSessionMessage(msg: SDKMessage, span: Span): void {
   }
 
   const errorMessage = getResultErrorMessage(msg);
-  if (errorMessage !== undefined) {
+  if (isDefined(errorMessage)) {
     span.setStatus({ code: SpanStatusCode.ERROR, message: errorMessage });
   }
 }
