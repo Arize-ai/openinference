@@ -637,15 +637,18 @@ const generateVercelAttributeTestCases = (): SpanProcessorTestCase[] => {
       },
     ],
     [
-      // `@ai-sdk/otel` with `usage: true` emits only the nested reasoning count.
-      "nested ai.usage reasoning tokens to OpenInference token counts",
+      // `@ai-sdk/otel` with `usage: true` emits only the nested reasoning count, and
+      // `LegacyOpenTelemetry` only the nested cache write count.
+      "nested ai.usage reasoning and cache write tokens to OpenInference token counts",
       {
         vercelFunctionName: "ai.generateText.doGenerate",
         vercelAttributes: {
           "ai.usage.outputTokenDetails.reasoningTokens": 30,
+          "ai.usage.inputTokenDetails.cacheWriteTokens": 40,
         },
         expectedOpenInferenceAttributes: {
           [SemanticConventions.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING]: 30,
+          [SemanticConventions.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE]: 40,
           [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
         },
       },

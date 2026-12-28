@@ -1157,6 +1157,12 @@ const getTokenCountAttributes = (
     result[SemanticConventions.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] = cachedInputCount;
   }
 
+  const cacheWriteCount =
+    attributes[VercelAISemanticConventions.TOKEN_COUNT_INPUT_DETAILS_CACHE_WRITE];
+  if (typeof cacheWriteCount === "number") {
+    result[SemanticConventions.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE] = cacheWriteCount;
+  }
+
   return Object.keys(result).length > 0 ? result : null;
 };
 
