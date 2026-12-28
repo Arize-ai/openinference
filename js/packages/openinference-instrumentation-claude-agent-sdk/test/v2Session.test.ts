@@ -78,6 +78,34 @@ describe("V2 unstable_v2_prompt() wrapper", () => {
     expect(span.attributes[SemanticConventions.LLM_COST_TOTAL]).toBe(0.003);
   });
 
+  it("should set ERROR when prompt() returns a success result with is_error", async () => {
+    const mockModule = {
+      query: () => ({
+        [Symbol.asyncIterator]: () => ({ next: async () => ({ done: true, value: undefined }) }),
+      }),
+      unstable_v2_prompt: async (_message: string, _options: Record<string, unknown>) => ({
+        type: "result",
+        subtype: "success",
+        is_error: true,
+        result: "API Error: 529 overloaded",
+        usage: { input_tokens: 50, output_tokens: 0 },
+        total_cost_usd: 0,
+        session_id: "sess-v2-failed",
+      }),
+    };
+    instrumentation.manuallyInstrument(mockModule);
+
+    await mockModule.unstable_v2_prompt("test", { model: "claude-sonnet-4-20250514" });
+
+    const spans = exporter.getFinishedSpans();
+    expect(spans).toHaveLength(1);
+    expect(spans[0].status).toEqual({
+      code: SpanStatusCode.ERROR,
+      message: "Result error: the run failed",
+    });
+    expect(spans[0].attributes[SemanticConventions.OUTPUT_VALUE]).toBe("API Error: 529 overloaded");
+  });
+
   it("should handle prompt errors", async () => {
     const mockModule = {
       query: () => ({
@@ -409,6 +437,21 @@ describe("V2 session stream context propagation", () => {
     exporter.reset();
     context.disable();
     trace.disable();
+  });
+
+  it("should set ERROR on the turn when its success result has is_error", async () => {
+    const session = createInstrumentedSession(async function* () {
+      yield { ...resultMessage, is_error: true };
+    });
+
+    await session.send("Hello");
+    for await (const _msg of session.stream()) {
+      // consume messages
+    }
+
+    const spans = exporter.getFinishedSpans();
+    expect(spans).toHaveLength(1);
+    expect(spans[0].status.code).toBe(SpanStatusCode.ERROR);
   });
 
   it("should run the SDK stream generator with ClaudeAgent.turn as the active span", async () => {

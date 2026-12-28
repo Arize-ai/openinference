@@ -71,10 +71,13 @@ export function isResultMessage(msg: unknown): msg is SDKResultMessage {
 
 /**
  * Gets the span status message for a result that reports a failed run, or undefined if the
- * message is not one.
+ * message is not one. When an API error ends a run, the SDK sends a result with subtype
+ * "success" and `is_error: true`, and puts the error text in `result`. That text is output,
+ * so it is left out of the status message, which output masking does not cover.
  */
 export function getResultErrorMessage(msg: unknown): string | undefined {
   if (isResultErrorMessage(msg)) return `Result error: ${msg.subtype}`;
+  if (isResultSuccessMessage(msg) && msg.is_error) return "Result error: the run failed";
   return undefined;
 }
 
