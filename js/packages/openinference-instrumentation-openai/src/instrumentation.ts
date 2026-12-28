@@ -1202,11 +1202,14 @@ function endSpanWithoutResult({
     const response = asResponse();
     void response.then(
       () => {
-        // withResponse() also parses, which records the result and ends the span.
-        if (isParsing || !span.isRecording()) return;
-        if (getFinalAttributes) span.setAttributes(getFinalAttributes());
-        span.setStatus({ code: SpanStatusCode.OK });
-        span.end();
+        // The caller may await the same promise after reading the raw response. Parsing records
+        // the result and ends the span, so give it a chance to start first.
+        setTimeout(() => {
+          if (isParsing || !span.isRecording()) return;
+          if (getFinalAttributes) span.setAttributes(getFinalAttributes());
+          span.setStatus({ code: SpanStatusCode.OK });
+          span.end();
+        }, 0);
       },
       // A failed request is already recorded through observeRejection.
       () => undefined,

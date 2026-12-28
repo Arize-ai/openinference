@@ -1548,6 +1548,8 @@ describe("OpenAIInstrumentation", () => {
         .asResponse();
 
       expect(await response.json()).toEqual(completion);
+      // The span ends in a timer: let it finish so it does not reach the next test.
+      await vi.waitFor(() => expect(memoryExporter.getFinishedSpans().length).toBe(1));
     });
   });
 
@@ -1560,6 +1562,8 @@ describe("OpenAIInstrumentation", () => {
         fetch: async () => new Response(body, { headers: { "content-type": "application/json" } }),
       });
     const messages = [{ role: "user" as const, content: "hi" }];
+    // The span of a raw response ends in a timer, to leave time to await the result too.
+    const afterTimers = () => new Promise((resolve) => setTimeout(resolve, 5));
 
     const createCalls: Array<[string, (client: OpenAI) => APIPromise<unknown>]> = [
       [
@@ -1590,6 +1594,7 @@ describe("OpenAIInstrumentation", () => {
       const response = await create(createClient(`{"id":"1"}`)).asResponse();
 
       expect(await response.json()).toEqual({ id: "1" });
+      await afterTimers();
       const spans = memoryExporter.getFinishedSpans();
       expect(spans.map((span) => span.name)).toEqual([name]);
       expect(spans[0].status).toEqual({ code: SpanStatusCode.OK });
@@ -1619,6 +1624,7 @@ describe("OpenAIInstrumentation", () => {
       "ends the %s span for callers of parse().asResponse()",
       async (name, parse) => {
         await parse(createClient(`{"id":"1"}`)).asResponse();
+        await afterTimers();
 
         const spans = memoryExporter.getFinishedSpans();
         expect(spans.map((span) => span.name)).toEqual([name]);
@@ -1651,7 +1657,7 @@ describe("OpenAIInstrumentation", () => {
       expect(spans[0].attributes["output.value"]).toBe(JSON.stringify(completion));
     });
 
-    it("returns the result to callers that await after asResponse()", async () => {
+    it("records the result for callers that await after asResponse()", async () => {
       const completion = { id: "1", object: "chat.completion", model: "gpt-4o", choices: [] };
       const request = createClient(JSON.stringify(completion)).chat.completions.create({
         model: "gpt-4o",
@@ -1660,7 +1666,31 @@ describe("OpenAIInstrumentation", () => {
       await request.asResponse();
 
       expect(await request).toEqual(completion);
-      expect(memoryExporter.getFinishedSpans().length).toBe(1);
+      await afterTimers();
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans.length).toBe(1);
+      expect(spans[0].attributes["output.value"]).toBe(JSON.stringify(completion));
+    });
+
+    it("records embeddings for callers that await after asResponse()", async () => {
+      const embeddings = {
+        object: "list",
+        model: "text-embedding-3-small",
+        data: [{ object: "embedding", index: 0, embedding: [0.5, 0.25] }],
+        usage: { prompt_tokens: 3, total_tokens: 3 },
+      };
+      const request = createClient(JSON.stringify(embeddings)).embeddings.create({
+        model: "text-embedding-3-small",
+        input: "hi",
+        encoding_format: "float",
+      });
+      await request.asResponse();
+      await request;
+
+      await afterTimers();
+      const spans = memoryExporter.getFinishedSpans();
+      expect(spans.length).toBe(1);
+      expect(spans[0].attributes["llm.token_count.prompt"]).toBe(3);
     });
   });
 });
