@@ -1026,6 +1026,8 @@ def _assert_thinking_blocks_attributes(
     _assert_no_message_content_id(attributes)
     assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
     assert attributes.pop(SpanAttributes.LLM_MODEL_NAME) == "anthropic/claude-sonnet-4-5"
+    assert attributes.pop(SpanAttributes.LLM_REQUEST_MODEL_NAME) == "anthropic/claude-sonnet-4-5"
+    assert attributes.pop(SpanAttributes.LLM_RESPONSE_MODEL_NAME) == "claude-sonnet-4-5"
     assert attributes.pop(SpanAttributes.LLM_FINISH_REASON) == "stop"
     assert attributes.pop(SpanAttributes.LLM_PROVIDER) == "anthropic"
     assert attributes.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS) == safe_json_dumps(
@@ -1166,6 +1168,8 @@ def test_completion_with_reasoning_content_only(
 
     assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
     assert attributes.pop(SpanAttributes.LLM_MODEL_NAME) == "deepseek/deepseek-reasoner"
+    assert attributes.pop(SpanAttributes.LLM_REQUEST_MODEL_NAME) == "deepseek/deepseek-reasoner"
+    assert attributes.pop(SpanAttributes.LLM_RESPONSE_MODEL_NAME) == "deepseek-reasoner"
     assert attributes.pop(SpanAttributes.LLM_FINISH_REASON) == "stop"
     assert attributes.pop(SpanAttributes.LLM_PROVIDER) == "deepseek"
     assert attributes.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS) == safe_json_dumps(
@@ -1244,6 +1248,8 @@ async def test_acompletion_with_reasoning_content_only(
 
     assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
     assert attributes.pop(SpanAttributes.LLM_MODEL_NAME) == "deepseek/deepseek-reasoner"
+    assert attributes.pop(SpanAttributes.LLM_REQUEST_MODEL_NAME) == "deepseek/deepseek-reasoner"
+    assert attributes.pop(SpanAttributes.LLM_RESPONSE_MODEL_NAME) == "deepseek-reasoner"
     assert attributes.pop(SpanAttributes.LLM_FINISH_REASON) == "stop"
     assert attributes.pop(SpanAttributes.LLM_PROVIDER) == "deepseek"
     assert attributes.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS) == safe_json_dumps(
@@ -1327,6 +1333,8 @@ def test_completion_tool_flow_with_input_thinking_blocks(
 
     assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
     assert attributes.pop(SpanAttributes.LLM_MODEL_NAME) == "anthropic/claude-sonnet-4-5"
+    assert attributes.pop(SpanAttributes.LLM_REQUEST_MODEL_NAME) == "anthropic/claude-sonnet-4-5"
+    assert attributes.pop(SpanAttributes.LLM_RESPONSE_MODEL_NAME) == "claude-sonnet-4-5"
     assert attributes.pop(SpanAttributes.LLM_FINISH_REASON) == "stop"
     assert attributes.pop(SpanAttributes.LLM_PROVIDER) == "anthropic"
     assert attributes.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS) == safe_json_dumps(
@@ -1641,6 +1649,8 @@ def _assert_streaming_reasoning_attributes(attributes: Dict[str, AttributeValue]
     _assert_no_message_content_id(attributes)
     assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
     assert attributes.pop(SpanAttributes.LLM_MODEL_NAME) == "anthropic/claude-sonnet-4-5"
+    assert attributes.pop(SpanAttributes.LLM_REQUEST_MODEL_NAME) == "anthropic/claude-sonnet-4-5"
+    assert attributes.pop(SpanAttributes.LLM_RESPONSE_MODEL_NAME) == "claude-sonnet-4-5"
     assert attributes.pop(SpanAttributes.LLM_FINISH_REASON) == "stop"
     assert attributes.pop(SpanAttributes.LLM_PROVIDER) == "anthropic"
     assert attributes.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS) == safe_json_dumps(
@@ -3650,6 +3660,314 @@ def test_finish_reason_values(
 
     attributes = dict(cast(Mapping[str, AttributeValue], spans[0].attributes))
     assert attributes.get(SpanAttributes.LLM_FINISH_REASON) == finish_reason
+
+
+def _make_model_response(model: Optional[str], content: str = "cached answer") -> Any:
+    from litellm.types.utils import Choices, ModelResponse
+
+    return ModelResponse(
+        id="chatcmpl-response-model",
+        model=model,
+        choices=[
+            Choices(
+                index=0,
+                finish_reason="stop",
+                message=LitellmMessage(role="assistant", content=content),
+            )
+        ],
+        usage=Usage(prompt_tokens=5, completion_tokens=3, total_tokens=8),
+    )
+
+
+def _assert_completion_model_name_attributes(
+    attributes: Dict[str, AttributeValue],
+    *,
+    request_model: str,
+    response_model: Optional[str],
+    provider: str,
+    input_messages: List[Dict[str, Any]],
+    output_text: str,
+) -> None:
+    assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
+    assert attributes.pop(SpanAttributes.LLM_MODEL_NAME) == request_model
+    assert attributes.pop(SpanAttributes.LLM_REQUEST_MODEL_NAME) == request_model
+    if response_model:
+        assert attributes.pop(SpanAttributes.LLM_RESPONSE_MODEL_NAME) == response_model
+    else:
+        assert SpanAttributes.LLM_RESPONSE_MODEL_NAME not in attributes
+    assert attributes.pop(SpanAttributes.LLM_PROVIDER) == provider
+    assert attributes.pop(SpanAttributes.LLM_FINISH_REASON) == "stop"
+    assert attributes.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS) == safe_json_dumps(
+        {"model": request_model}
+    )
+    assert attributes.pop(SpanAttributes.INPUT_VALUE) == safe_json_dumps(
+        {"messages": input_messages}
+    )
+    assert attributes.pop(SpanAttributes.INPUT_MIME_TYPE) == "application/json"
+    assert attributes.pop(SpanAttributes.OUTPUT_VALUE) == output_text
+    assert attributes.pop(f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "user"
+    assert (
+        attributes.pop(f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.{MESSAGE_CONTENT}")
+        == input_messages[0]["content"]
+    )
+    assert attributes.pop(f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
+    assert (
+        attributes.pop(f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}") == output_text
+    )
+    assert attributes.pop(SpanAttributes.LLM_TOKEN_COUNT_PROMPT) == 5
+    assert attributes.pop(SpanAttributes.LLM_TOKEN_COUNT_COMPLETION) == 3
+    assert attributes.pop(SpanAttributes.LLM_TOKEN_COUNT_TOTAL) == 8
+    assert attributes == {}
+
+
+def test_completion_records_response_model_name(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+) -> None:
+    in_memory_span_exporter.clear()
+    input_messages = [{"role": "user", "content": "What is the refund policy?"}]
+    mock_response = _make_model_response(model="gpt-4o-mini", content="answer from gpt-4o-mini")
+
+    original_func = LiteLLMInstrumentor.original_litellm_funcs["completion"]
+    try:
+        LiteLLMInstrumentor.original_litellm_funcs["completion"] = (
+            lambda *args, **kwargs: mock_response
+        )
+        litellm.completion(model="openai/gpt-4o", messages=input_messages)
+    finally:
+        LiteLLMInstrumentor.original_litellm_funcs["completion"] = original_func
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    assert spans[0].attributes is not None
+    attributes = dict(spans[0].attributes)
+    _assert_completion_model_name_attributes(
+        attributes,
+        request_model="openai/gpt-4o",
+        response_model="gpt-4o-mini",
+        provider="openai",
+        input_messages=input_messages,
+        output_text="answer from gpt-4o-mini",
+    )
+
+
+@pytest.mark.asyncio
+async def test_acompletion_records_response_model_name(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+) -> None:
+    in_memory_span_exporter.clear()
+    input_messages = [{"role": "user", "content": "What is the refund policy?"}]
+    mock_response = _make_model_response(model="gpt-4o-mini", content="answer from gpt-4o-mini")
+
+    async def mock_acompletion(*args: Any, **kwargs: Any) -> Any:
+        return mock_response
+
+    original_func = LiteLLMInstrumentor.original_litellm_funcs["acompletion"]
+    try:
+        LiteLLMInstrumentor.original_litellm_funcs["acompletion"] = mock_acompletion
+        await litellm.acompletion(model="openai/gpt-4o", messages=input_messages)
+    finally:
+        LiteLLMInstrumentor.original_litellm_funcs["acompletion"] = original_func
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    assert spans[0].attributes is not None
+    attributes = dict(spans[0].attributes)
+    _assert_completion_model_name_attributes(
+        attributes,
+        request_model="openai/gpt-4o",
+        response_model="gpt-4o-mini",
+        provider="openai",
+        input_messages=input_messages,
+        output_text="answer from gpt-4o-mini",
+    )
+
+
+@pytest.mark.parametrize("response_model", [None, "", "missing"])
+def test_completion_omits_response_model_name_when_missing_or_empty(
+    response_model: Optional[str],
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+) -> None:
+    from litellm.types.utils import Choices, ModelResponse
+
+    in_memory_span_exporter.clear()
+    input_messages = [{"role": "user", "content": "hi"}]
+    if response_model == "missing":
+        mock_response = ModelResponse.model_construct(
+            id="chatcmpl-no-model",
+            choices=[
+                Choices(
+                    index=0,
+                    finish_reason="stop",
+                    message=LitellmMessage(role="assistant", content="hello"),
+                )
+            ],
+            usage=Usage(prompt_tokens=5, completion_tokens=3, total_tokens=8),
+        )
+        # Initialize Pydantic private storage skipped by model_construct so _set_cost_from_response
+        # does not raise before the assertion runs.
+        object.__setattr__(mock_response, "__pydantic_private__", {"_hidden_params": {}})
+    else:
+        mock_response = _make_model_response(model=response_model, content="hello")
+
+    original_func = LiteLLMInstrumentor.original_litellm_funcs["completion"]
+    try:
+        LiteLLMInstrumentor.original_litellm_funcs["completion"] = (
+            lambda *args, **kwargs: mock_response
+        )
+        litellm.completion(model="openai/gpt-4o", messages=input_messages)
+    finally:
+        LiteLLMInstrumentor.original_litellm_funcs["completion"] = original_func
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    assert spans[0].attributes is not None
+    attributes = dict(spans[0].attributes)
+    _assert_completion_model_name_attributes(
+        attributes,
+        request_model="openai/gpt-4o",
+        response_model=None,
+        provider="openai",
+        input_messages=input_messages,
+        output_text="hello",
+    )
+
+
+def _make_model_name_stream_chunks(models: List[Optional[str]]) -> List[Any]:
+    from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices
+
+    return [
+        ModelResponseStream(
+            id="chatcmpl-stream-model",
+            model=models[0],
+            choices=[
+                StreamingChoices(
+                    index=0,
+                    delta=Delta(role="assistant", content="answer "),
+                    finish_reason=None,
+                )
+            ],
+        ),
+        ModelResponseStream(
+            id="chatcmpl-stream-model",
+            model=models[1],
+            choices=[
+                StreamingChoices(
+                    index=0,
+                    delta=Delta(content="from cache"),
+                    finish_reason="stop",
+                )
+            ],
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    "chunk_models,expected_response_model",
+    [
+        (["gpt-4o-mini", "gpt-4o-mini"], "gpt-4o-mini"),
+        ([None, "gpt-4o-mini"], "gpt-4o-mini"),
+        ([None, ""], None),
+    ],
+)
+def test_completion_streaming_records_response_model_name(
+    chunk_models: List[Optional[str]],
+    expected_response_model: Optional[str],
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+) -> None:
+    in_memory_span_exporter.clear()
+    chunks = _make_model_name_stream_chunks(chunk_models)
+
+    class MockStreamWrapper:
+        def __init__(self, stream_chunks: List[Any]) -> None:
+            self._chunks = stream_chunks
+            self._index = 0
+
+        def __iter__(self) -> "MockStreamWrapper":
+            return self
+
+        def __next__(self) -> Any:
+            if self._index >= len(self._chunks):
+                raise StopIteration
+            chunk = self._chunks[self._index]
+            self._index += 1
+            return chunk
+
+    original_func = LiteLLMInstrumentor.original_litellm_funcs["completion"]
+    try:
+        LiteLLMInstrumentor.original_litellm_funcs["completion"] = (
+            lambda *args, **kwargs: MockStreamWrapper(chunks)
+        )
+        with patch(
+            "litellm.litellm_core_utils.streaming_handler.CustomStreamWrapper",
+            MockStreamWrapper,
+        ):
+            response = litellm.completion(
+                model="openai/gpt-4o",
+                messages=[{"role": "user", "content": "hi"}],
+                stream=True,
+            )
+            assert len(list(response)) == 2
+    finally:
+        LiteLLMInstrumentor.original_litellm_funcs["completion"] = original_func
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    assert spans[0].attributes is not None
+    attributes = dict(spans[0].attributes)
+    assert attributes.get(SpanAttributes.LLM_MODEL_NAME) == "openai/gpt-4o"
+    assert attributes.get(SpanAttributes.LLM_REQUEST_MODEL_NAME) == "openai/gpt-4o"
+    assert attributes.get(SpanAttributes.LLM_RESPONSE_MODEL_NAME) == expected_response_model
+
+
+@pytest.mark.asyncio
+async def test_acompletion_streaming_records_response_model_name(
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_litellm_instrumentation: Any,
+) -> None:
+    in_memory_span_exporter.clear()
+    chunks = _make_model_name_stream_chunks(["gpt-4o-mini", "gpt-4o-mini"])
+
+    class MockAsyncStreamWrapper:
+        def __init__(self, stream_chunks: List[Any]) -> None:
+            self._chunks = stream_chunks
+            self._index = 0
+
+        def __aiter__(self) -> "MockAsyncStreamWrapper":
+            return self
+
+        async def __anext__(self) -> Any:
+            if self._index >= len(self._chunks):
+                raise StopAsyncIteration
+            chunk = self._chunks[self._index]
+            self._index += 1
+            return chunk
+
+    async def mock_acompletion(*args: Any, **kwargs: Any) -> MockAsyncStreamWrapper:
+        return MockAsyncStreamWrapper(chunks)
+
+    original_func = LiteLLMInstrumentor.original_litellm_funcs["acompletion"]
+    try:
+        LiteLLMInstrumentor.original_litellm_funcs["acompletion"] = mock_acompletion
+        response = await litellm.acompletion(
+            model="openai/gpt-4o",
+            messages=[{"role": "user", "content": "hi"}],
+            stream=True,
+        )
+        assert len([chunk async for chunk in response]) == 2
+    finally:
+        LiteLLMInstrumentor.original_litellm_funcs["acompletion"] = original_func
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    assert spans[0].attributes is not None
+    attributes = dict(spans[0].attributes)
+    assert attributes.get(SpanAttributes.LLM_MODEL_NAME) == "openai/gpt-4o"
+    assert attributes.get(SpanAttributes.LLM_REQUEST_MODEL_NAME) == "openai/gpt-4o"
+    assert attributes.get(SpanAttributes.LLM_RESPONSE_MODEL_NAME) == "gpt-4o-mini"
 
 
 MESSAGE_CONTENT = MessageAttributes.MESSAGE_CONTENT
