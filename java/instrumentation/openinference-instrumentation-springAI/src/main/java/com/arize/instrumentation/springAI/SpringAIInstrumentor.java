@@ -26,6 +26,17 @@ public class SpringAIInstrumentor implements ObservationHandler<Observation.Cont
     private static final Logger log = LoggerFactory.getLogger(SpringAIInstrumentor.class);
     private static final ObjectMapper objectMapper = new ObjectMapper();
 
+    /** Spring AI provider names that differ from the OpenInference ones. */
+    private static final Map<String, SemanticConventions.LLMProvider> PROVIDERS = Map.of(
+            "azure-openai", SemanticConventions.LLMProvider.AZURE,
+            "bedrock_converse", SemanticConventions.LLMProvider.AWS,
+            "google_genai", SemanticConventions.LLMProvider.GOOGLE,
+            "mistral_ai", SemanticConventions.LLMProvider.MISTRALAI,
+            "oci_genai", SemanticConventions.LLMProvider.ORACLE,
+            "openai_sdk", SemanticConventions.LLMProvider.OPENAI,
+            "vertex_ai", SemanticConventions.LLMProvider.GOOGLE,
+            "zhipuai", SemanticConventions.LLMProvider.ZAI);
+
     private final OITracer tracer;
     private final Map<Observation.Context, SpanContext> activeSpans = new ConcurrentHashMap<>();
 
@@ -53,7 +64,7 @@ public class SpringAIInstrumentor implements ObservationHandler<Observation.Cont
                 SemanticConventions.OPENINFERENCE_SPAN_KIND, SemanticConventions.OpenInferenceSpanKind.LLM.getValue());
         span.setAttribute(SemanticConventions.LLM_MODEL_NAME, modelName);
         span.setAttribute(SemanticConventions.LLM_SYSTEM, "spring-ai");
-        span.setAttribute(SemanticConventions.LLM_PROVIDER, SemanticConventions.LLMProvider.OPENAI.getValue());
+        span.setAttribute(SemanticConventions.LLM_PROVIDER, extractProvider(chatContext));
 
         // Set invocation parameters
         setInvocationParameters(span, chatContext);
@@ -147,6 +158,12 @@ public class SpringAIInstrumentor implements ObservationHandler<Observation.Cont
     @Override
     public boolean supportsContext(Observation.Context context) {
         return context instanceof ChatModelObservationContext;
+    }
+
+    private static String extractProvider(ChatModelObservationContext context) {
+        String name = context.getOperationMetadata().provider();
+        SemanticConventions.LLMProvider provider = PROVIDERS.get(name);
+        return provider != null ? provider.getValue() : name;
     }
 
     private String extractModelName(ChatModelObservationContext context) {

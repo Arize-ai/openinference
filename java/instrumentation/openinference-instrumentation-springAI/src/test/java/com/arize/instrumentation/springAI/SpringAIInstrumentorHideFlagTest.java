@@ -25,6 +25,7 @@ import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.observation.ChatModelObservationContext;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.observation.AiOperationMetadata;
 
 /**
  * Tests for the hide flag hierarchy in SpringAIInstrumentor.
@@ -75,6 +76,7 @@ class SpringAIInstrumentorHideFlagTest {
 
         // Mock ChatModelObservationContext
         ChatModelObservationContext context = mock(ChatModelObservationContext.class);
+        when(context.getOperationMetadata()).thenReturn(new AiOperationMetadata("chat", "openai"));
         when(context.getRequest()).thenReturn(prompt);
 
         // Set up response if assistantOutput is provided
