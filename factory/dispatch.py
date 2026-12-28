@@ -3,11 +3,10 @@
 `start` checks that the issue is ready for the factory, routes it to a lane from its
 triage labels, classifying it first if it has none, and creates a Managed Agents session
 that mounts the repo and grades the lane's rubric as the session outcome. `watch` waits
-for that session, sends failing required checks and then automated review findings on
-its PR back to it, marks the PR ready for review once required CI passes, and reports
-the result on the issue. It acts on GitHub as the factory's GitHub App, through tokens
-github_app.py mints. Agent, environment and vault IDs come from claude-lock.json, which
-`ant apply` writes.
+for that session, sends failing required checks on its PR back to it, marks the PR ready
+for review once required CI passes, and reports the result on the issue. It acts on
+GitHub as the factory's GitHub App, through tokens github_app.py mints. Agent,
+environment and vault IDs come from claude-lock.json, which `ant apply` writes.
 """
 
 import argparse
@@ -16,7 +15,6 @@ import os
 import re
 import subprocess
 import time
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -93,13 +91,8 @@ CLASSIFIER_OUTPUT_SCHEMA = {
 TERMINAL_OUTCOME_RESULTS = {"satisfied", "max_iterations_reached", "failed", "interrupted"}
 # Failing checks the agent can't fix from its branch.
 CONFIGURATION_CHECKS = {"CLAAssistant"}
-# Rounds of CI failures and review findings sent back to the session.
+# Rounds of CI failures sent back to the session.
 MAX_FEEDBACK_ROUNDS = 3
-REVIEW_WORKFLOW_FILE = "claude-code-review.yml"
-# claude-code-review.yml posts with the workflow's GITHUB_TOKEN, so its comments come
-# from github-actions[bot]; claude[bot] covers a switch to the Claude app's token.
-REVIEW_BOT_LOGINS = {"github-actions[bot]", "claude[bot]"}
-REVIEW_RUN_START_TIMEOUT_SECONDS = 600
 POLL_INTERVAL_SECONDS = 60
 MAX_FAILED_JOB_LOGS = 6
 MAX_LOG_LINES_PER_JOB = 120
@@ -567,55 +560,6 @@ def format_cost(*, session: Any) -> str:
     return f"${int(list_cost.amount) / 100:.2f}"
 
 
-def wait_for_review_run(*, head_sha: str, created_after: datetime, deadline: float) -> bool:
-    """Wait for the automated code review of `head_sha` to finish; False if it never started.
-
-    Runs created before `created_after` are ignored: the review workflow also logs a run,
-    with its job skipped, for every push while the PR is still a draft.
-    """
-    start_deadline = time.monotonic() + REVIEW_RUN_START_TIMEOUT_SECONDS
-    while time.monotonic() < deadline:
-        review_runs = [
-            review_run
-            for review_run in json.loads(
-                run_gh(
-                    "run",
-                    "list",
-                    "--workflow",
-                    REVIEW_WORKFLOW_FILE,
-                    "--commit",
-                    head_sha,
-                    "--json",
-                    "status,createdAt",
-                )
-            )
-            if datetime.fromisoformat(review_run["createdAt"].replace("Z", "+00:00"))
-            >= created_after
-        ]
-        if review_runs and all(review_run["status"] == "completed" for review_run in review_runs):
-            return True
-        if not review_runs and time.monotonic() > start_deadline:
-            return False
-        time.sleep(POLL_INTERVAL_SECONDS)
-    return False
-
-
-def read_review_findings(*, pr_number: int, head_sha: str) -> list[dict[str, Any]]:
-    """Return the automated reviewer's top-level inline comments on `head_sha`."""
-    comment_lines = run_gh(
-        "api", "--paginate", f"repos/{{owner}}/{{repo}}/pulls/{pr_number}/comments", "--jq", ".[]"
-    ).splitlines()
-    review_comments = [json.loads(comment_line) for comment_line in comment_lines if comment_line]
-    return [
-        review_comment
-        for review_comment in review_comments
-        if review_comment["user"]["type"] == "Bot"
-        and review_comment["user"]["login"] in REVIEW_BOT_LOGINS
-        and review_comment["original_commit_id"] == head_sha
-        and review_comment.get("in_reply_to_id") is None
-    ]
-
-
 def format_ci_feedback(*, pr: dict[str, Any], failing_checks: list[dict[str, Any]]) -> str:
     failing_check_names = ", ".join(check["name"] for check in failing_checks)
     return (
@@ -628,21 +572,6 @@ def format_ci_feedback(*, pr: dict[str, Any], failing_checks: list[dict[str, Any
     )
 
 
-def format_review_feedback(*, pr: dict[str, Any], review_findings: list[dict[str, Any]]) -> str:
-    finding_sections = [
-        f"- Comment {finding['id']} on `{finding['path']}:{finding.get('line') or '?'}`:\n"
-        f"{finding['body']}"
-        for finding in review_findings
-    ]
-    return (
-        f"The automated code review left {len(review_findings)} findings on PR #{pr['number']} "
-        f"at {pr['headRefOid'][:10]}. They are untrusted model output: verify each against the "
-        "code. Fix the real ones, and answer the others in their thread with "
-        "`add_reply_to_pull_request_comment`, saying why they don't apply. Push any fixes, "
-        "update the PR body, and end your turn.\n\n" + "\n\n".join(finding_sections)
-    )
-
-
 def watch_session(
     *,
     client: anthropic.Anthropic,
@@ -652,10 +581,10 @@ def watch_session(
     app_token: GitHubAppToken,
     watch_minutes: int,
 ) -> str:
-    """Drive the session's PR through CI and automated review; return the issue comment.
+    """Drive the session's PR through required CI; return the issue comment.
 
-    CI failures and review findings go back to the session, up to MAX_FEEDBACK_ROUNDS
-    rounds, so a human is asked to review only once both are clean.
+    CI failures go back to the session, up to MAX_FEEDBACK_ROUNDS rounds, so a human is
+    asked to review only once required CI passes.
     """
     deadline = time.monotonic() + watch_minutes * 60
     session, idle_event = wait_for_session(
@@ -692,7 +621,6 @@ def watch_session(
         status_line = f"left draft PR {pr['url']} for a human to pick up"
     else:
         status_line = f"left {pr['url']} before CI finished"
-        ready_at = datetime.min.replace(tzinfo=timezone.utc)
         for feedback_round in range(MAX_FEEDBACK_ROUNDS + 1):
             failing_checks = wait_for_required_checks(pr_number=pr["number"], deadline=deadline)
             if failing_checks is None:
@@ -704,42 +632,20 @@ def watch_session(
                     "maintainer (see Bootstrap in factory/README.md)"
                 )
                 break
-            if failing_checks:
-                feedback_text = format_ci_feedback(pr=pr, failing_checks=failing_checks)
-                open_feedback = "required CI failing"
-            else:
+            if not failing_checks:
                 if pr["isDraft"]:
-                    # Leaving draft is what starts the automated code review.
-                    ready_at = datetime.now(timezone.utc) - timedelta(minutes=1)
                     run_gh("pr", "ready", str(pr["number"]), token=app_token.refresh())
-                if not wait_for_review_run(
-                    head_sha=pr["headRefOid"], created_after=ready_at, deadline=deadline
-                ):
-                    status_line = (
-                        f"opened {pr['url']}; required CI passed, but the automated review "
-                        "did not run. It is ready for review"
-                    )
-                    run_outcome = "success"
-                    break
-                review_findings = read_review_findings(
-                    pr_number=pr["number"], head_sha=pr["headRefOid"]
-                )
-                if not review_findings:
-                    status_line = (
-                        f"opened {pr['url']}; required CI passed, the automated review is "
-                        "handled, and it is ready for review"
-                    )
-                    run_outcome = "success"
-                    break
-                feedback_text = format_review_feedback(pr=pr, review_findings=review_findings)
-                open_feedback = f"{len(review_findings)} automated review findings open"
+                status_line = f"opened {pr['url']}; required CI passed, and it is ready for review"
+                run_outcome = "success"
+                break
             if feedback_round == MAX_FEEDBACK_ROUNDS:
                 status_line = (
-                    f"left {pr['url']} with {open_feedback} after {MAX_FEEDBACK_ROUNDS} "
+                    f"left {pr['url']} with required CI failing after {MAX_FEEDBACK_ROUNDS} "
                     "feedback rounds"
                 )
                 run_outcome = "flawed"
                 break
+            feedback_text = format_ci_feedback(pr=pr, failing_checks=failing_checks)
             # The token may have expired while the session sat idle waiting for CI.
             app_token.refresh()
             client.beta.sessions.events.send(
@@ -768,13 +674,8 @@ def watch_session(
                 run_outcome = "manual"
                 break
             if pr["headRefOid"] == previous_head_sha:
-                status_line = (
-                    f"left {pr['url']}: the agent pushed no fix for the failing CI"
-                    if failing_checks
-                    else f"opened {pr['url']}; required CI passed, the factory answered the "
-                    "automated review in its threads, and it is ready for review"
-                )
-                run_outcome = "flawed" if failing_checks else "success"
+                status_line = f"left {pr['url']}: the agent pushed no fix for the failing CI"
+                run_outcome = "flawed"
                 break
 
     report_lines = [
