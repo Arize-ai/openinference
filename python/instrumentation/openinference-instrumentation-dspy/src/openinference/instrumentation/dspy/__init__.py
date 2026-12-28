@@ -1117,6 +1117,13 @@ def _llm_input_messages(arguments: Mapping[str, Any]) -> Iterator[Tuple[str, Any
                 yield f"{LLM_INPUT_MESSAGES}.{i}.{MESSAGE_ROLE}", role
             if (content := message.get("content", None)) is not None:
                 yield f"{LLM_INPUT_MESSAGES}.{i}.{MESSAGE_CONTENT}", content
+            if (tool_call_id := message.get("tool_call_id", None)) is not None:
+                yield f"{LLM_INPUT_MESSAGES}.{i}.{MESSAGE_TOOL_CALL_ID}", tool_call_id
+            if isinstance(tool_calls := message.get("tool_calls"), list) and tool_calls:
+                yield (
+                    f"{LLM_INPUT_MESSAGES}.{i}.{MESSAGE_TOOL_CALLS}",
+                    [_dspy_tool_call(tool_call) for tool_call in tool_calls],
+                )
 
 
 def _lm15_to_dict(value: Any) -> Optional[Dict[str, Any]]:
