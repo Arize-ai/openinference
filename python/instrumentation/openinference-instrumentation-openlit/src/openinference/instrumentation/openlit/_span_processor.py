@@ -46,6 +46,11 @@ _LLM_PROVIDERS = {
     "xai",
 }
 
+# anthropic 2.x traces its own requests through the global tracer provider, so each call made
+# under openlit gets a child span with the same gen_ai.* attributes as openlit's span. Converting
+# it too would record every Anthropic call as two LLM spans.
+_SDK_INSTRUMENTATION_SCOPES = {"com.anthropic.sdk.python"}
+
 
 class OpenInferenceSpanProcessor(SpanProcessor):
     """
@@ -55,6 +60,9 @@ class OpenInferenceSpanProcessor(SpanProcessor):
     """
 
     def on_end(self, span: ReadableSpan) -> None:
+        scope = span.instrumentation_scope
+        if scope is not None and scope.name in _SDK_INSTRUMENTATION_SCOPES:
+            return
         attrs: Dict[str, Any] = dict(getattr(span, "_attributes", {}))
         oi_attrs = {}
 
