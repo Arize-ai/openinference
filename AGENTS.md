@@ -38,11 +38,8 @@ OpenInference is a multi-language monorepo providing OpenTelemetry-based instrum
 
 **Package Management:**
 ```bash
-# Install development dependencies
+# Install development dependencies (includes tox-uv)
 pip install -r python/dev-requirements.txt
-
-# Install tox-uv for testing automation
-pip install tox-uv==1.11.2
 
 # Compose namespace package
 tox run -e add_symlinks
