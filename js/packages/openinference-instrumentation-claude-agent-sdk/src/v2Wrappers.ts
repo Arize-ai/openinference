@@ -22,6 +22,7 @@ import {
   extractResultErrorAttributes,
   extractResultSuccessAttributes,
   formatPromptAttributes,
+  getResultErrorMessage,
   isAssistantMessage,
   isResultErrorMessage,
   isResultSuccessMessage,
@@ -86,13 +87,14 @@ export function wrapPrompt({
           // the finish reason is unavailable for those versions.
           if (isResultSuccessMessage(result)) {
             span.setAttributes(extractResultSuccessAttributes(result));
-            span.setStatus({ code: SpanStatusCode.OK });
           } else if (isResultErrorMessage(result)) {
             span.setAttributes(extractResultErrorAttributes(result));
-            span.setStatus({
-              code: SpanStatusCode.ERROR,
-              message: `Result error: ${result.subtype}`,
-            });
+          }
+          const errorMessage = getResultErrorMessage(result);
+          if (errorMessage !== undefined) {
+            span.setStatus({ code: SpanStatusCode.ERROR, message: errorMessage });
+          } else if (isResultSuccessMessage(result)) {
+            span.setStatus({ code: SpanStatusCode.OK });
           }
 
           toolTracker.endAllInFlight();
@@ -353,7 +355,7 @@ function createSessionProxy(
             try {
               for await (const msg of innerGen) {
                 processSessionMessage(msg, span!);
-                if (isResultErrorMessage(msg)) {
+                if (getResultErrorMessage(msg) !== undefined) {
                   hasError = true;
                 }
                 yield msg;
@@ -452,9 +454,10 @@ function processSessionMessage(msg: SDKMessage, span: Span): void {
     span.setAttributes(extractResultSuccessAttributes(msg));
   } else if (isResultErrorMessage(msg)) {
     span.setAttributes(extractResultErrorAttributes(msg));
-    span.setStatus({
-      code: SpanStatusCode.ERROR,
-      message: `Result error: ${msg.subtype}`,
-    });
+  }
+
+  const errorMessage = getResultErrorMessage(msg);
+  if (errorMessage !== undefined) {
+    span.setStatus({ code: SpanStatusCode.ERROR, message: errorMessage });
   }
 }

@@ -70,6 +70,15 @@ export function isResultMessage(msg: unknown): msg is SDKResultMessage {
 }
 
 /**
+ * Gets the span status message for a result that reports a failed run, or undefined if the
+ * message is not one.
+ */
+export function getResultErrorMessage(msg: unknown): string | undefined {
+  if (isResultErrorMessage(msg)) return `Result error: ${msg.subtype}`;
+  return undefined;
+}
+
+/**
  * Type guard: checks if a message is an assistant message.
  */
 export function isAssistantMessage(msg: unknown): msg is SDKAssistantMessage {

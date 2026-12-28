@@ -20,6 +20,7 @@ import {
   extractResultErrorAttributes,
   extractResultSuccessAttributes,
   formatPromptAttributes,
+  getResultErrorMessage,
   isAssistantMessage,
   isResultErrorMessage,
   isResultSuccessMessage,
@@ -101,7 +102,7 @@ export function wrapQuery({
               );
 
               if (!result.done) {
-                if (isResultErrorMessage(result.value)) {
+                if (getResultErrorMessage(result.value) !== undefined) {
                   hasError = true;
                 }
                 processMessage(result.value, span);
@@ -183,9 +184,10 @@ function processMessage(msg: SDKMessage, span: Span): void {
     span.setAttributes(extractResultSuccessAttributes(msg));
   } else if (isResultErrorMessage(msg)) {
     span.setAttributes(extractResultErrorAttributes(msg));
-    span.setStatus({
-      code: SpanStatusCode.ERROR,
-      message: `Result error: ${msg.subtype}`,
-    });
+  }
+
+  const errorMessage = getResultErrorMessage(msg);
+  if (errorMessage !== undefined) {
+    span.setStatus({ code: SpanStatusCode.ERROR, message: errorMessage });
   }
 }
