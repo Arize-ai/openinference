@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.87](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-v0.1.86...python-openinference-instrumentation-v0.1.87) (2026-12-28)
+
+
+### Features
+
+* **instrumentation:** add hide_reasoning to TraceConfig ([#4072](https://github.com/Arize-ai/openinference/issues/4072)) ([b797a4a](https://github.com/Arize-ai/openinference/commit/b797a4ac85585238eb13560c2d330e3d0afcd154))
+
 ## [0.1.86](https://github.com/Arize-ai/openinference/compare/python-openinference-instrumentation-v0.1.85...python-openinference-instrumentation-v0.1.86) (2026-12-11)
 
 
