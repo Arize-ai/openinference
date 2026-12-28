@@ -1145,7 +1145,9 @@ const getTokenCountAttributes = (
     result[SemanticConventions.LLM_TOKEN_COUNT_TOTAL] = totalCount;
   }
 
-  const reasoningCount = attributes[VercelAISemanticConventions.TOKEN_COUNT_REASONING];
+  const reasoningCount =
+    attributes[VercelAISemanticConventions.TOKEN_COUNT_REASONING] ??
+    attributes[VercelAISemanticConventions.TOKEN_COUNT_OUTPUT_DETAILS_REASONING];
   if (typeof reasoningCount === "number") {
     result[SemanticConventions.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING] = reasoningCount;
   }
