@@ -7,13 +7,63 @@ import type * as ServerStreamableHTTPModule from "@modelcontextprotocol/sdk/serv
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage, JSONRPCRequest } from "@modelcontextprotocol/sdk/types.js";
 import { context, diag, propagation } from "@opentelemetry/api";
+import type { Context, TextMapGetter } from "@opentelemetry/api";
+import { isTracingSuppressed } from "@opentelemetry/core";
 import type { InstrumentationConfig } from "@opentelemetry/instrumentation";
 import {
   InstrumentationBase,
   InstrumentationNodeModuleDefinition,
 } from "@opentelemetry/instrumentation";
 
+import { isDefined, isRecord, isString } from "@arizeai/openinference-core";
+
 import { VERSION } from "./version";
+
+/**
+ * Maximum string length accepted for values read from incoming MCP `params._meta`.
+ * Matches W3C Baggage's `BAGGAGE_MAX_TOTAL_LENGTH` (8192) and comfortably exceeds
+ * W3C Trace Context's `tracestate` limit (512).
+ */
+const MAX_META_PROPAGATION_VALUE_LENGTH = 8192;
+
+/**
+ * Restricted {@link TextMapGetter} for untrusted MCP `params._meta` payloads.
+ * Returns only own string properties within {@link MAX_META_PROPAGATION_VALUE_LENGTH}
+ * so non-string values (such as deeply nested arrays) and oversized strings cannot
+ * reach OpenTelemetry propagators.
+ */
+const META_TEXT_MAP_GETTER: TextMapGetter<unknown> = {
+  /**
+   * Reads an own string property within {@link MAX_META_PROPAGATION_VALUE_LENGTH}.
+   * @param carrier - Incoming `params._meta` value.
+   * @param key - Propagation header name requested by the propagator.
+   * @returns The string value when safe to extract, or `undefined` otherwise.
+   */
+  get(carrier: unknown, key: string): string | undefined {
+    if (!isRecord(carrier) || !Object.prototype.hasOwnProperty.call(carrier, key)) {
+      return undefined;
+    }
+    const value = carrier[key];
+    if (!isString(value) || value.length > MAX_META_PROPAGATION_VALUE_LENGTH) {
+      return undefined;
+    }
+    return value;
+  },
+  /**
+   * Lists own keys whose values are strings within {@link MAX_META_PROPAGATION_VALUE_LENGTH}.
+   * @param carrier - Incoming `params._meta` value.
+   * @returns Safe string-valued property names on `carrier`.
+   */
+  keys(carrier: unknown): string[] {
+    if (!isRecord(carrier)) {
+      return [];
+    }
+    return Object.keys(carrier).filter((key) => {
+      const value = carrier[key];
+      return isString(value) && value.length <= MAX_META_PROPAGATION_VALUE_LENGTH;
+    });
+  },
+};
 
 const CLIENT_SSE_MODULE_NAME = "@modelcontextprotocol/sdk/client/sse";
 const SERVER_SSE_MODULE_NAME = "@modelcontextprotocol/sdk/server/sse";
@@ -347,18 +397,43 @@ export class MCPInstrumentation extends InstrumentationBase<InstrumentationConfi
   private _getTransportSendPatch() {
     return (original: Transport["send"]) => {
       return function send(this: Transport, ...args: Parameters<Transport["send"]>) {
-        const message = args[0];
+        const [message, ...restArgs] = args;
         if (!MCPInstrumentation._isJSONRPCRequest(message)) {
           return original.apply(this, args);
         }
-        if (!message.params) {
-          message.params = {};
+        const activeContext = context.active();
+        if (isTracingSuppressed(activeContext)) {
+          return original.apply(this, args);
         }
-        if (!message.params._meta) {
-          message.params._meta = {};
+        const existingParams = message.params;
+        if (isDefined(existingParams) && !isRecord(existingParams)) {
+          return original.apply(this, args);
         }
-        propagation.inject(context.active(), message.params._meta);
-        return original.apply(this, args);
+        const existingMeta = existingParams?._meta;
+        if (isDefined(existingMeta) && !isRecord(existingMeta)) {
+          return original.apply(this, args);
+        }
+        const injectedMeta: Record<string, string> = {};
+        try {
+          propagation.inject(activeContext, injectedMeta);
+        } catch (error) {
+          diag.debug("Failed to inject trace context into MCP request _meta", error);
+          return original.apply(this, args);
+        }
+        if (Object.keys(injectedMeta).length === 0) {
+          return original.apply(this, args);
+        }
+        // Clone message, params, and _meta so caller-owned or reused objects are never mutated.
+        const clonedMeta = { ...existingMeta };
+        Object.assign(clonedMeta, injectedMeta);
+        const clonedMessage: JSONRPCRequest = {
+          ...message,
+          params: {
+            ...existingParams,
+            _meta: clonedMeta,
+          },
+        };
+        return original.apply(this, [clonedMessage, ...restArgs]);
       };
     };
   }
@@ -371,21 +446,61 @@ export class MCPInstrumentation extends InstrumentationBase<InstrumentationConfi
           return original.apply(this, args);
         }
 
-        this.onmessage = (...args) => {
-          const message = args[0];
+        this.onmessage = (...messageArgs) => {
+          const message = messageArgs[0];
           if (!MCPInstrumentation._isJSONRPCRequest(message)) {
-            return onmessage.apply(this, args);
+            return onmessage.apply(this, messageArgs);
           }
 
-          const ctx = propagation.extract(context.active(), message.params?._meta);
-          return context.with(ctx, () => {
-            return onmessage.apply(this, args);
+          const extractedContext = MCPInstrumentation._extractRequestContext(message);
+          return context.with(extractedContext, () => {
+            return onmessage.apply(this, messageArgs);
           });
         };
 
         return original.apply(this, args);
       };
     };
+  }
+
+  /**
+   * Extracts trace context and baggage from an incoming JSON-RPC request's `params._meta`
+   * using {@link META_TEXT_MAP_GETTER}, while preserving any baggage entries already set
+   * on the receiver's active context (such as server-authenticated identity keys).
+   * @param message - Incoming JSON-RPC request message.
+   * @returns The context to run `onmessage` under.
+   */
+  private static _extractRequestContext(message: JSONRPCRequest): Context {
+    const activeContext = context.active();
+    const meta = isRecord(message.params) ? message.params._meta : undefined;
+    if (!isRecord(meta)) {
+      return activeContext;
+    }
+
+    let extractedContext: Context;
+    try {
+      extractedContext = propagation.extract(activeContext, meta, META_TEXT_MAP_GETTER);
+    } catch (error) {
+      diag.debug("Failed to extract trace context from MCP request _meta", error);
+      return activeContext;
+    }
+
+    const activeBaggage = propagation.getBaggage(activeContext);
+    if (!activeBaggage) {
+      return extractedContext;
+    }
+    const extractedBaggage = propagation.getBaggage(extractedContext);
+    if (extractedBaggage === activeBaggage) {
+      return extractedContext;
+    }
+
+    // Re-apply receiver baggage entries so peer _meta.baggage cannot overwrite or erase them,
+    // while still allowing non-colliding peer keys to propagate on shared connections.
+    let mergedBaggage = extractedBaggage ?? propagation.createBaggage();
+    for (const [key, entry] of activeBaggage.getAllEntries()) {
+      mergedBaggage = mergedBaggage.setEntry(key, entry);
+    }
+    return propagation.setBaggage(extractedContext, mergedBaggage);
   }
 
   // A request has a method and request id. We check both primarily to differentiate from
