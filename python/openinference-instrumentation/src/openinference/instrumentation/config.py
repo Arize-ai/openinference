@@ -1,6 +1,7 @@
 import copy
 import inspect
 import os
+import re
 from dataclasses import dataclass, field, fields
 from types import TracebackType
 from typing import (
@@ -8,6 +9,7 @@ from typing import (
     Callable,
     Dict,
     FrozenSet,
+    Mapping,
     Optional,
     Type,
     Union,
@@ -104,6 +106,8 @@ OPENINFERENCE_HIDE_INPUT_TEXT = "OPENINFERENCE_HIDE_INPUT_TEXT"
 # Hides text from input messages, including message document content
 OPENINFERENCE_HIDE_OUTPUT_TEXT = "OPENINFERENCE_HIDE_OUTPUT_TEXT"
 # Hides text from output messages, including message document content
+OPENINFERENCE_HIDE_REASONING = "OPENINFERENCE_HIDE_REASONING"
+# Redacts reasoning content parts in input and output messages
 OPENINFERENCE_HIDE_EMBEDDING_VECTORS = "OPENINFERENCE_HIDE_EMBEDDING_VECTORS"
 # Deprecated: use OPENINFERENCE_HIDE_EMBEDDINGS_VECTORS instead
 OPENINFERENCE_HIDE_EMBEDDINGS_VECTORS = "OPENINFERENCE_HIDE_EMBEDDINGS_VECTORS"
@@ -146,6 +150,7 @@ DEFAULT_HIDE_OUTPUT_MESSAGES = False
 DEFAULT_HIDE_INPUT_IMAGES = False
 DEFAULT_HIDE_INPUT_TEXT = False
 DEFAULT_HIDE_OUTPUT_TEXT = False
+DEFAULT_HIDE_REASONING = False
 
 DEFAULT_HIDE_EMBEDDING_VECTORS = False  # Deprecated
 DEFAULT_HIDE_EMBEDDINGS_VECTORS = False
@@ -237,6 +242,21 @@ class TraceConfig:
         },
     )
     """Hides text from output messages, including message document content"""
+    hide_reasoning: Optional[bool] = field(
+        default=None,
+        metadata={
+            "env_var": OPENINFERENCE_HIDE_REASONING,
+            "default_value": DEFAULT_HIDE_REASONING,
+        },
+    )
+    """Redacts ``reasoning`` content parts (chain of thought) in input and output
+    messages and keeps the other parts, such as the answer text. A reasoning part
+    keeps its index and type, and its other attributes are replaced with
+    ``"__REDACTED__"``. It applies to message contents on spans recorded through
+    ``OITracer`` only: combine with ``hide_outputs`` (and ``hide_inputs`` for
+    replayed turns) if reasoning recorded elsewhere, such as in ``output.value``,
+    must not be exported. See spec/configuration/data-masking.md for the full
+    rules."""
     hide_embedding_vectors: Optional[bool] = field(
         default=None,
         metadata={
@@ -616,6 +636,60 @@ def _is_retrieval_document_content(key: str) -> bool:
         key.endswith(DocumentAttributes.DOCUMENT_CONTENT)
         or key.endswith(DocumentAttributes.DOCUMENT_METADATA)
     )
+
+
+_MESSAGES = "|".join(
+    re.escape(key)
+    for key in (SpanAttributes.LLM_INPUT_MESSAGES, SpanAttributes.LLM_OUTPUT_MESSAGES)
+)
+_MESSAGE_CONTENT_PART_KEY = re.compile(
+    rf"^((?:{_MESSAGES})\.\d+\.{re.escape(MessageAttributes.MESSAGE_CONTENTS)}\.\d+)\.(.+)$"
+)
+"""Splits e.g. ``llm.output_messages.0.message.contents.1.message_content.text`` into
+the part's prefix and the part attribute."""
+
+
+def _is_message_content_part(key: str) -> bool:
+    """True for an attribute of a content part of an input or output message."""
+    return _MESSAGE_CONTENT_PART_KEY.match(key) is not None
+
+
+_LazyAttributeValue = Union[AttributeValue, Callable[[], AttributeValue]]
+
+
+def _redact_reasoning_content_parts(
+    attributes: "Mapping[str, _LazyAttributeValue]",
+) -> Dict[str, _LazyAttributeValue]:
+    """
+    Replaces every attribute of a reasoning content part except its type with
+    ``REDACTED_VALUE``, without evaluating it; keys and other parts are unchanged.
+    Whether a part is reasoning depends on a sibling attribute, its type, which
+    ``TraceConfig.mask`` never sees.
+    """
+    type_key = MessageContentAttributes.MESSAGE_CONTENT_TYPE
+    keys_by_part: Dict[str, Dict[str, str]] = {}
+    for key in attributes:
+        if match := _MESSAGE_CONTENT_PART_KEY.match(key):
+            part_prefix, part_key = match.groups()
+            keys_by_part.setdefault(part_prefix, {})[part_key] = key
+    result = dict(attributes)
+    for part in keys_by_part.values():
+        if (type_attribute := part.get(type_key)) is None:
+            continue
+        try:
+            content_type = _resolve_lazy_value(result[type_attribute])
+        except Exception:
+            # It may be reasoning.
+            logger.exception("Failed to evaluate a message content type; redacting the part")
+            del result[type_attribute]
+        else:
+            result[type_attribute] = content_type
+            if content_type != "reasoning":
+                continue
+        for part_key, key in part.items():
+            if part_key != type_key:
+                result[key] = REDACTED_VALUE
+    return result
 
 
 def _is_input_image(key: str) -> bool:

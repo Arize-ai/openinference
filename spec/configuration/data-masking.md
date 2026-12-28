@@ -28,6 +28,24 @@ When messages are not already hidden, finer settings hide parts of them:
 - `OPENINFERENCE_HIDE_OUTPUT_TEXT` does the same for output messages.
 - `OPENINFERENCE_HIDE_INPUT_IMAGES` replaces image URLs in input messages with `"__REDACTED__"`.
 
+### Reasoning
+
+`OPENINFERENCE_HIDE_REASONING` redacts the message content parts whose `message_content.type` is `reasoning` in
+`llm.input_messages` and `llm.output_messages`. A reasoning part keeps its index and its `message_content.type`, and its
+other attributes, such as its text, signature and encrypted content, are replaced with `"__REDACTED__"`. The other parts,
+such as the answer text, are kept. A part whose type can't be evaluated is redacted as well, since it may be reasoning,
+and is recorded without a type; a part that records no type is kept.
+
+- No part is removed or re-indexed, so indices recorded elsewhere on the span still refer to the same part, for example
+  the content-block index that keys the Anthropic instrumentor's `citations` metadata.
+- It only redacts structured message contents. Reasoning an instrumentor also records elsewhere, such as a raw provider
+  response in `output.value`, is kept; set `OPENINFERENCE_HIDE_OUTPUTS` or `OPENINFERENCE_HIDE_INPUTS` if reasoning must
+  not be exported at all.
+- When messages are already hidden, it has no effect. With `OPENINFERENCE_HIDE_OUTPUT_TEXT` or
+  `OPENINFERENCE_HIDE_INPUT_TEXT`, the text of every part is redacted.
+- Python only, and only for instrumentors that record spans through `OITracer`. Instrumentors that convert spans in a
+  span processor instead, such as strands-agents and agent-framework, don't apply it.
+
 ## LLM Request Details
 
 - `OPENINFERENCE_HIDE_LLM_INVOCATION_PARAMETERS` hides `llm.invocation_parameters`, independent of input and output
