@@ -1,5 +1,5 @@
 import type { Context, Span, SpanOptions, Tracer } from "@opentelemetry/api";
-import { context as apiContext } from "@opentelemetry/api";
+import { context as apiContext, trace } from "@opentelemetry/api";
 
 import { getAttributesFromContext } from "../contextAttributes";
 import { OISpan } from "./OISpan";
@@ -91,7 +91,11 @@ export class OITracer implements Tracer {
           config: this.config,
         });
         openInferenceSpan.setAttributes(mergedAttributes);
-        return fn(openInferenceSpan);
+        // Replace the raw span in the active context with the masking OISpan so
+        // trace.getActiveSpan() honors TraceConfig and GenAI semconv derivation.
+        return apiContext.with(trace.setSpan(apiContext.active(), openInferenceSpan), () =>
+          fn(openInferenceSpan),
+        );
       },
     );
   }

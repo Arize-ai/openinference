@@ -26,6 +26,12 @@ import {
   traceTool,
   withSpan,
 } from "../../src/helpers";
+import {
+  OITracer,
+  OPENINFERENCE_HIDE_INPUTS,
+  OPENINFERENCE_HIDE_OUTPUTS,
+  REDACTED_VALUE,
+} from "../../src/trace";
 
 let spanExporter: InMemorySpanExporter;
 let tracerProvider: NodeTracerProvider;
@@ -343,6 +349,105 @@ describe("withSpan", () => {
 
     const span = spans[0];
     expect(span.attributes["test-attribute"]).toBe("test-value");
+  });
+
+  it("should mask attributes set via trace.getActiveSpan() after await when hide env vars are set", async () => {
+    const secretPrompt = "secret prompt";
+    const secretAnswer = "secret answer";
+    process.env[OPENINFERENCE_HIDE_INPUTS] = "true";
+    process.env[OPENINFERENCE_HIDE_OUTPUTS] = "true";
+
+    try {
+      const chat = withSpan(
+        async (prompt: string) => {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          trace.getActiveSpan()?.setAttributes(
+            getLLMAttributes({
+              provider: "openai",
+              modelName: "gpt-4o",
+              inputMessages: [{ role: "user", content: prompt }],
+              outputMessages: [{ role: "assistant", content: secretAnswer }],
+            }),
+          );
+          return secretAnswer;
+        },
+        { name: "chat", kind: "LLM" },
+      );
+
+      await chat(secretPrompt);
+
+      const [finishedSpan] = spanExporter.getFinishedSpans();
+      expect(finishedSpan).toBeDefined();
+      expect(finishedSpan.attributes[SemanticConventions.INPUT_VALUE]).toBe(REDACTED_VALUE);
+      expect(finishedSpan.attributes[SemanticConventions.OUTPUT_VALUE]).toBe(REDACTED_VALUE);
+      expect(finishedSpan.attributes[SemanticConventions.LLM_PROVIDER]).toBe("openai");
+      expect(finishedSpan.attributes[SemanticConventions.LLM_MODEL_NAME]).toBe("gpt-4o");
+      const serializedAttributes = JSON.stringify(finishedSpan.attributes);
+      expect(serializedAttributes).not.toContain(secretPrompt);
+      expect(serializedAttributes).not.toContain(secretAnswer);
+      const attributeKeys = Object.keys(finishedSpan.attributes);
+      expect(
+        attributeKeys.some((key) => key.startsWith(`${SemanticConventions.LLM_INPUT_MESSAGES}.`)),
+      ).toBe(false);
+      expect(
+        attributeKeys.some((key) => key.startsWith(`${SemanticConventions.LLM_OUTPUT_MESSAGES}.`)),
+      ).toBe(false);
+    } finally {
+      delete process.env[OPENINFERENCE_HIDE_INPUTS];
+      delete process.env[OPENINFERENCE_HIDE_OUTPUTS];
+    }
+  });
+
+  it("should redact message text set via trace.getActiveSpan() with an explicit OITracer", () => {
+    const oiTracer = new OITracer({
+      tracer: tracerProvider.getTracer("test"),
+      traceConfig: {
+        hideInputText: true,
+        hideOutputText: true,
+      },
+    });
+    const secretPrompt = "secret user message";
+    const secretAnswer = "secret assistant message";
+
+    const wrappedFn = withSpan(
+      (prompt: string) => {
+        trace.getActiveSpan()?.setAttributes(
+          getLLMAttributes({
+            provider: "openai",
+            modelName: "gpt-4o",
+            inputMessages: [{ role: "user", content: prompt }],
+            outputMessages: [{ role: "assistant", content: secretAnswer }],
+          }),
+        );
+        return secretAnswer;
+      },
+      { name: "redact-text", kind: "LLM", tracer: oiTracer },
+    );
+
+    wrappedFn(secretPrompt);
+
+    const [finishedSpan] = spanExporter.getFinishedSpans();
+    expect(finishedSpan).toBeDefined();
+    expect(
+      finishedSpan.attributes[
+        `${SemanticConventions.LLM_INPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_ROLE}`
+      ],
+    ).toBe("user");
+    expect(
+      finishedSpan.attributes[
+        `${SemanticConventions.LLM_INPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_CONTENT}`
+      ],
+    ).toBe(REDACTED_VALUE);
+    expect(
+      finishedSpan.attributes[
+        `${SemanticConventions.LLM_OUTPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_ROLE}`
+      ],
+    ).toBe("assistant");
+    expect(
+      finishedSpan.attributes[
+        `${SemanticConventions.LLM_OUTPUT_MESSAGES}.0.${SemanticConventions.MESSAGE_CONTENT}`
+      ],
+    ).toBe(REDACTED_VALUE);
   });
 
   it("should preserve this when the traced wrapper is invoked as a method", () => {
