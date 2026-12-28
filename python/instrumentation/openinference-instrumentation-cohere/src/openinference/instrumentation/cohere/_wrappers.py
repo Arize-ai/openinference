@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import logging
 from abc import ABC
 from contextlib import contextmanager
@@ -14,6 +16,7 @@ from typing import (
     Optional,
     Tuple,
 )
+from weakref import WeakSet
 
 import opentelemetry.context as context_api
 from opentelemetry import trace as trace_api
@@ -22,7 +25,9 @@ from opentelemetry.util.types import AttributeValue
 
 from openinference.instrumentation import (
     OITracer,
+    TraceConfig,
     get_attributes_from_context,
+    get_current_trace_config,
     safe_json_dumps,
 )
 from openinference.instrumentation.cohere._request_attributes_extractor import (
@@ -41,9 +46,25 @@ logger.addHandler(logging.NullHandler())
 class _WithTracer(ABC):
     """Base class for wrappers that need a tracer."""
 
-    def __init__(self, tracer: OITracer, *args: Any, **kwargs: Any) -> None:
+    # Every wrapper made, so that uninstrument() and a later instrument() reach the
+    # ones the Cohere SDK pins on each client instance: ``Client.__init__`` copies
+    # ``chat`` and ``chat_stream`` onto the instance, so unwrapping the class
+    # does not change what an existing client calls.
+    _instances: WeakSet[_WithTracer] = WeakSet()
+
+    def __init__(
+        self,
+        tracer: OITracer,
+        *args: Any,
+        config: Optional[TraceConfig] = None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(*args, **kwargs)
         self._tracer = tracer
+        # For the attributes that the tracer's key-based masking does not cover.
+        self._config = config or TraceConfig()
+        self._active = True
+        _WithTracer._instances.add(self)
         self._request_extractor = _RequestAttributesExtractor()
         self._response_extractor = _ResponseAttributesExtractor()
 
@@ -151,6 +172,16 @@ class _WithTracer(ABC):
                 ),
             )
 
+    def _is_disabled(self) -> bool:
+        return not self._active or bool(
+            context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY)
+        )
+
+    def _current_config(self) -> TraceConfig:
+        # Resolved at span start, as OITracer does, so that any using_trace_config
+        # override active for the call applies.
+        return get_current_trace_config(self._config)
+
     def _record_failure(self, span: _WithSpan, exception: BaseException) -> None:
         span.record_exception(exception)
         span.finish_tracing(
@@ -177,6 +208,7 @@ class _WithTracer(ABC):
         span: _WithSpan,
         response: Any,
         request_parameters: Mapping[str, Any],
+        config: TraceConfig,
     ) -> None:
         try:
             _finish_tracing(
@@ -184,7 +216,8 @@ class _WithTracer(ABC):
                 with_span=span,
                 # Token usage is fixed-size, so it is kept with the output value.
                 attributes=self._response_extractor.get_attributes_from_embed_response(
-                    response=response
+                    response=response,
+                    config=config,
                 ),
                 extra_attributes=(),
                 # Each text goes with its vector, so the span keeps or drops them
@@ -205,6 +238,7 @@ class _WithTracer(ABC):
         span: _WithSpan,
         response: Any,
         request_parameters: Mapping[str, Any],
+        config: TraceConfig,
     ) -> None:
         try:
             _finish_tracing(
@@ -216,6 +250,7 @@ class _WithTracer(ABC):
                 extra_attributes=self._response_extractor.get_extra_attributes_from_rerank_response(
                     response=response,
                     input_documents=request_parameters.get("documents"),
+                    config=config,
                 ),
             )
         except Exception:
@@ -274,7 +309,7 @@ class _ChatWrapper(_WithTracer):
         args: Tuple[Any, ...],
         kwargs: Mapping[str, Any],
     ) -> Any:
-        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+        if self._is_disabled():
             return wrapped(*args, **kwargs)
 
         request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
@@ -298,7 +333,7 @@ class _AsyncChatWrapper(_WithTracer):
         args: Tuple[Any, ...],
         kwargs: Mapping[str, Any],
     ) -> Any:
-        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+        if self._is_disabled():
             return await wrapped(*args, **kwargs)
 
         request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
@@ -322,7 +357,7 @@ class _ChatStreamWrapper(_WithTracer):
         args: Tuple[Any, ...],
         kwargs: Mapping[str, Any],
     ) -> Any:
-        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+        if self._is_disabled():
             return wrapped(*args, **kwargs)
 
         request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
@@ -351,7 +386,7 @@ class _AsyncChatStreamWrapper(_WithTracer):
         args: Tuple[Any, ...],
         kwargs: Mapping[str, Any],
     ) -> Any:
-        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+        if self._is_disabled():
             return wrapped(*args, **kwargs)
 
         request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
@@ -374,17 +409,18 @@ class _EmbedWrapper(_WithTracer):
         args: Tuple[Any, ...],
         kwargs: Mapping[str, Any],
     ) -> Any:
-        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+        if self._is_disabled():
             return wrapped(*args, **kwargs)
 
         request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
+        config = self._current_config()
         with self._start_as_current_embed_span("CreateEmbeddings", request_parameters) as span:
             try:
                 response = wrapped(*args, **kwargs)
             except BaseException as exception:
                 self._record_failure(span, exception)
                 raise
-            self._finalize_embed_response(span, response, request_parameters)
+            self._finalize_embed_response(span, response, request_parameters, config)
         return response
 
 
@@ -398,17 +434,18 @@ class _AsyncEmbedWrapper(_WithTracer):
         args: Tuple[Any, ...],
         kwargs: Mapping[str, Any],
     ) -> Any:
-        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+        if self._is_disabled():
             return await wrapped(*args, **kwargs)
 
         request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
+        config = self._current_config()
         with self._start_as_current_embed_span("CreateEmbeddings", request_parameters) as span:
             try:
                 response = await wrapped(*args, **kwargs)
             except BaseException as exception:
                 self._record_failure(span, exception)
                 raise
-            self._finalize_embed_response(span, response, request_parameters)
+            self._finalize_embed_response(span, response, request_parameters, config)
         return response
 
 
@@ -422,17 +459,18 @@ class _RerankWrapper(_WithTracer):
         args: Tuple[Any, ...],
         kwargs: Mapping[str, Any],
     ) -> Any:
-        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+        if self._is_disabled():
             return wrapped(*args, **kwargs)
 
         request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
+        config = self._current_config()
         with self._start_as_current_rerank_span("ClientV2.rerank", request_parameters) as span:
             try:
                 response = wrapped(*args, **kwargs)
             except BaseException as exception:
                 self._record_failure(span, exception)
                 raise
-            self._finalize_rerank_response(span, response, request_parameters)
+            self._finalize_rerank_response(span, response, request_parameters, config)
         return response
 
 
@@ -446,17 +484,18 @@ class _AsyncRerankWrapper(_WithTracer):
         args: Tuple[Any, ...],
         kwargs: Mapping[str, Any],
     ) -> Any:
-        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+        if self._is_disabled():
             return await wrapped(*args, **kwargs)
 
         request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
+        config = self._current_config()
         with self._start_as_current_rerank_span("AsyncClientV2.rerank", request_parameters) as span:
             try:
                 response = await wrapped(*args, **kwargs)
             except BaseException as exception:
                 self._record_failure(span, exception)
                 raise
-            self._finalize_rerank_response(span, response, request_parameters)
+            self._finalize_rerank_response(span, response, request_parameters, config)
         return response
 
 

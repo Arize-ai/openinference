@@ -1,12 +1,22 @@
 import base64
 import logging
 import struct
-import warnings
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, Sequence, Tuple
+from typing import (
+    AbstractSet,
+    Any,
+    Dict,
+    FrozenSet,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    Sequence,
+    Tuple,
+)
 
 from opentelemetry.util.types import AttributeValue
 
-from openinference.instrumentation import get_reranker_attributes, safe_json_dumps
+from openinference.instrumentation import TraceConfig, get_reranker_attributes, safe_json_dumps
 from openinference.instrumentation.cohere._request_attributes_extractor import (
     _as_reranker_documents,
     _embed_texts,
@@ -27,19 +37,31 @@ logger.addHandler(logging.NullHandler())
 
 
 class _ResponseAttributesExtractor:
-    def get_attributes(self, response: Any) -> Iterator[Tuple[str, AttributeValue]]:
+    def get_attributes(
+        self,
+        response: Any,
+        exclude: AbstractSet[str] = frozenset(),
+    ) -> Iterator[Tuple[str, AttributeValue]]:
+        """Yield the response as ``output.value``, leaving out the fields in ``exclude``."""
         try:
-            with warnings.catch_warnings():
-                # Pydantic emits serializer warnings for union-typed response fields
-                # whose server-sent shape is not an exact match. `warnings=False` on
-                # `model_dump_json()` is Pydantic v2 only, so suppress them here to
-                # keep instrumentation from polluting the caller's stderr.
-                warnings.simplefilter("ignore")
-                value = response.model_dump_json(exclude_unset=True)
+            # Cohere's models serialize to JSON through their `dict()`, which passes
+            # `warnings=False` on to Pydantic, keeping serializer warnings for
+            # union-typed fields off the caller's stderr. `model_dump_json()` would
+            # not pass it on, and swapping `warnings.filters` with `catch_warnings()`
+            # is not thread-safe: it can leave a blanket ignore filter behind for the
+            # whole process.
+            data = response.dict(warnings=False)
         except Exception:
+            if exclude:
+                # str() would include the fields that must be left out.
+                return
             yield SpanAttributes.OUTPUT_VALUE, str(response)
             return
-        yield SpanAttributes.OUTPUT_VALUE, value
+        if exclude:
+            if not isinstance(data, Mapping):
+                return
+            data = {key: value for key, value in data.items() if key not in exclude}
+        yield SpanAttributes.OUTPUT_VALUE, safe_json_dumps(data)
         yield SpanAttributes.OUTPUT_MIME_TYPE, "application/json"
 
     def get_extra_attributes(
@@ -56,8 +78,9 @@ class _ResponseAttributesExtractor:
     def get_attributes_from_embed_response(
         self,
         response: Any,
+        config: TraceConfig,
     ) -> Iterator[Tuple[str, AttributeValue]]:
-        yield from self.get_attributes(response)
+        yield from self.get_attributes(response, exclude=_hidden_embed_response_fields(config))
         if meta := _get_attribute(response, "meta"):
             yield from self._get_attributes_from_usage(meta)
 
@@ -89,6 +112,7 @@ class _ResponseAttributesExtractor:
         self,
         response: Any,
         input_documents: Any,
+        config: TraceConfig,
     ) -> Iterator[Tuple[str, AttributeValue]]:
         documents = _replayable_sequence(input_documents)
         if documents is None:
@@ -108,7 +132,10 @@ class _ResponseAttributesExtractor:
                 or index >= len(converted_input_documents)
             ):
                 continue
-            document = dict(converted_input_documents[index])
+            # Cohere returns only an index and a score, so a ranked document's
+            # content, id and metadata are copies of the request's. They are left
+            # out when the span hides its inputs, keeping the score.
+            document = {} if config.hide_inputs else dict(converted_input_documents[index])
             score = _get_attribute(result, "relevance_score")
             if isinstance(score, (int, float)) and not isinstance(score, bool):
                 document["score"] = float(score)
@@ -172,6 +199,22 @@ class _ResponseAttributesExtractor:
         # Prompt tokens served from Cohere's inference cache (a float in the SDK).
         if (cached_tokens := getattr(usage, "cached_tokens", None)) is not None:
             yield SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ, int(cached_tokens)
+
+
+def _hidden_embed_response_fields(config: TraceConfig) -> FrozenSet[str]:
+    """The embed response fields that ``config`` keeps out of ``output.value``.
+
+    The response repeats the vectors and the request's texts and images, which the
+    masking of the ``embedding.embeddings.*`` and ``input.*`` attributes does not reach.
+    """
+    hidden = set()
+    if config.hide_embedding_vectors or config.hide_embeddings_vectors:
+        hidden.add("embeddings")
+    if config.hide_inputs or config.hide_embeddings_text:
+        hidden.add("texts")
+    if config.hide_inputs or config.hide_input_images:
+        hidden.add("images")
+    return frozenset(hidden)
 
 
 def _content_text(content: Any) -> str:

@@ -3,6 +3,9 @@ import base64
 import gc
 import json
 import struct
+import threading
+import time
+import warnings
 from contextlib import asynccontextmanager, contextmanager
 from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Sequence, cast
@@ -18,6 +21,7 @@ from cohere.types import (
     EmbedByTypeResponse,
     EmbedByTypeResponseEmbeddings,
     EmbedInput,
+    Image,
     TextAssistantMessageResponseContentItem,
     TextEmbedContent,
     ToolCallV2,
@@ -44,6 +48,7 @@ from openinference.instrumentation import (
     OITracer,
     TraceConfig,
     using_attributes,
+    using_trace_config,
 )
 from openinference.instrumentation.cohere import CohereInstrumentor
 from openinference.semconv.trace import (
@@ -1956,3 +1961,318 @@ def test_finish_reason_values(
     assert len(spans) == 1
     attrs = dict(spans[0].attributes or {})
     assert attrs.get(SpanAttributes.LLM_FINISH_REASON) == finish_reason
+
+
+def _embed_response_echoing_inputs() -> EmbedByTypeResponse:
+    return EmbedByTypeResponse(
+        id="emb-echo",
+        embeddings=EmbedByTypeResponseEmbeddings(float_=[[0.123456, 0.654321]]),
+        texts=["patient SSN 078-05-1120"],
+        images=[Image(width=8, height=8, format="image/png", bit_depth=24)],
+        meta=ApiMeta(tokens=ApiMetaTokens(input_tokens=5)),
+    )
+
+
+def _embed(client: "cohere.ClientV2") -> None:
+    client.embed(
+        model="embed-v4.0",
+        texts=["patient SSN 078-05-1120"],
+        input_type="search_document",
+        embedding_types=["float"],
+    )
+
+
+@pytest.mark.parametrize(
+    "config, expected_keys",
+    [
+        pytest.param(
+            TraceConfig(hide_embeddings_vectors=True),
+            {"id", "texts", "images", "meta"},
+            id="hide_embeddings_vectors",
+        ),
+        pytest.param(
+            TraceConfig(hide_embedding_vectors=True),
+            {"id", "texts", "images", "meta"},
+            id="deprecated_hide_embedding_vectors",
+        ),
+        pytest.param(
+            TraceConfig(hide_embeddings_text=True),
+            {"id", "embeddings", "images", "meta"},
+            id="hide_embeddings_text",
+        ),
+        pytest.param(
+            TraceConfig(hide_input_images=True),
+            {"id", "embeddings", "texts", "meta"},
+            id="hide_input_images",
+        ),
+        pytest.param(
+            TraceConfig(hide_inputs=True),
+            {"id", "embeddings", "meta"},
+            id="hide_inputs",
+        ),
+        pytest.param(
+            TraceConfig(hide_inputs=True, hide_embeddings_text=True, hide_embeddings_vectors=True),
+            {"id", "meta"},
+            id="hide_inputs_text_and_vectors",
+        ),
+    ],
+)
+def test_embed_output_value_leaves_out_hidden_response_fields(
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    config: TraceConfig,
+    expected_keys: Any,
+) -> None:
+    """The embed response repeats the vectors and the request's texts and images, so
+    output.value must leave out whatever the trace config hides elsewhere on the span."""
+    fake_response = _embed_response_echoing_inputs()
+    monkeypatch.setattr(RawV2Client, "embed", lambda self, **k: SimpleNamespace(data=fake_response))
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    CohereInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
+        tracer_provider=tracer_provider, config=config
+    )
+
+    _embed(_client())
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    output_value = json.loads(str(attrs[SpanAttributes.OUTPUT_VALUE]))
+    assert set(output_value) == expected_keys
+    assert output_value["id"] == "emb-echo"
+    assert output_value["meta"] == {"tokens": {"input_tokens": 5.0}}
+    if "embeddings" in expected_keys:
+        assert output_value["embeddings"] == {"float": [[0.123456, 0.654321]]}
+    if "texts" in expected_keys:
+        assert output_value["texts"] == ["patient SSN 078-05-1120"]
+    assert attrs[SpanAttributes.OUTPUT_MIME_TYPE] == "application/json"
+    assert attrs[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 5
+
+
+def test_embed_output_value_respects_using_trace_config(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_response = _embed_response_echoing_inputs()
+    monkeypatch.setattr(RawV2Client, "embed", lambda self, **k: SimpleNamespace(data=fake_response))
+
+    with using_trace_config(hide_embeddings_text=True, hide_embeddings_vectors=True):
+        _embed(_client())
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    output_value = json.loads(str(attrs[SpanAttributes.OUTPUT_VALUE]))
+    assert set(output_value) == {"id", "images", "meta"}
+    text_key = f"{SpanAttributes.EMBEDDING_EMBEDDINGS}.0.{EmbeddingAttributes.EMBEDDING_TEXT}"
+    vector_key = f"{SpanAttributes.EMBEDDING_EMBEDDINGS}.0.{EmbeddingAttributes.EMBEDDING_VECTOR}"
+    assert attrs[text_key] == REDACTED_VALUE
+    assert attrs[vector_key] == REDACTED_VALUE
+
+
+@pytest.mark.parametrize("scoped", [False, True], ids=["instrumentor_config", "scoped"])
+def test_rerank_output_documents_keep_only_scores_when_inputs_hidden(
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    scoped: bool,
+) -> None:
+    """Cohere returns only an index and a score per result, so the output documents'
+    content, id and metadata are copies of the request's and hidden with the inputs."""
+    monkeypatch.setattr(
+        RawV2Client, "rerank", lambda self, **k: SimpleNamespace(data=_rerank_response())
+    )
+    if not scoped:
+        CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+        CohereInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
+            tracer_provider=tracer_provider, config=TraceConfig(hide_inputs=True)
+        )
+    documents: Any = [
+        "secret patient note one",
+        {"id": "secret-doc-id", "text": "secret patient note two", "metadata": "secret-meta"},
+    ]
+
+    with using_trace_config(hide_inputs=True) if scoped else using_attributes():
+        _client().rerank(model="rerank-v3.5", query="secret query", documents=documents, top_n=2)
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert attrs[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
+    assert attrs[RerankerAttributes.RERANKER_QUERY] == REDACTED_VALUE
+    output_prefix = RerankerAttributes.RERANKER_OUTPUT_DOCUMENTS
+    assert {key: value for key, value in attrs.items() if key.startswith(output_prefix)} == {
+        f"{output_prefix}.0.{DocumentAttributes.DOCUMENT_SCORE}": 0.95,
+        f"{output_prefix}.1.{DocumentAttributes.DOCUMENT_SCORE}": 0.4,
+    }
+    output_value = json.loads(str(attrs[SpanAttributes.OUTPUT_VALUE]))
+    assert output_value["results"][0] == {"index": 1, "relevance_score": 0.95}
+    assert "secret" not in json.dumps(attrs, default=str)
+
+
+def test_existing_client_chat_is_not_traced_after_uninstrument(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The SDK's Client.__init__ copies chat and chat_stream onto each instance, so a
+    client keeps the wrapper it was created with after the class is unwrapped."""
+    monkeypatch.setattr(
+        RawV2Client, "chat", lambda self, **k: SimpleNamespace(data=_text_response())
+    )
+    client = _client()  # created while instrumented
+
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    client.chat(model="command-a-03-2025", messages=[_user_message("SSN 078-05-1120")])
+
+    assert in_memory_span_exporter.get_finished_spans() == ()
+
+
+def test_existing_client_chat_stream_is_not_traced_after_uninstrument(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(RawV2Client, "chat_stream", _raw_stream(_stream_events()))
+    client = _client()
+
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    list(client.chat_stream(model="command-a-03-2025", messages=[_user_message("SSN 078-05-1120")]))
+
+    assert in_memory_span_exporter.get_finished_spans() == ()
+
+
+async def test_existing_async_client_chat_is_not_traced_after_uninstrument(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _mock_chat(self: Any, **k: Any) -> Any:
+        return SimpleNamespace(data=_text_response())
+
+    monkeypatch.setattr(AsyncRawV2Client, "chat", _mock_chat)
+    client = cohere.AsyncClientV2(api_key="fake-key")
+
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    await client.chat(model="command-a-03-2025", messages=[_user_message("SSN 078-05-1120")])
+
+    assert in_memory_span_exporter.get_finished_spans() == ()
+
+
+def test_existing_client_chat_uses_trace_config_of_later_instrument(
+    in_memory_span_exporter: InMemorySpanExporter,
+    tracer_provider: TracerProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        RawV2Client, "chat", lambda self, **k: SimpleNamespace(data=_text_response())
+    )
+    client = _client()  # created before masking is configured
+
+    CohereInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    CohereInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
+        tracer_provider=tracer_provider,
+        config=TraceConfig(hide_inputs=True, hide_outputs=True),
+    )
+    client.chat(model="command-a-03-2025", messages=[_user_message("SSN 078-05-1120")])
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    attrs = dict(span.attributes or {})
+    assert span.name == "ClientV2.chat"
+    assert attrs[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
+    assert attrs[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
+    assert "078-05-1120" not in json.dumps(attrs, default=str)
+
+
+class _FilterObservingEmbedResponse(EmbedByTypeResponse):
+    """A real embed response that records the warnings filters in force while it is
+    serialized."""
+
+    observed_filters: Any = None
+
+    def dict(self, **kwargs: Any) -> Dict[str, Any]:
+        type(self).observed_filters.append(list(warnings.filters))
+        return super().dict(**kwargs)
+
+
+def test_response_serialization_leaves_warnings_filters_alone_and_emits_no_warnings(
+    in_memory_span_exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Serializing a response must not swap the process-wide warnings filters, which is
+    not thread-safe, and must still keep Pydantic's serializer warnings for a response
+    whose shape does not match the SDK's types away from the caller."""
+    _FilterObservingEmbedResponse.observed_filters = []
+    mismatched = _FilterObservingEmbedResponse.model_construct(
+        id="emb-mismatch", embeddings={"float": "not-a-list"}, texts=["hello"]
+    )
+    monkeypatch.setattr(RawV2Client, "embed", lambda self, **k: SimpleNamespace(data=mismatched))
+    # Built first: creating a client can import modules that add their own filters.
+    client = _client()
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        baseline = list(warnings.filters)
+        _embed(client)
+
+    assert _FilterObservingEmbedResponse.observed_filters == [baseline]
+    assert [str(w.message) for w in caught if "serializ" in str(w.message).lower()] == []
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    output_value = json.loads(str((span.attributes or {})[SpanAttributes.OUTPUT_VALUE]))
+    assert output_value["id"] == "emb-mismatch"
+
+
+class _OverlappingEmbedResponse(EmbedByTypeResponse):
+    """A real embed response whose serialization holds two threads inside it together.
+
+    Thread A serializes first and waits until thread B has started serializing; B then
+    waits until the process-wide warnings filters are back to their baseline. If
+    serialization swaps the global filter list, as warnings.catch_warnings() does, A
+    leaves first and B restores A's temporary list, leaving it in place.
+    """
+
+    _timeout = 5.0
+    _state: Any = None
+
+    def dict(self, **kwargs: Any) -> Dict[str, Any]:
+        state: Dict[str, Any] = type(self)._state
+        value = super().dict(**kwargs)
+        if threading.current_thread().name == "thread-a":
+            state["a_inside"].set()
+            state["b_inside"].wait(self._timeout)
+        else:
+            state["b_inside"].set()
+            deadline = time.monotonic() + self._timeout
+            while warnings.filters != state["baseline"] and time.monotonic() < deadline:
+                time.sleep(0.001)
+        return value
+
+
+def test_concurrent_embed_calls_leave_warnings_filters_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Built before the baseline is taken: creating a client can import modules that
+    # add their own filters.
+    client = _client()
+    state: Dict[str, Any] = {
+        "a_inside": threading.Event(),
+        "b_inside": threading.Event(),
+        "baseline": list(warnings.filters),
+    }
+    _OverlappingEmbedResponse._state = state
+    fake_response = _OverlappingEmbedResponse(
+        id="emb-race",
+        embeddings=EmbedByTypeResponseEmbeddings(float_=[[0.1, 0.2]]),
+        meta=ApiMeta(tokens=ApiMetaTokens(input_tokens=1)),
+    )
+    monkeypatch.setattr(RawV2Client, "embed", lambda self, **k: SimpleNamespace(data=fake_response))
+
+    thread_a = threading.Thread(target=_embed, args=(client,), name="thread-a")
+    thread_b = threading.Thread(target=_embed, args=(client,), name="thread-b")
+    original_filters = warnings.filters
+    try:
+        thread_a.start()
+        assert state["a_inside"].wait(5.0)
+        thread_b.start()
+        thread_a.join(10)
+        thread_b.join(10)
+        filters_after = list(warnings.filters)
+    finally:
+        setattr(warnings, "filters", original_filters)  # keep a leak out of later tests
+
+    assert filters_after == state["baseline"]

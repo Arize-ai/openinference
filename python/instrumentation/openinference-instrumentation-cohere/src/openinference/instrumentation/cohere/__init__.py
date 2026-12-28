@@ -36,6 +36,7 @@ class CohereInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
             _ChatWrapper,
             _EmbedWrapper,
             _RerankWrapper,
+            _WithTracer,
         )
 
         if not (tracer_provider := kwargs.get("tracer_provider")):
@@ -48,23 +49,38 @@ class CohereInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
             trace_api.get_tracer(__name__, __version__, tracer_provider),
             config=config,
         )
+        # Re-arm the wrappers that clients created under an earlier instrument() kept
+        # on their instances, with this tracer and config.
+        for existing_wrapper in list(_WithTracer._instances):
+            existing_wrapper._tracer = self._tracer
+            existing_wrapper._config = config
+            existing_wrapper._active = True
 
         # ``cohere.ClientV2`` / ``AsyncClientV2`` inherit these methods from the
         # base classes below, so wrapping the base methods covers both the sync
         # and async clients.
         for class_name, wrapper in (
-            ("V2Client.chat", _ChatWrapper(tracer=self._tracer)),
-            ("AsyncV2Client.chat", _AsyncChatWrapper(tracer=self._tracer)),
-            ("V2Client.chat_stream", _ChatStreamWrapper(tracer=self._tracer)),
-            ("AsyncV2Client.chat_stream", _AsyncChatStreamWrapper(tracer=self._tracer)),
-            ("V2Client.embed", _EmbedWrapper(tracer=self._tracer)),
-            ("AsyncV2Client.embed", _AsyncEmbedWrapper(tracer=self._tracer)),
-            ("V2Client.rerank", _RerankWrapper(tracer=self._tracer)),
-            ("AsyncV2Client.rerank", _AsyncRerankWrapper(tracer=self._tracer)),
+            ("V2Client.chat", _ChatWrapper(tracer=self._tracer, config=config)),
+            ("AsyncV2Client.chat", _AsyncChatWrapper(tracer=self._tracer, config=config)),
+            ("V2Client.chat_stream", _ChatStreamWrapper(tracer=self._tracer, config=config)),
+            (
+                "AsyncV2Client.chat_stream",
+                _AsyncChatStreamWrapper(tracer=self._tracer, config=config),
+            ),
+            ("V2Client.embed", _EmbedWrapper(tracer=self._tracer, config=config)),
+            ("AsyncV2Client.embed", _AsyncEmbedWrapper(tracer=self._tracer, config=config)),
+            ("V2Client.rerank", _RerankWrapper(tracer=self._tracer, config=config)),
+            ("AsyncV2Client.rerank", _AsyncRerankWrapper(tracer=self._tracer, config=config)),
         ):
             wrap_function_wrapper("cohere.v2.client", class_name, wrapper)
 
     def _uninstrument(self, **kwargs: Any) -> None:
+        from openinference.instrumentation.cohere._wrappers import _WithTracer
+
+        # Turn off the wrappers that client instances keep after the class
+        # attributes are unwrapped.
+        for wrapper in list(_WithTracer._instances):
+            wrapper._active = False
         cohere_module = import_module("cohere.v2.client")
         for class_name, method_name in (
             ("V2Client", "chat"),
