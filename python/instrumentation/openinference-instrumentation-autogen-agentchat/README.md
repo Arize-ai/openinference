@@ -19,7 +19,7 @@ In this example we will instrument a simple Autogen AgentChat application and ob
 Install required packages.
 
 ```shell
-pip install openinference-instrumentation-autogen-agentchat autogen-agentchat arize-phoenix opentelemetry-sdk opentelemetry-exporter-otlp
+pip install openinference-instrumentation-autogen-agentchat autogen-agentchat "autogen-ext[openai]" arize-phoenix opentelemetry-sdk opentelemetry-exporter-otlp
 ```
 
 Start the phoenix server so that it is ready to collect traces.
@@ -51,7 +51,15 @@ AutogenAgentChatInstrumentor().instrument(tracer_provider=tracer_provider)
 
 async def main():
     model_client = OpenAIChatCompletionClient(
-        model="gpt-3.5-turbo",
+        model="gpt-5.4-mini",
+        # AutoGen needs this for models it does not list itself
+        model_info={
+            "vision": True,
+            "function_calling": True,
+            "json_output": True,
+            "structured_output": True,
+            "family": "unknown",
+        },
     )
 
     def get_weather(city: str) -> str:
@@ -100,7 +108,15 @@ AutogenAgentChatInstrumentor().instrument(tracer_provider=tracer_provider)
 
 async def main():
     model_client = OpenAIChatCompletionClient(
-        model="gpt-4",
+        model="gpt-5.4-mini",
+        # AutoGen needs this for models it does not list itself
+        model_info={
+            "vision": True,
+            "function_calling": True,
+            "json_output": True,
+            "structured_output": True,
+            "family": "unknown",
+        },
     )
 
     # Create two agents: a primary and a critic

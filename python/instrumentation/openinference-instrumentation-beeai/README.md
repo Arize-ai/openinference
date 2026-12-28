@@ -15,7 +15,7 @@ This quickstart shows you how to instrument your guardrailed LLM application
 Install required packages.
 
 ```shell
-pip install beeai-framework arize-phoenix opentelemetry-sdk opentelemetry-exporter-otlp
+pip install "beeai-framework[duckduckgo,wikipedia]" arize-phoenix opentelemetry-sdk opentelemetry-exporter-otlp
 ```
 
 Start Phoenix in the background as a collector. By default, it listens on http://localhost:6006. You can visit the app via a browser at the same address. (Phoenix does not send data over the internet. It only operates locally on your machine.)
@@ -63,12 +63,12 @@ import sys
 import traceback
 
 from beeai_framework.agents.react import ReActAgent
-from beeai_framework.agents.types import AgentExecutionConfig
 from beeai_framework.backend.chat import ChatModel
 from beeai_framework.backend.types import ChatModelParameters
 from beeai_framework.errors import FrameworkError
 from beeai_framework.memory import TokenMemory
-from beeai_framework.tools.search import DuckDuckGoSearchTool, WikipediaTool
+from beeai_framework.tools.search.duckduckgo import DuckDuckGoSearchTool
+from beeai_framework.tools.search.wikipedia import WikipediaTool
 from beeai_framework.tools.tool import AnyTool
 from beeai_framework.tools.weather.openmeteo import OpenMeteoTool
 from openinference_setup import setup_observability
@@ -93,13 +93,10 @@ prompt = "What's the current weather in Las Vegas?"
 
 async def main() -> None:
     response = await agent.run(
-        prompt=prompt,
-        execution=AgentExecutionConfig(
-            max_retries_per_step=3, total_max_retries=10, max_iterations=20
-        ),
+        prompt, max_retries_per_step=3, total_max_retries=10, max_iterations=20
     )
 
-    print("Agent 🤖 : ", response.result.text)
+    print("Agent 🤖 : ", response.last_message.text)
 
 
 if __name__ == "__main__":
