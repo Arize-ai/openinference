@@ -267,10 +267,14 @@ describe("MCPInstrumentation _meta propagation hardening (#4734)", () => {
     propagators: [new W3CTraceContextPropagator(), new W3CBaggagePropagator()],
   });
 
+  let injectObserver: ((carrier: unknown, setter: TextMapSetter<unknown>) => void) | null = null;
   let extractObserver: ((carrier: unknown, getter: TextMapGetter<unknown>) => void) | null = null;
 
   const delegatingPropagator: TextMapPropagator = {
     inject(activeContext: Context, carrier: unknown, setter: TextMapSetter<unknown>) {
+      if (injectObserver) {
+        injectObserver(carrier, setter);
+      }
       w3cPropagator.inject(activeContext, carrier, setter);
     },
     extract(activeContext: Context, carrier: unknown, getter: TextMapGetter<unknown>) {
@@ -308,6 +312,7 @@ describe("MCPInstrumentation _meta propagation hardening (#4734)", () => {
   });
 
   beforeEach(() => {
+    injectObserver = null;
     extractObserver = null;
   });
 
@@ -424,10 +429,13 @@ describe("MCPInstrumentation _meta propagation hardening (#4734)", () => {
       let nullProtoTraceparent: unknown = "unset";
       let returnedKeys: string[] = [];
 
+      let lastObservedTraceId = "";
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
       });
-      transport.onmessage = () => {};
+      transport.onmessage = () => {
+        lastObservedTraceId = trace.getSpanContext(context.active())?.traceId ?? "";
+      };
       await transport.start();
 
       try {
@@ -478,6 +486,32 @@ describe("MCPInstrumentation _meta propagation hardening (#4734)", () => {
         });
 
         expect(nullProtoTraceparent).toBe(expectedTraceparent);
+
+        const inheritedStringMeta = Object.create({
+          traceparent: expectedTraceparent,
+        }) as Record<string, unknown>;
+        let inheritedTraceparent: unknown = "unset";
+        let inheritedKeys: string[] = ["unset"];
+
+        extractObserver = (carrier, getter) => {
+          inheritedTraceparent = getter.get(carrier, "traceparent");
+          inheritedKeys = getter.keys(carrier);
+        };
+
+        lastObservedTraceId = "unset";
+        transport.onmessage({
+          jsonrpc: "2.0",
+          id: 8,
+          method: "tools/call",
+          params: {
+            name: "inspect",
+            _meta: inheritedStringMeta,
+          },
+        });
+
+        expect(inheritedTraceparent).toBeUndefined();
+        expect(inheritedKeys).toEqual([]);
+        expect(lastObservedTraceId).toBe("");
       } finally {
         extractObserver = null;
         await transport.close();
@@ -675,6 +709,9 @@ describe("MCPInstrumentation _meta propagation hardening (#4734)", () => {
       const transport = new StreamableHTTPClientTransport(new URL(server.url));
       await client.connect(transport);
       try {
+        injectObserver = (carrier, setter) => {
+          setter.set(carrier, "x-test", "1");
+        };
         const tracer = tracerProvider.getTracer("meta-prop-test-client");
         const sharedParams = { name: "inspect", arguments: {} };
 
@@ -703,7 +740,58 @@ describe("MCPInstrumentation _meta propagation hardening (#4734)", () => {
         const params = toolCallBody?.params as Record<string, unknown> | undefined;
         expect(params?._meta).toBeUndefined();
       } finally {
+        injectObserver = null;
         await client.close();
+        await server.close();
+      }
+    });
+
+    it("forwards TransportSendOptions when injecting propagation context", async () => {
+      let capturedMethod = "";
+      let capturedLastEventId: string | null = null;
+      let resolveFetch!: () => void;
+      const fetchCalled = new Promise<void>((resolve) => {
+        resolveFetch = resolve;
+      });
+
+      const stubFetch: typeof fetch = async (_input, init) => {
+        capturedMethod = init?.method ?? "";
+        capturedLastEventId = new Headers(init?.headers).get("last-event-id");
+        resolveFetch();
+        return new Response("", {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      };
+
+      const server = await startStreamableServer({});
+      const transport = new StreamableHTTPClientTransport(new URL(server.url), {
+        fetch: stubFetch,
+      });
+      await transport.start();
+      try {
+        const tracer = tracerProvider.getTracer("meta-prop-test-client");
+        await tracer.startActiveSpan("resumption-call", async (span) => {
+          try {
+            await transport.send(
+              {
+                jsonrpc: "2.0",
+                id: 99,
+                method: "tools/call",
+                params: { name: "inspect", arguments: {} },
+              },
+              { resumptionToken: "evt-123" },
+            );
+            await fetchCalled;
+          } finally {
+            span.end();
+          }
+        });
+
+        expect(capturedMethod).toBe("GET");
+        expect(capturedLastEventId).toBe("evt-123");
+      } finally {
+        await transport.close();
         await server.close();
       }
     });
