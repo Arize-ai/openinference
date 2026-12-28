@@ -15,4 +15,4 @@ opentelemetry-sdk >=1.46.2
 opentelemetry-semantic-conventions >=0.67b1
 httpx >=0.27.0
 openinference-instrumentation-openai >=0.1.81
-opentelemetry-instrumentation-httpx >=0.67b1
+opentelemetry-instrumentation-httpx >=0.67b2
