@@ -4,9 +4,9 @@
 triage labels, classifying it first if it has none, and creates a Managed Agents session
 that mounts the repo and grades the lane's rubric as the session outcome. `watch` waits
 for that session, sends failing required checks on its PR back to it, marks the PR ready
-for review once required CI passes, and reports the result on the issue. It acts on GitHub as the factory's GitHub App, through tokens
-github_app.py mints. Agent, environment and vault IDs come from claude-lock.json, which
-`ant apply` writes.
+for review once required CI passes, and reports the result on the issue. It acts on
+GitHub as the factory's GitHub App, through tokens github_app.py mints. Agent,
+environment and vault IDs come from claude-lock.json, which `ant apply` writes.
 """
 
 import argparse
@@ -638,7 +638,6 @@ def watch_session(
                 status_line = f"opened {pr['url']}; required CI passed, and it is ready for review"
                 run_outcome = "success"
                 break
-            feedback_text = format_ci_feedback(pr=pr, failing_checks=failing_checks)
             if feedback_round == MAX_FEEDBACK_ROUNDS:
                 status_line = (
                     f"left {pr['url']} with required CI failing after {MAX_FEEDBACK_ROUNDS} "
@@ -646,6 +645,7 @@ def watch_session(
                 )
                 run_outcome = "flawed"
                 break
+            feedback_text = format_ci_feedback(pr=pr, failing_checks=failing_checks)
             # The token may have expired while the session sat idle waiting for CI.
             app_token.refresh()
             client.beta.sessions.events.send(

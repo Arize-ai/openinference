@@ -4,8 +4,8 @@ name: Factory Dispatch
 # that the issue is ready, picks the lane from its triage labels (classifying an issue
 # with no type label, and labeling it `bug` if it is one) and starts the lane's Managed
 # Agents session. It then follows the session: required CI failures go back to the
-# agent, the PR leaves draft once required CI passes, and
-# the result is reported on the issue.
+# agent, the PR leaves draft once required CI passes, and the result is reported on the
+# issue.
 on:
   issues:
     types: [labeled]
