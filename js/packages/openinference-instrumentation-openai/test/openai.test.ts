@@ -1606,6 +1606,39 @@ describe("OpenAIInstrumentation", () => {
       expect(spans[0].events.map((event) => event.name)).toEqual(["exception"]);
     });
 
+    // parse() derives a new APIPromise from the one create() returns.
+    const parseCalls: Array<[string, (client: OpenAI) => APIPromise<unknown>]> = [
+      [
+        "OpenAI Chat Completions",
+        (client) => client.chat.completions.parse({ model: "gpt-4o", messages }),
+      ],
+      ["OpenAI Responses", (client) => client.responses.parse({ model: "gpt-4o", input: "hi" })],
+    ];
+
+    it.each(parseCalls)(
+      "ends the %s span for callers of parse().asResponse()",
+      async (name, parse) => {
+        await parse(createClient(`{"id":"1"}`)).asResponse();
+
+        const spans = memoryExporter.getFinishedSpans();
+        expect(spans.map((span) => span.name)).toEqual([name]);
+        expect(spans[0].status).toEqual({ code: SpanStatusCode.OK });
+      },
+    );
+
+    it.each(parseCalls)(
+      "ends the %s span when the body given to parse() is not JSON",
+      async (name, parse) => {
+        await expect(parse(createClient("not json")).then((result) => result)).rejects.toThrow(
+          SyntaxError,
+        );
+
+        const spans = memoryExporter.getFinishedSpans();
+        expect(spans.map((span) => span.name)).toEqual([name]);
+        expect(spans[0].status.code).toBe(SpanStatusCode.ERROR);
+      },
+    );
+
     it("records the result once for callers of withResponse()", async () => {
       const completion = { id: "1", object: "chat.completion", model: "gpt-4o", choices: [] };
       const { data } = await createClient(JSON.stringify(completion))

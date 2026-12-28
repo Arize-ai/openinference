@@ -1182,6 +1182,13 @@ function endSpanWithoutResult({
   const parse: unknown = Reflect.get(promise, "parse");
   if (typeof parse !== "function") return;
   const asResponse = promise.asResponse.bind(promise);
+  const thenUnwrap = promise._thenUnwrap.bind(promise);
+  // The SDK's parse() helpers derive a new promise from this one, so watch that one too.
+  promise._thenUnwrap = (transform) => {
+    const derivedPromise = thenUnwrap(transform);
+    endSpanWithoutResult({ promise: derivedPromise, span, getFinalAttributes, recordError });
+    return derivedPromise;
+  };
   let isParsing = false;
   Reflect.set(promise, "parse", () => {
     isParsing = true;
