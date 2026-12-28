@@ -692,6 +692,27 @@ def _end_llm_span(
 _TYPE = MessageContentAttributes.MESSAGE_CONTENT_TYPE
 _TEXT = MessageContentAttributes.MESSAGE_CONTENT_TEXT
 _IMAGE_URL = f"{MessageContentAttributes.MESSAGE_CONTENT_IMAGE}.{ImageAttributes.IMAGE_URL}"
+_SIGNATURE = MessageContentAttributes.MESSAGE_CONTENT_SIGNATURE
+_DATA = MessageContentAttributes.MESSAGE_CONTENT_DATA
+_ENCRYPTED_CONTENT = MessageContentAttributes.MESSAGE_CONTENT_ENCRYPTED_CONTENT
+
+# The contents of _REASONING_OUTPUT_MESSAGES[0] with hide_reasoning: each reasoning
+# part stays at its index with its type, and everything else on it is redacted.
+_REDACTED_OUTPUT_CONTENTS: List[Dict[str, Any]] = [
+    {_TYPE: "reasoning", _TEXT: REDACTED_VALUE, _SIGNATURE: REDACTED_VALUE},
+    {_TYPE: "text", _TEXT: "6"},
+    {_TYPE: "reasoning", _DATA: REDACTED_VALUE},
+    {_TYPE: "image", _IMAGE_URL: "https://example.com/six.png"},
+    {_TYPE: "reasoning", _ENCRYPTED_CONTENT: REDACTED_VALUE},
+]
+_REASONING_SECRETS = [
+    value
+    for message in (*_REASONING_INPUT_MESSAGES, *_REASONING_OUTPUT_MESSAGES)
+    for content in message.get("contents", ())
+    if content["type"] == "reasoning"
+    for key, value in content.items()
+    if key != "type"
+]
 
 
 def test_hide_reasoning_from_env_var(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -701,30 +722,29 @@ def test_hide_reasoning_from_env_var(monkeypatch: pytest.MonkeyPatch) -> None:
     assert TraceConfig(hide_reasoning=False).hide_reasoning is False
 
 
-def test_hide_reasoning_drops_reasoning_parts_and_keeps_the_answer(
+def test_hide_reasoning_redacts_reasoning_parts_in_place_and_keeps_the_answer(
     tracer_provider: TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
-    """Reasoning parts are dropped from output messages and from prior turns replayed
-    as input messages; the remaining parts are re-indexed without gaps."""
+    """Reasoning parts are redacted in output messages and in prior turns replayed as
+    input messages. Every part keeps its index, so no other part moves."""
     attributes = _end_llm_span(
         TraceConfig(hide_reasoning=True), tracer_provider, in_memory_span_exporter
     )
     output_messages = SpanAttributes.LLM_OUTPUT_MESSAGES
     input_messages = SpanAttributes.LLM_INPUT_MESSAGES
-    assert _message_contents(attributes, output_messages, 0) == [
-        {_TYPE: "text", _TEXT: "6"},
-        {_TYPE: "image", _IMAGE_URL: "https://example.com/six.png"},
+    assert _message_contents(attributes, output_messages, 0) == _REDACTED_OUTPUT_CONTENTS
+    assert _message_contents(attributes, input_messages, 1) == [
+        {_TYPE: "reasoning", _TEXT: REDACTED_VALUE, _SIGNATURE: REDACTED_VALUE},
+        {_TYPE: "text", _TEXT: "4"},
     ]
-    assert _message_contents(attributes, input_messages, 1) == [{_TYPE: "text", _TEXT: "4"}]
     assert _message_contents(attributes, input_messages, 0) == [
         {_TYPE: "text", _TEXT: "What is 2+2?"}
     ]
     assert _message_contents(attributes, input_messages, 2) == [{_TYPE: "text", _TEXT: "And 3+3?"}]
     assert attributes[f"{output_messages}.0.{MessageAttributes.MESSAGE_ROLE}"] == "assistant"
-    assert "reasoning" not in attributes.values()
-    for leaked in ("3+3 is six", "earlier thoughts", "opaque-redacted-thinking", "gAAAA"):
-        assert leaked not in attributes.values()
+    for secret in _REASONING_SECRETS:
+        assert secret not in attributes.values()
 
 
 @pytest.mark.parametrize("hide_outputs", [False, True])
@@ -775,7 +795,7 @@ def test_hide_reasoning_does_not_depend_on_attribute_order(
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
     """Instrumentors that flatten messages themselves may set a part's text before its
-    type; the reasoning text must still be dropped."""
+    type; the reasoning text must still be redacted."""
     tracer = OITracer(tracer_provider.get_tracer(__name__), TraceConfig(hide_reasoning=True))
     prefix = f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENTS}"
     span = tracer.start_span("llm", openinference_span_kind="llm")
@@ -786,7 +806,8 @@ def test_hide_reasoning_does_not_depend_on_attribute_order(
     span.end()
     attributes = in_memory_span_exporter.get_finished_spans()[0].attributes or {}
     assert _message_contents(attributes, SpanAttributes.LLM_OUTPUT_MESSAGES, 0) == [
-        {_TYPE: "text", _TEXT: "answer"}
+        {_TYPE: "reasoning", _TEXT: REDACTED_VALUE},
+        {_TYPE: "text", _TEXT: "answer"},
     ]
 
 
@@ -794,17 +815,16 @@ def test_hide_reasoning_applies_to_start_span_attributes(
     tracer_provider: TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
-    """Message content parts passed to start_span are filtered like those set later."""
+    """Message content parts passed to start_span are redacted like those set later."""
     tracer = OITracer(tracer_provider.get_tracer(__name__), TraceConfig(hide_reasoning=True))
     tracer.start_span(
         "llm",
         attributes=dict(get_llm_attributes(output_messages=_REASONING_OUTPUT_MESSAGES)),
     ).end()
     attributes = in_memory_span_exporter.get_finished_spans()[0].attributes or {}
-    assert _message_contents(attributes, SpanAttributes.LLM_OUTPUT_MESSAGES, 0) == [
-        {_TYPE: "text", _TEXT: "6"},
-        {_TYPE: "image", _IMAGE_URL: "https://example.com/six.png"},
-    ]
+    assert _message_contents(attributes, SpanAttributes.LLM_OUTPUT_MESSAGES, 0) == (
+        _REDACTED_OUTPUT_CONTENTS
+    )
 
 
 @pytest.mark.parametrize(
@@ -821,8 +841,8 @@ def test_hide_reasoning_composes_with_output_hiding(
     tracer_provider: TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
-    """The other hide settings still apply to the parts that remain, at their new
-    indices."""
+    """The other hide settings still apply to the parts that aren't reasoning, at
+    their original indices."""
     attributes = _end_llm_span(
         TraceConfig(hide_reasoning=True, **hiding_config),
         tracer_provider,
@@ -832,7 +852,8 @@ def test_hide_reasoning_composes_with_output_hiding(
     if expected_answer is None:
         assert contents == []
     else:
-        assert contents[0] == expected_answer
+        assert contents[0] == _REDACTED_OUTPUT_CONTENTS[0]
+        assert contents[1] == expected_answer
 
 
 _OUTPUT_PART = f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENTS}.0"
@@ -862,7 +883,7 @@ def test_hide_reasoning_holds_start_span_parts_until_their_type_is_known(
     span.set_attribute(f"{_OUTPUT_PART}.{_TYPE}", content_type)
     span.end()
     attributes = in_memory_span_exporter.get_finished_spans()[0].attributes or {}
-    expected = [{_TYPE: content_type, _TEXT: "secret"}] if exported else []
+    expected = [{_TYPE: content_type, _TEXT: "secret" if exported else REDACTED_VALUE}]
     assert _message_contents(attributes, SpanAttributes.LLM_OUTPUT_MESSAGES, 0) == expected
 
 
@@ -888,7 +909,7 @@ def test_hide_reasoning_applies_to_text_set_after_a_start_span_type(
     span.set_attribute(f"{_OUTPUT_PART}.{_TEXT}", "secret")
     span.end()
     attributes = in_memory_span_exporter.get_finished_spans()[0].attributes or {}
-    expected = [{_TYPE: content_type, _TEXT: "secret"}] if exported else []
+    expected = [{_TYPE: content_type, _TEXT: "secret" if exported else REDACTED_VALUE}]
     assert _message_contents(attributes, SpanAttributes.LLM_OUTPUT_MESSAGES, 0) == expected
 
 
@@ -989,7 +1010,7 @@ def test_with_block_masks_attributes_set_through_the_bound_span(
     assert attributes[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
 
 
-def test_hide_reasoning_drops_a_part_whose_type_is_set_lazily(
+def test_hide_reasoning_redacts_a_part_whose_type_is_set_lazily(
     tracer_provider: TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
@@ -1000,7 +1021,9 @@ def test_hide_reasoning_drops_a_part_whose_type_is_set_lazily(
     span.set_attribute(f"{_OUTPUT_PART}.{_TEXT}", "thinking")
     span.end()
     attributes = in_memory_span_exporter.get_finished_spans()[0].attributes or {}
-    assert _message_contents(attributes, SpanAttributes.LLM_OUTPUT_MESSAGES, 0) == []
+    assert _message_contents(attributes, SpanAttributes.LLM_OUTPUT_MESSAGES, 0) == [
+        {_TYPE: "reasoning", _TEXT: REDACTED_VALUE}
+    ]
 
 
 def test_hide_reasoning_applies_through_using_trace_config(
@@ -1015,12 +1038,10 @@ def test_hide_reasoning_applies_through_using_trace_config(
     kept = dict(_end_llm_span(TraceConfig(), tracer_provider, in_memory_span_exporter))
 
     output_messages = SpanAttributes.LLM_OUTPUT_MESSAGES
-    assert _message_contents(hidden, output_messages, 0) == [
-        {_TYPE: "text", _TEXT: "6"},
-        {_TYPE: "image", _IMAGE_URL: "https://example.com/six.png"},
-    ]
-    assert "reasoning" not in hidden.values()
-    assert "reasoning" in kept.values()
+    assert _message_contents(hidden, output_messages, 0) == _REDACTED_OUTPUT_CONTENTS
+    for secret in _REASONING_SECRETS:
+        assert secret not in hidden.values()
+        assert secret in kept.values()
 
 
 def test_held_parts_do_not_evict_replayed_attributes_from_a_full_span(
@@ -1066,9 +1087,10 @@ def test_a_raising_held_part_still_ends_the_span_and_keeps_the_user_error(
     tracer_provider: TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
-    """Held parts are first evaluated when the span ends. One that raises is
-    dropped; the span is still exported with the other parts, and the exception
-    from the caller's code propagates unchanged."""
+    """Held parts are first evaluated when the span ends. A value that raises is
+    left out, and a part whose type raises is redacted, since it may be reasoning.
+    The span is still exported with the other parts, and the exception from the
+    caller's code propagates unchanged."""
     tracer = OITracer(tracer_provider.get_tracer(__name__), TraceConfig(hide_reasoning=True))
     second = f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENTS}.1"
 
@@ -1096,8 +1118,8 @@ def test_a_raising_held_part_still_ends_the_span_and_keeps_the_user_error(
     attributes = dict(finished.attributes or {})
     contents = _message_contents(attributes, SpanAttributes.LLM_OUTPUT_MESSAGES, 0)
     if raising == "type":
-        # A part whose type can't be told may be reasoning, so it is dropped.
-        assert contents == [{_TYPE: "text", _TEXT: "answer"}]
+        # The part may be reasoning, so it is redacted, and its type is left out.
+        assert contents == [{_TEXT: REDACTED_VALUE}, {_TYPE: "text", _TEXT: "answer"}]
     else:
         assert contents == [{_TYPE: "text"}, {_TYPE: "text", _TEXT: "answer"}]
     assert "maybe reasoning" not in attributes.values()

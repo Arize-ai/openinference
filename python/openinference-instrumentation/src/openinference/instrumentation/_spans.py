@@ -19,9 +19,9 @@ from ._genai_conversion import get_genai_attributes, is_openinference_attribute
 from ._types import OpenInferenceMimeType
 from .config import (
     TraceConfig,
-    _drop_reasoning_content_parts,
     _is_message_content_part,
     _LazyAttributeValue,
+    _redact_reasoning_content_parts,
     mask_without_externalization,
 )
 from .context_attributes import CONTEXT_ATTRIBUTES
@@ -112,7 +112,11 @@ class OpenInferenceSpan(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,ty
                     cast(Span, self.__wrapped__).set_attribute(key, masked_value)
             return
         if self._self_config.hide_reasoning and _is_message_content_part(key):
-            self._self_message_content_parts[key] = value
+            # Snapshot sequences as the SDK does on set, so a later mutation by the
+            # caller doesn't change the value written when the span ends.
+            self._self_message_content_parts[key] = (
+                tuple(value) if isinstance(value, list) else value
+            )
             return
         self._set_masked_attribute(key, value)
 
@@ -143,12 +147,20 @@ class OpenInferenceSpan(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,ty
     ) -> None:
         # The wrapped span's __exit__ records the exception and ends that span
         # directly, so write what this proxy holds first.
-        self._finish()
+        self._try_finish()
         cast(Span, self.__wrapped__).__exit__(exc_type, exc_val, exc_tb)
 
     def end(self, end_time: Optional[int] = None) -> None:
-        self._finish()
+        self._try_finish()
         cast(Span, self.__wrapped__).end(end_time)
+
+    def _try_finish(self) -> None:
+        # A failure here must neither leave the wrapped span open nor replace an
+        # exception raised by the caller's code.
+        try:
+            self._finish()
+        except Exception:
+            logger.exception("Failed to finish the span's attributes before ending it")
 
     def _finish(self) -> None:
         """Writes what the proxy holds onto the wrapped span before it ends."""
@@ -157,8 +169,21 @@ class OpenInferenceSpan(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,ty
         span = cast(Span, self.__wrapped__)
         if not already_ended:
             # Held content parts go first, so the replayed and important
-            # attributes below are written last and _make_room keeps them.
-            self._write_held_message_content_parts()
+            # attributes below are written last and _make_room keeps them. They
+            # are evaluated here for the first time; each failure is logged and
+            # skipped, so the attributes written after them still are.
+            held = self._self_message_content_parts
+            self._self_message_content_parts = {}
+            try:
+                parts = _redact_reasoning_content_parts(held)
+            except Exception:
+                logger.exception("Failed to redact reasoning content parts; dropping them")
+                parts = {}
+            for k, v in parts.items():
+                try:
+                    self._set_masked_attribute(k, v)
+                except Exception:
+                    logger.exception("Failed to set span attribute %s", k)
             _make_room(span, (*self._self_replayed_attributes, *self._self_important_attributes))
             for k, v in self._self_replayed_attributes.items():
                 span.set_attribute(k, v)
@@ -179,23 +204,6 @@ class OpenInferenceSpan(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,ty
                         key for key in source_attributes if is_openinference_attribute(key)
                     ]:
                         del source_attributes[key]
-
-    def _write_held_message_content_parts(self) -> None:
-        # Held values are evaluated here for the first time. A raising part is
-        # logged and skipped, so it can't stop the span from ending or replace
-        # an exception from the caller's code.
-        held = self._self_message_content_parts
-        self._self_message_content_parts = {}
-        try:
-            parts = _drop_reasoning_content_parts(held)
-        except Exception:
-            logger.exception("Failed to filter reasoning content parts; dropping them")
-            return
-        for k, v in parts.items():
-            try:
-                self._set_masked_attribute(k, v)
-            except Exception:
-                logger.exception("Failed to set span attribute %s", k)
 
     def set_input(
         self,

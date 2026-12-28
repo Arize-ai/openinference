@@ -11,7 +11,6 @@ from typing import (
     FrozenSet,
     Mapping,
     Optional,
-    Tuple,
     Type,
     Union,
     cast,
@@ -108,7 +107,7 @@ OPENINFERENCE_HIDE_INPUT_TEXT = "OPENINFERENCE_HIDE_INPUT_TEXT"
 OPENINFERENCE_HIDE_OUTPUT_TEXT = "OPENINFERENCE_HIDE_OUTPUT_TEXT"
 # Hides text from output messages, including message document content
 OPENINFERENCE_HIDE_REASONING = "OPENINFERENCE_HIDE_REASONING"
-# Drops reasoning content parts from input and output messages
+# Redacts reasoning content parts in input and output messages
 OPENINFERENCE_HIDE_EMBEDDING_VECTORS = "OPENINFERENCE_HIDE_EMBEDDING_VECTORS"
 # Deprecated: use OPENINFERENCE_HIDE_EMBEDDINGS_VECTORS instead
 OPENINFERENCE_HIDE_EMBEDDINGS_VECTORS = "OPENINFERENCE_HIDE_EMBEDDINGS_VECTORS"
@@ -250,16 +249,14 @@ class TraceConfig:
             "default_value": DEFAULT_HIDE_REASONING,
         },
     )
-    """Drops ``reasoning`` content parts (chain of thought) from input and output
-    messages while keeping the other parts, such as the answer text. The parts
-    that remain are re-indexed without gaps. A part's type and text are
-    separate attributes, so this is applied per span by ``OITracer`` rather
-    than by ``mask``. Only these structured message parts are filtered: reasoning
-    that an instrumentor also records elsewhere, such as a raw provider response
-    in ``output.value``, is kept. Combine with ``hide_outputs`` (and
-    ``hide_inputs`` for replayed turns) if reasoning must not be exported at
-    all. Span-processor instrumentors that call ``mask`` themselves, such as
-    strands-agents and agent-framework, don't apply it."""
+    """Redacts ``reasoning`` content parts (chain of thought) in input and output
+    messages and keeps the other parts, such as the answer text. A reasoning part
+    keeps its index and type, and its other attributes are replaced with
+    ``"__REDACTED__"``. It applies to message contents on spans recorded through
+    ``OITracer`` only: combine with ``hide_outputs`` (and ``hide_inputs`` for
+    replayed turns) if reasoning recorded elsewhere, such as in ``output.value``,
+    must not be exported. See spec/configuration/data-masking.md for the full
+    rules."""
     hide_embedding_vectors: Optional[bool] = field(
         default=None,
         metadata={
@@ -646,10 +643,10 @@ _MESSAGES = "|".join(
     for key in (SpanAttributes.LLM_INPUT_MESSAGES, SpanAttributes.LLM_OUTPUT_MESSAGES)
 )
 _MESSAGE_CONTENT_PART_KEY = re.compile(
-    rf"^((?:{_MESSAGES})\.\d+\.{re.escape(MessageAttributes.MESSAGE_CONTENTS)})\.(\d+)\.(.+)$"
+    rf"^((?:{_MESSAGES})\.\d+\.{re.escape(MessageAttributes.MESSAGE_CONTENTS)}\.\d+)\.(.+)$"
 )
 """Splits e.g. ``llm.output_messages.0.message.contents.1.message_content.text`` into
-the message's contents key, the part index and the part attribute."""
+the part's prefix and the part attribute."""
 
 
 def _is_message_content_part(key: str) -> bool:
@@ -660,40 +657,39 @@ def _is_message_content_part(key: str) -> bool:
 _LazyAttributeValue = Union[AttributeValue, Callable[[], AttributeValue]]
 
 
-def _drop_reasoning_content_parts(
+def _redact_reasoning_content_parts(
     attributes: "Mapping[str, _LazyAttributeValue]",
 ) -> Dict[str, _LazyAttributeValue]:
     """
-    Drops the message content parts whose ``message_content.type`` is ``reasoning``
-    and re-indexes each message's remaining parts contiguously, in their original
-    order. A part's type is a sibling of its text, so this needs every attribute
-    of the part at once, which ``TraceConfig.mask`` never sees.
+    Replaces every attribute of a reasoning content part except its type with
+    ``REDACTED_VALUE``, without evaluating it; keys and other parts are unchanged.
+    Whether a part is reasoning depends on a sibling attribute, its type, which
+    ``TraceConfig.mask`` never sees.
     """
-    result: Dict[str, _LazyAttributeValue] = {}
-    parts: Dict[Tuple[str, int], Dict[str, _LazyAttributeValue]] = {}
-    for key, value in attributes.items():
+    type_key = MessageContentAttributes.MESSAGE_CONTENT_TYPE
+    keys_by_part: Dict[str, Dict[str, str]] = {}
+    for key in attributes:
         if match := _MESSAGE_CONTENT_PART_KEY.match(key):
-            contents_key, index, part_key = match.groups()
-            parts.setdefault((contents_key, int(index)), {})[part_key] = value
-        else:
-            result[key] = value
-    next_index: Dict[str, int] = {}
-    for (contents_key, _), part in sorted(parts.items(), key=lambda item: item[0]):
-        content_type = part.get(MessageContentAttributes.MESSAGE_CONTENT_TYPE)
-        if callable(content_type):
-            try:
-                content_type = content_type()
-            except Exception:
-                # Whether the part is reasoning can't be told, so it is hidden.
-                logger.exception("Failed to evaluate a message content type; dropping the part")
-                continue
-            part[MessageContentAttributes.MESSAGE_CONTENT_TYPE] = content_type
-        if content_type == "reasoning":
+            part_prefix, part_key = match.groups()
+            keys_by_part.setdefault(part_prefix, {})[part_key] = key
+    result = dict(attributes)
+    for part in keys_by_part.values():
+        if (type_attribute := part.get(type_key)) is None:
             continue
-        index = next_index.get(contents_key, 0)
-        next_index[contents_key] = index + 1
-        for part_key, value in part.items():
-            result[f"{contents_key}.{index}.{part_key}"] = value
+        try:
+            content_type = _resolve_lazy_value(result[type_attribute])
+        except Exception:
+            # The part may be reasoning, so it is redacted. Its type can't be
+            # recorded, so it is left out.
+            logger.exception("Failed to evaluate a message content type; redacting the part")
+            del result[type_attribute]
+        else:
+            result[type_attribute] = content_type
+            if content_type != "reasoning":
+                continue
+        for part_key, key in part.items():
+            if part_key != type_key:
+                result[key] = REDACTED_VALUE
     return result
 
 

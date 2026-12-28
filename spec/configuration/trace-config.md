@@ -17,7 +17,7 @@ in code, as a `TraceConfig` object passed to an instrumentor.
 | `OPENINFERENCE_HIDE_INPUT_IMAGES` | bool | `false` | Hides images from input messages and all `input.images` attributes |
 | `OPENINFERENCE_HIDE_INPUT_TEXT` | bool | `false` | Hides text from input messages, including message document `document.content` |
 | `OPENINFERENCE_HIDE_OUTPUT_TEXT` | bool | `false` | Hides text from output messages, including message document `document.content` |
-| `OPENINFERENCE_HIDE_REASONING` | bool | `false` | Drops `reasoning` content parts from input and output messages and keeps the other parts, such as the answer text. Python only, and only instrumentors built on `OITracer`; see [Data Masking](./data-masking.md#reasoning) |
+| `OPENINFERENCE_HIDE_REASONING` | bool | `false` | Redacts `reasoning` content parts in input and output messages; each keeps its index and type, and the other parts, such as the answer text, are kept. Python only, and only instrumentors built on `OITracer`; see [Data Masking](./data-masking.md#reasoning) |
 | `OPENINFERENCE_HIDE_LLM_INVOCATION_PARAMETERS` | bool | `false` | Hides LLM invocation parameters (independent of input/output hiding) |
 | `OPENINFERENCE_HIDE_LLM_TOOLS` | bool | `false` | Hides the tool definitions advertised to the LLM (`llm.tools.*`) |
 | `OPENINFERENCE_HIDE_PROMPTS` | bool | `false` | Hides LLM prompts (completions API) |
