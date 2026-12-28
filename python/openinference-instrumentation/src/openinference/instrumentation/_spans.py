@@ -76,9 +76,8 @@ class OpenInferenceSpan(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,ty
         self._self_config = config
         self._self_important_attributes: Dict[str, AttributeValue] = {}
         self._self_replayed_attributes: Dict[str, AttributeValue] = {}
-        # With hide_reasoning, message content parts are held until the span ends:
-        # whether a part is reasoning depends on a sibling attribute that may arrive
-        # later.
+        # With hide_reasoning, content parts are held until the span ends, since a
+        # part's type may be set after its text.
         self._self_message_content_parts: Dict[str, _LazyAttributeValue] = {}
         self._self_ended = False
 
@@ -112,8 +111,7 @@ class OpenInferenceSpan(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,ty
                     cast(Span, self.__wrapped__).set_attribute(key, masked_value)
             return
         if self._self_config.hide_reasoning and _is_message_content_part(key):
-            # Snapshot sequences as the SDK does on set, so a later mutation by the
-            # caller doesn't change the value written when the span ends.
+            # Copied as the SDK does, so the caller's later mutations aren't exported.
             self._self_message_content_parts[key] = (
                 tuple(value) if isinstance(value, list) else value
             )
@@ -145,8 +143,7 @@ class OpenInferenceSpan(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,ty
         exc_val: Optional[BaseException],
         exc_tb: Optional[TracebackType],
     ) -> None:
-        # The wrapped span's __exit__ records the exception and ends that span
-        # directly, so write what this proxy holds first.
+        # The wrapped span's __exit__ ends it directly, bypassing this proxy's end().
         self._try_finish()
         cast(Span, self.__wrapped__).__exit__(exc_type, exc_val, exc_tb)
 
@@ -155,8 +152,6 @@ class OpenInferenceSpan(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,ty
         cast(Span, self.__wrapped__).end(end_time)
 
     def _try_finish(self) -> None:
-        # A failure here must neither leave the wrapped span open nor replace an
-        # exception raised by the caller's code.
         try:
             self._finish()
         except Exception:
@@ -169,9 +164,7 @@ class OpenInferenceSpan(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,ty
         span = cast(Span, self.__wrapped__)
         if not already_ended:
             # Held content parts go first, so the replayed and important
-            # attributes below are written last and _make_room keeps them. They
-            # are evaluated here for the first time; each failure is logged and
-            # skipped, so the attributes written after them still are.
+            # attributes below are written last and _make_room keeps them.
             held = self._self_message_content_parts
             self._self_message_content_parts = {}
             try:

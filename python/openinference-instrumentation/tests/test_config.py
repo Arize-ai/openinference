@@ -633,7 +633,7 @@ def test_base64_image_max_length_applies_to_span_level_images(
 _REASONING_INPUT_MESSAGES: List[Message] = [
     {"role": "user", "contents": [{"type": "text", "text": "What is 2+2?"}]},
     {
-        # A prior assistant turn replayed as input, as reasoning models require.
+        # A prior assistant turn replayed as input.
         "role": "assistant",
         "contents": [
             {"type": "reasoning", "text": "earlier thoughts", "signature": "sig-0"},
@@ -696,8 +696,6 @@ _SIGNATURE = MessageContentAttributes.MESSAGE_CONTENT_SIGNATURE
 _DATA = MessageContentAttributes.MESSAGE_CONTENT_DATA
 _ENCRYPTED_CONTENT = MessageContentAttributes.MESSAGE_CONTENT_ENCRYPTED_CONTENT
 
-# The contents of _REASONING_OUTPUT_MESSAGES[0] with hide_reasoning: each reasoning
-# part stays at its index with its type, and everything else on it is redacted.
 _REDACTED_OUTPUT_CONTENTS: List[Dict[str, Any]] = [
     {_TYPE: "reasoning", _TEXT: REDACTED_VALUE, _SIGNATURE: REDACTED_VALUE},
     {_TYPE: "text", _TEXT: "6"},
@@ -718,7 +716,6 @@ _REASONING_SECRETS = [
 def test_hide_reasoning_from_env_var(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(OPENINFERENCE_HIDE_REASONING, "true")
     assert TraceConfig().hide_reasoning is True
-    # A value passed in code takes precedence over the environment variable.
     assert TraceConfig(hide_reasoning=False).hide_reasoning is False
 
 
@@ -815,7 +812,6 @@ def test_hide_reasoning_applies_to_start_span_attributes(
     tracer_provider: TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
-    """Message content parts passed to start_span are redacted like those set later."""
     tracer = OITracer(tracer_provider.get_tracer(__name__), TraceConfig(hide_reasoning=True))
     tracer.start_span(
         "llm",
@@ -1061,8 +1057,6 @@ def test_held_parts_do_not_evict_replayed_attributes_from_a_full_span(
         span.set_attribute(SpanAttributes.LLM_MODEL_NAME, "gpt-4o")
         for i in range(10):
             span.set_attribute(f"filler.{i}", i)
-        # More held keys than the limit: written after the replay, they would
-        # evict it.
         contents = f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENTS}"
         for i in range(3):
             span.set_attribute(f"{contents}.{i}.{_TYPE}", "text")
@@ -1118,7 +1112,6 @@ def test_a_raising_held_part_still_ends_the_span_and_keeps_the_user_error(
     attributes = dict(finished.attributes or {})
     contents = _message_contents(attributes, SpanAttributes.LLM_OUTPUT_MESSAGES, 0)
     if raising == "type":
-        # The part may be reasoning, so it is redacted, and its type is left out.
         assert contents == [{_TEXT: REDACTED_VALUE}, {_TYPE: "text", _TEXT: "answer"}]
     else:
         assert contents == [{_TYPE: "text"}, {_TYPE: "text", _TEXT: "answer"}]

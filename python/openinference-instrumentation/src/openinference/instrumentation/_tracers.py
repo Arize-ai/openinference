@@ -232,11 +232,9 @@ class OITracer(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,un
         (the real, uploader-enabled masking happens exactly once in
         ``OpenInferenceSpan.set_attribute`` after the span exists).
 
-        With ``hide_reasoning``, message content parts are left out entirely.
-        The SDK writes the attributes the sampler sees onto the span at start,
-        and whether a part is reasoning can depend on its type being set later,
-        so these parts only reach the span through ``OpenInferenceSpan``, which
-        holds them until ``end()``.
+        With ``hide_reasoning``, message content parts are left out: the sampler
+        sees these attributes before a part's type may be known, so the parts
+        reach the span only through ``OpenInferenceSpan`` when it ends.
         """
         masked_attributes: Dict[str, Any] = {}
         for key, value in attributes.items():

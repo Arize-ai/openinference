@@ -679,8 +679,7 @@ def _redact_reasoning_content_parts(
         try:
             content_type = _resolve_lazy_value(result[type_attribute])
         except Exception:
-            # The part may be reasoning, so it is redacted. Its type can't be
-            # recorded, so it is left out.
+            # It may be reasoning.
             logger.exception("Failed to evaluate a message content type; redacting the part")
             del result[type_attribute]
         else:
