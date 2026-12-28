@@ -103,7 +103,7 @@ Decision spans inherit the same context attributes as every other OpenInference 
 
 ## Example
 
-A TypeSafe System One call that asks Jev one Noul (yes/no) question about a piece of state. The call goes directly to TypeSafe, so `decision.system` and `decision.provider` are both `typesafe`. The caller requested the `jev-latest` alias and the provider answered with `jev-1.13.0`, so both model attributes are set and `decision.model_name` carries the resolved version. The response's `usage` block supplies the token counts. Each question carries its text in `instructions`, and each answer is typed by `type`: a Noul answer is the probability of yes under the `noul` key.
+A TypeSafe System One call that asks Jev one Noul (yes/no) question about a piece of state. The call goes directly to TypeSafe, so `decision.system` and `decision.provider` are both `typesafe`. The caller requested the `jev-latest` alias and the provider answered with `jev-1.13.0`, so both model attributes are set and `decision.model_name` carries the resolved version. The response's `usage` block supplies the token counts. Each answer has the same `type` as its question, and a Noul answer's `noul` value is the probability of yes.
 
 ```
 openinference.span.kind = "DECISION"
