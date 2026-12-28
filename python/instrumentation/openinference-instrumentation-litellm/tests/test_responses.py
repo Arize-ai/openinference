@@ -735,6 +735,10 @@ def _assert_replayed_stream_span(
 
 @pytest.fixture
 def local_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Cache() also appends "cache" to these callback lists, so give it copies that
+    # monkeypatch puts back and later tests do not see the cache callbacks.
+    for name in ("input_callback", "success_callback", "_async_success_callback"):
+        monkeypatch.setattr(litellm, name, list(getattr(litellm, name)))
     monkeypatch.setattr(litellm, "cache", Cache(type=LiteLLMCacheType.LOCAL))
 
 
