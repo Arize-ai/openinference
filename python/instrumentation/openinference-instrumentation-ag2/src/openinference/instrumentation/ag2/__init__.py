@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Collection
+from importlib import import_module
+from types import ModuleType
 from typing import Any
 
 from opentelemetry import trace as trace_api
@@ -15,6 +18,7 @@ from wrapt import wrap_function_wrapper
 from openinference.instrumentation import OITracer, TraceConfig
 from openinference.instrumentation.ag2._wrappers import (
     _ChatWrapper,
+    _ContextThreading,
     _ReplyWrapper,
     _ToolWrapper,
 )
@@ -23,12 +27,17 @@ from openinference.instrumentation.ag2.version import __version__
 _instruments = ("ag2 >= 0.14.0, < 1.0.0",)
 # The AG2 runtime is also published under legacy distribution names.
 _instruments_any = (*_instruments, "autogen >= 0.5.0, < 1.0.0", "pyautogen >= 0.5.0, < 1.0.0")
+# AG2 modules whose run entry points start chats on threads of their own.
+_THREADING_MODULES = (
+    "autogen.agentchat.conversable_agent",
+    "autogen.agentchat.group.multi_agent_chat",
+)
 
 
 class AG2Instrumentor(BaseInstrumentor):  # type: ignore[misc, unused-ignore]
     """Traces the chat, reply, and tool execution methods of AG2's ``ConversableAgent``."""
 
-    __slots__ = ("_original_methods", "_tracer")
+    __slots__ = ("_original_methods", "_threading_modules", "_tracer")
 
     def __init__(self) -> None:
         # Gives the constructor a typed signature; BaseInstrumentor.__new__ is untyped.
@@ -72,6 +81,16 @@ class AG2Instrumentor(BaseInstrumentor):  # type: ignore[misc, unused-ignore]
         for name, wrapper in wrappers.items():
             wrap_function_wrapper(ConversableAgent, name, wrapper)
 
+        self._threading_modules: list[ModuleType] = []
+        for module_name in _THREADING_MODULES:
+            try:
+                module = import_module(module_name)
+            except ImportError:
+                continue
+            if getattr(module, "threading", None) is threading:
+                setattr(module, "threading", _ContextThreading())
+                self._threading_modules.append(module)
+
     def _uninstrument(self, **kwargs: Any) -> None:
         """Restore every method this instrumentor patched."""
         from autogen import ConversableAgent
@@ -79,6 +98,9 @@ class AG2Instrumentor(BaseInstrumentor):  # type: ignore[misc, unused-ignore]
         for name, method in getattr(self, "_original_methods", {}).items():
             setattr(ConversableAgent, name, method)
         self._original_methods = {}
+        for module in getattr(self, "_threading_modules", []):
+            setattr(module, "threading", threading)
+        self._threading_modules = []
 
 
 # Alternate casing, accepted so either spelling resolves to the same instrumentor.

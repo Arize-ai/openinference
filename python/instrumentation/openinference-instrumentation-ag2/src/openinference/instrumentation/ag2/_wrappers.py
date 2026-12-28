@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractContextManager
 from functools import wraps
@@ -58,11 +59,32 @@ def _agent_name(agent: Any) -> str:
     return str(getattr(agent, "name", None) or type(agent).__name__)
 
 
-def _chat_output(result: Any) -> Any:
-    """Reduce a ``ChatResult`` to its final message, which is the answer callers expect."""
+def _prior_messages(instance: Any, bound: Mapping[str, Any]) -> int:
+    """Count the messages the chat's history holds before it starts.
+
+    AG2 clears the history unless ``clear_history`` is False, so only a resumed
+    chat keeps the messages it already had.
+    """
+    if bound.get("clear_history", True):
+        return 0
+    chat_messages = getattr(instance, "chat_messages", None)
+    if not isinstance(chat_messages, Mapping):
+        return 0
+    return len(chat_messages.get(bound.get("recipient"), ()))
+
+
+def _chat_output(result: Any, prior_messages: int) -> Any:
+    """Reduce a ``ChatResult`` to its final message, which is the answer callers expect.
+
+    The first message a chat adds is the initiator's opening message, which is the
+    span's input. When nothing follows it, there is no output to record: reporting
+    the opening message would expose it as ``output.value`` even when inputs are hidden.
+    """
     if not hasattr(result, "chat_history"):
         return result
     if history := result.chat_history:
+        if len(history) - prior_messages <= 1:
+            return None
         last = history[-1]
         return last.get("content") if isinstance(last, Mapping) else last
     return getattr(result, "summary", None)
@@ -90,6 +112,37 @@ def _with_caller_context(method: Callable[..., Awaitable[Any]]) -> Callable[...,
         return traced()
 
     return bind
+
+
+class _ContextThread(threading.Thread):
+    """A thread that runs in the OpenTelemetry context of the code that created it.
+
+    AG2's ``run``, ``run_iter``, ``sequential_run`` and ``run_group_chat`` entry points
+    start their chats on threads of their own, where the context starts empty. Without
+    it the chat spans would ignore suppression, scoped trace configs, context attributes
+    and the caller's span.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        # Python 3.14's Thread keeps its own ``_context``, so use a distinct name.
+        self._otel_context = context_api.get_current()
+
+    def run(self) -> None:
+        token = context_api.attach(self._otel_context)
+        try:
+            super().run()
+        finally:
+            context_api.detach(token)
+
+
+class _ContextThreading:
+    """Stands in for the ``threading`` module inside AG2 so its threads keep the context."""
+
+    Thread = _ContextThread
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(threading, name)
 
 
 def _start_span(
@@ -168,11 +221,13 @@ class _ChatWrapper:
     ) -> Any:
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return wrapped(*args, **kwargs)
-        span = self._span(instance, wrapped.__name__, _arguments(wrapped, args, kwargs))
+        bound = _arguments(wrapped, args, kwargs)
+        prior_messages = _prior_messages(instance, bound)
+        span = self._span(instance, wrapped.__name__, bound)
         try:
             with _use_span(span):
                 result = wrapped(*args, **kwargs)
-            _finish_span(span, _chat_output(result))
+            _finish_span(span, _chat_output(result, prior_messages))
             span.set_status(trace_api.StatusCode.OK)
             return result
         except Exception as error:
@@ -191,11 +246,13 @@ class _ChatWrapper:
     ) -> Any:
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return await wrapped(*args, **kwargs)
-        span = self._span(instance, wrapped.__name__, _arguments(wrapped, args, kwargs))
+        bound = _arguments(wrapped, args, kwargs)
+        prior_messages = _prior_messages(instance, bound)
+        span = self._span(instance, wrapped.__name__, bound)
         try:
             with _use_span(span):
                 result = await wrapped(*args, **kwargs)
-            _finish_span(span, _chat_output(result))
+            _finish_span(span, _chat_output(result, prior_messages))
             span.set_status(trace_api.StatusCode.OK)
             return result
         except Exception as error:
