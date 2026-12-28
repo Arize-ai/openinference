@@ -1,7 +1,10 @@
+import importlib
 import json
+from importlib.metadata import version
 from typing import Any, Dict, Iterator, Mapping, Optional, cast
 
-import httpx
+import anthropic
+import openai
 import openlit  # type: ignore[import-untyped]
 import pytest
 from anthropic import Anthropic
@@ -32,6 +35,10 @@ REASONING = SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING
 TOKEN_COUNTS = {
     value for name, value in vars(SpanAttributes).items() if name.startswith("LLM_TOKEN_COUNT_")
 }
+# openlit < 1.45 records default sampling parameters that the request didn't set, and
+# reports Anthropic's input_tokens, which leave out cache reads and writes.
+_OPENLIT_BEFORE_1_45 = tuple(int(part) for part in version("openlit").split(".")[:2]) < (1, 45)
+ANTHROPIC_CACHED_PROMPT = 50 if _OPENLIT_BEFORE_1_45 else 1200
 
 
 @pytest.fixture(scope="module")
@@ -68,10 +75,27 @@ def _token_counts(attributes: Mapping[str, Any]) -> Dict[str, Any]:
     return {key: value for key, value in attributes.items() if key in TOKEN_COUNTS}
 
 
+def _mock_http_client(sdk: Any, body: Dict[str, Any]) -> Any:
+    """Returns a client that answers every request with ``body``. It is built from the
+    HTTP package the SDK uses: ``httpx``, or ``httpx2`` from openai 3 and anthropic 2."""
+    httpx = importlib.import_module(sdk.DefaultHttpxClient.__mro__[1].__module__.split(".")[0])
+    return httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=body)))
+
+
+def _openlit_span_attributes(exporter: InMemorySpanExporter) -> Dict[str, Any]:
+    """Returns the attributes of the one span openlit recorded. anthropic 2 also traces
+    its own calls through the global tracer provider, so spans from other
+    instrumentation are ignored."""
+    (span,) = [
+        span
+        for span in exporter.get_finished_spans()
+        if span.instrumentation_scope and span.instrumentation_scope.name.startswith("openlit")
+    ]
+    return dict(cast(Mapping[str, Any], span.attributes))
+
+
 def _call(api: str, body: Dict[str, Any]) -> None:
-    http_client = httpx.Client(
-        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=body))
-    )
+    http_client = _mock_http_client(anthropic if api == "anthropic" else openai, body)
     if api == "anthropic":
         Anthropic(api_key="sk-test", http_client=http_client).messages.create(
             model="claude-sonnet-4-5",
@@ -170,7 +194,7 @@ def _message(**cache_usage: int) -> Dict[str, Any]:
             "anthropic",
             _message(cache_read_input_tokens=1000, cache_creation_input_tokens=150),
             OpenInferenceLLMSystemValues.ANTHROPIC.value,
-            {PROMPT: 50, COMPLETION: 300, CACHE_READ: 1000, CACHE_WRITE: 150},
+            {PROMPT: ANTHROPIC_CACHED_PROMPT, COMPLETION: 300, CACHE_READ: 1000, CACHE_WRITE: 150},
             id="anthropic-cache-read-and-write",
         ),
         pytest.param(
@@ -191,9 +215,7 @@ def test_openlit_llm_span_token_counts(
 ) -> None:
     in_memory_span_exporter.clear()
     _call(api, body)
-    spans = in_memory_span_exporter.get_finished_spans()
-    assert len(spans) == 1
-    attributes = dict(cast(Mapping[str, Any], spans[0].attributes))
+    attributes = _openlit_span_attributes(in_memory_span_exporter)
     assert "gen_ai.system" not in attributes
     assert (
         attributes.get(SpanAttributes.OPENINFERENCE_SPAN_KIND)
@@ -209,13 +231,14 @@ JSON_ATTRIBUTES = {
     SpanAttributes.OUTPUT_VALUE,
 }
 JSON = OpenInferenceMimeTypeValues.JSON.value
-OPENAI_PARAMETERS = {"model": "gpt-4o-mini", "temperature": 1.0, "top_p": 1.0}
+OPENAI_PARAMETERS = {
+    "model": "gpt-4o-mini",
+    **({"temperature": 1.0, "top_p": 1.0} if _OPENLIT_BEFORE_1_45 else {}),
+}
 ANTHROPIC_PARAMETERS = {
     "model": "claude-sonnet-4-5",
-    "temperature": 1.0,
     "max_tokens": 100,
-    "top_p": 1.0,
-    "top_k": 1.0,
+    **({"temperature": 1.0, "top_p": 1.0, "top_k": 1.0} if _OPENLIT_BEFORE_1_45 else {}),
 }
 
 
@@ -274,7 +297,7 @@ ANTHROPIC_PARAMETERS = {
                 f"{INPUT_MESSAGE_0}.{MessageAttributes.MESSAGE_CONTENT}": "hello",
                 f"{OUTPUT_MESSAGE_0}.{MessageAttributes.MESSAGE_ROLE}": "assistant",
                 f"{OUTPUT_MESSAGE_0}.{MessageAttributes.MESSAGE_CONTENT}": "hi",
-                PROMPT: 50,
+                PROMPT: ANTHROPIC_CACHED_PROMPT,
                 COMPLETION: 300,
                 CACHE_READ: 1000,
                 CACHE_WRITE: 150,
@@ -291,9 +314,7 @@ def test_openlit_llm_span_attributes(
 ) -> None:
     in_memory_span_exporter.clear()
     _call(api, body)
-    spans = in_memory_span_exporter.get_finished_spans()
-    assert len(spans) == 1
-    attributes = dict(cast(Mapping[str, Any], spans[0].attributes))
+    attributes = _openlit_span_attributes(in_memory_span_exporter)
     for key, value in expected.items():
         assert key in attributes, key
         actual = attributes.pop(key)
@@ -303,9 +324,7 @@ def test_openlit_llm_span_attributes(
 
 def test_openlit_message_parts(in_memory_span_exporter: InMemorySpanExporter) -> None:
     in_memory_span_exporter.clear()
-    http_client = httpx.Client(
-        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=_message()))
-    )
+    http_client = _mock_http_client(anthropic, _message())
     Anthropic(api_key="sk-test", http_client=http_client).messages.create(
         model="claude-sonnet-4-5",
         max_tokens=100,
@@ -334,9 +353,7 @@ def test_openlit_message_parts(in_memory_span_exporter: InMemorySpanExporter) ->
             },
         ],
     )
-    spans = in_memory_span_exporter.get_finished_spans()
-    assert len(spans) == 1
-    attributes = dict(cast(Mapping[str, Any], spans[0].attributes))
+    attributes = _openlit_span_attributes(in_memory_span_exporter)
     prefix = SpanAttributes.LLM_INPUT_MESSAGES
     tool_call = f"{prefix}.1.{MessageAttributes.MESSAGE_TOOL_CALLS}.0"
     assert {key: value for key, value in attributes.items() if key.startswith(prefix)} == {
