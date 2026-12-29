@@ -607,6 +607,91 @@ def test_llm_text_output_does_not_overwrite_tool_calls() -> None:
     assert attributes[SpanAttributes.OUTPUT_MIME_TYPE] == OpenInferenceMimeTypeValues.JSON.value
 
 
+def test_llm_output_text_split_over_parts_is_joined() -> None:
+    """Text split over several parts is joined as pydantic-ai's ``ModelResponse.text`` joins it:
+    adjacent parts directly, parts separated by another part with a blank line."""
+    gen_ai_attrs: Dict[str, Any] = {
+        GEN_AI_OPERATION_NAME: GenAiOperationNameValues.CHAT.value,
+        GEN_AI_INPUT_MESSAGES: _USER_INPUT_MESSAGES,
+        GEN_AI_OUTPUT_MESSAGES: json.dumps(
+            [
+                {
+                    "role": "assistant",
+                    "parts": [
+                        {"type": "text", "content": "Let me "},
+                        {"type": "text", "content": "check."},
+                        {
+                            "type": "tool_call",
+                            "id": "call_123",
+                            "name": "get_weather",
+                            "arguments": {"city": "Paris"},
+                        },
+                        {"type": "text", "content": "It's sunny in Paris."},
+                    ],
+                }
+            ]
+        ),
+    }
+
+    attributes = dict(get_attributes(gen_ai_attrs))
+
+    expected_text = "Let me check.\n\nIt's sunny in Paris."
+    assert (
+        attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND)
+        == OpenInferenceSpanKindValues.LLM.value
+    )
+    assert (
+        attributes.pop(
+            f"{SpanAttributes.LLM_INPUT_MESSAGES}.0."
+            f"{MessageAttributes.MESSAGE_CONTENTS}.0."
+            f"{MessageContentAttributes.MESSAGE_CONTENT_TEXT}"
+        )
+        == "weather in Paris?"
+    )
+    assert (
+        attributes.pop(
+            f"{SpanAttributes.LLM_INPUT_MESSAGES}.0."
+            f"{MessageAttributes.MESSAGE_CONTENTS}.0."
+            f"{MessageContentAttributes.MESSAGE_CONTENT_TYPE}"
+        )
+        == "text"
+    )
+    assert (
+        attributes.pop(f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_ROLE}")
+        == "user"
+    )
+    assert attributes.pop(SpanAttributes.INPUT_VALUE) == "weather in Paris?"
+    assert (
+        attributes.pop(f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_ROLE}")
+        == "assistant"
+    )
+    assert (
+        attributes.pop(
+            f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_CONTENT}"
+        )
+        == expected_text
+    )
+    tool_call_prefix = (
+        f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.{MessageAttributes.MESSAGE_TOOL_CALLS}.2."
+    )
+    assert (
+        attributes.pop(f"{tool_call_prefix}{ToolCallAttributes.TOOL_CALL_FUNCTION_NAME}")
+        == "get_weather"
+    )
+    assert json.loads(
+        attributes.pop(f"{tool_call_prefix}{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}")
+    ) == {"city": "Paris"}
+    assert attributes.pop(f"{tool_call_prefix}{ToolCallAttributes.TOOL_CALL_ID}") == "call_123"
+    assert json.loads(attributes.pop(SpanAttributes.OUTPUT_VALUE)) == {
+        "content": expected_text,
+        "tool_calls": [
+            {"id": "call_123", "name": "get_weather", "arguments": {"city": "Paris"}},
+        ],
+    }
+    assert attributes.pop(SpanAttributes.OUTPUT_MIME_TYPE) == OpenInferenceMimeTypeValues.JSON.value
+    assert not attributes
+
+
 def test_final_result_is_not_included_in_output_value() -> None:
     """Pydantic's final_result attributes should be excluded from output.value.tool_calls
     attribute."""

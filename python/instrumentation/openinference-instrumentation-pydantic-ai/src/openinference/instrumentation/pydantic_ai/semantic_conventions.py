@@ -963,18 +963,25 @@ def _extract_from_gen_ai_messages(gen_ai_attrs: Mapping[str, Any]) -> Iterator[T
                         if GenAIMessageFields.PARTS in msg and isinstance(
                             msg[GenAIMessageFields.PARTS], list
                         ):
+                            # A response can split its text over several parts (e.g. one per
+                            # Anthropic text block when citations are returned). Join them as
+                            # pydantic-ai's `ModelResponse.text` does: adjacent text parts are
+                            # concatenated, and text separated by other parts by a blank line.
+                            text_runs: List[str] = []
+                            previous_part_is_text = False
                             for parts_index, part in enumerate(msg[GenAIMessageFields.PARTS]):
+                                part_is_text = False
                                 if isinstance(part, dict):
-                                    if (
-                                        part.get(GenAIMessagePartFields.TYPE)
-                                        == GenAIMessagePartTypes.TEXT
-                                        and GenAIMessagePartFields.CONTENT in part
-                                    ):
-                                        yield (
-                                            f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.{index}.{MessageAttributes.MESSAGE_CONTENT}",
-                                            part[GenAIMessagePartFields.CONTENT],
-                                        )
-                                        output_value = part[GenAIMessagePartFields.CONTENT]
+                                    text = part.get(GenAIMessagePartFields.CONTENT)
+                                    if part.get(
+                                        GenAIMessagePartFields.TYPE
+                                    ) == GenAIMessagePartTypes.TEXT and isinstance(text, str):
+                                        part_is_text = True
+                                        if previous_part_is_text:
+                                            text_runs[-1] += text
+                                        else:
+                                            text_runs.append(text)
+                                        output_value = "\n\n".join(text_runs)
                                     elif (
                                         part.get(GenAIMessagePartFields.TYPE)
                                         == GenAIMessagePartTypes.TOOL_CALL
@@ -1015,6 +1022,12 @@ def _extract_from_gen_ai_messages(gen_ai_attrs: Mapping[str, Any]) -> Iterator[T
                                         )
                                         if normalized:
                                             output_tool_calls.append(normalized)
+                                previous_part_is_text = part_is_text
+                            if text_runs:
+                                yield (
+                                    f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.{index}.{MessageAttributes.MESSAGE_CONTENT}",
+                                    "\n\n".join(text_runs),
+                                )
             except json.JSONDecodeError:
                 pass
     yield from _extract_output_value_attributes(output_value, output_tool_calls)
