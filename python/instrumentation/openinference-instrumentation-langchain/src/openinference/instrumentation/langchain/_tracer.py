@@ -1205,6 +1205,16 @@ def _is_lc_usage_metadata(obj: Mapping[str, Any]) -> TypeGuard[UsageMetadata]:
     )
 
 
+# langchain-openai prefixes the cache and reasoning counts with the service tier that served
+# the request, e.g. "flex_cache_read", since each tier has its own price.
+_SERVICE_TIER_PREFIXES = ("", "flex_", "priority_")
+
+
+def _get_token_detail(token_details: Mapping[str, Any], key: str) -> int:
+    # Largest, not sum: ChatDeepSeek can report the same cached tokens with and without the prefix.
+    return max(token_details.get(f"{prefix}{key}") or 0 for prefix in _SERVICE_TIER_PREFIXES)
+
+
 def _token_counts_from_lc_usage_metadata(obj: UsageMetadata) -> Iterator[Tuple[str, int]]:
     input_tokens = obj["input_tokens"]
     output_tokens = obj["output_tokens"]
@@ -1220,17 +1230,14 @@ def _token_counts_from_lc_usage_metadata(obj: UsageMetadata) -> Iterator[Tuple[s
         input_token_details = obj["input_token_details"]
         if "audio" in input_token_details:
             input_audio = input_token_details["audio"]
-        if "cache_creation" in input_token_details:
-            input_cache_creation = input_token_details["cache_creation"]
-        if "cache_read" in input_token_details:
-            input_cache_read = input_token_details["cache_read"]
+        input_cache_creation = _get_token_detail(input_token_details, "cache_creation")
+        input_cache_read = _get_token_detail(input_token_details, "cache_read")
 
     if "output_token_details" in obj:
         output_token_details = obj["output_token_details"]
         if "audio" in output_token_details:
             output_audio = output_token_details["audio"]
-        if "reasoning" in output_token_details:
-            output_reasoning = output_token_details["reasoning"]
+        output_reasoning = _get_token_detail(output_token_details, "reasoning")
 
     prompt_tokens = input_tokens
     completion_tokens = output_tokens
