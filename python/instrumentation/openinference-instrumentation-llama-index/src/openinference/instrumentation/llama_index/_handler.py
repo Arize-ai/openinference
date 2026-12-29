@@ -1345,6 +1345,9 @@ def _get_token_counts_impl(
             if cache_read_input_tokens is not None:
                 input_tokens += int(cache_read_input_tokens)
             yield LLM_TOKEN_COUNT_PROMPT, input_tokens
+            # Anthropic does not report a total.
+            if total_tokens is None and output_tokens is not None:
+                yield LLM_TOKEN_COUNT_TOTAL, input_tokens + int(output_tokens)
         except BaseException:
             pass
 

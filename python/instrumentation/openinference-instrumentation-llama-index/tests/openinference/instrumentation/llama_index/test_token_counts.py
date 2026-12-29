@@ -111,6 +111,12 @@ class TestTokenCounts:
             attr.pop(LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE)
             == usage.cache_creation_input_tokens
         )
+        assert attr.pop(LLM_TOKEN_COUNT_TOTAL) == (
+            usage.input_tokens
+            + usage.cache_creation_input_tokens
+            + usage.cache_read_input_tokens
+            + usage.output_tokens
+        )
 
     @pytest.mark.vcr(
         before_record_request=lambda request: (
@@ -204,6 +210,35 @@ def test_gemini_token_counts_on_exported_span(
     assert attributes[LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING] == 900
     assert attributes[LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] == 1024
     assert attributes[LLM_TOKEN_COUNT_TOTAL] == max(2180 + tool_tokens, reported_total or 0)
+
+
+@pytest.mark.parametrize("as_object", [False, True])
+@pytest.mark.parametrize(
+    "usage,expected_total",
+    [
+        pytest.param({"input_tokens": 17, "output_tokens": 7}, 24, id="no-cache"),
+        pytest.param(
+            {
+                "input_tokens": 17,
+                "output_tokens": 7,
+                "cache_creation_input_tokens": 100,
+                "cache_read_input_tokens": 2000,
+            },
+            2124,
+            id="cache-read-and-write",
+        ),
+        pytest.param(
+            {"input_tokens": 17, "output_tokens": 7, "total_tokens": 30}, 30, id="reported-total"
+        ),
+        pytest.param({"input_tokens": 17}, None, id="no-output"),
+        pytest.param({"output_tokens": 7}, None, id="no-input"),
+    ],
+)
+def test_anthropic_total_token_count(
+    usage: dict[str, int], expected_total: Any, as_object: bool
+) -> None:
+    counts = dict(_get_token_counts(SimpleNamespace(**usage) if as_object else usage))
+    assert counts.get(LLM_TOKEN_COUNT_TOTAL) == expected_total
 
 
 @pytest.mark.parametrize(
