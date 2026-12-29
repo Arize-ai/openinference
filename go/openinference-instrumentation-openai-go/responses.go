@@ -108,8 +108,10 @@ func (m *middleware) outputMessageKeys() messageKeys {
 }
 
 func (m *middleware) setResponsesRequestAttrs(span trace.Span, body []byte) {
+	redacted := redactInputImages(body, m.config.ShouldHideInputImages())
+
 	var p responsesRequestPayload
-	if err := json.Unmarshal(body, &p); err != nil {
+	if err := json.Unmarshal(redacted, &p); err != nil {
 		return
 	}
 
@@ -118,7 +120,7 @@ func (m *middleware) setResponsesRequestAttrs(span trace.Span, body []byte) {
 	// the ones dropped, not the top-level input. Under HideInputs the
 	// value is redacted and, as in Python, the mime type is omitted
 	// because the sentinel is not JSON.
-	span.SetAttributes(attribute.String(semconv.InputValue, m.config.MaskInputValue(redactInputImages(body, m.config.ShouldHideInputImages()))))
+	span.SetAttributes(attribute.String(semconv.InputValue, m.config.MaskInputValue(string(redacted))))
 	if !m.config.HideInputs {
 		span.SetAttributes(attribute.String(semconv.InputMimeType, semconv.MimeTypeJSON))
 	}
@@ -127,7 +129,7 @@ func (m *middleware) setResponsesRequestAttrs(span trace.Span, body []byte) {
 		span.SetAttributes(attribute.String(semconv.LLMModelName, p.Model))
 	}
 	if !m.config.HideLLMInvocationParameters {
-		if invocation := responsesInvocationParamsJSON(body); invocation != "" {
+		if invocation := responsesInvocationParamsJSON(redacted); invocation != "" {
 			span.SetAttributes(attribute.String(semconv.LLMInvocationParameters, invocation))
 		}
 	}
@@ -199,47 +201,87 @@ func responsesInvocationParamsJSON(body []byte) string {
 	return string(out)
 }
 
-// redactInputImages returns the request body for input.value with the
-// image_url of input_image parts replaced by RedactedValue when images
-// are hidden or the URL is an oversized base64 data URI, as Python's
-// redact_images_from_request_parameters does. The body is returned
-// as-is when nothing needs redacting.
-func redactInputImages(body []byte, hideAll bool) string {
-	if !bytes.Contains(body, []byte(`"input_image"`)) {
-		return string(body)
+// redactInputImages returns body with every image URL (any "image_url"
+// string or {"url": ...} object, and the base64 "result" of an
+// image_generation_call item) replaced by RedactedValue when images are
+// hidden or the value is an oversized base64 image, as Python's
+// redact_images_from_request_parameters does. Walking the whole request
+// covers message input_image parts as well as computer_call_output
+// screenshots, tool-output images, Decisions question images,
+// prompt-variable images and image_generation masks. The original slice
+// is returned as-is when nothing needs redacting.
+func redactInputImages(body []byte, hideAll bool) []byte {
+	if !bytes.Contains(body, []byte(`"image_url"`)) && !bytes.Contains(body, []byte(`"image_generation_call"`)) {
+		return body
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber() // keep large integers exact when re-encoding
-	var req map[string]any
-	if err := dec.Decode(&req); err != nil {
-		return string(body)
+	var root any
+	if err := dec.Decode(&root); err != nil {
+		return body
 	}
-	items, _ := req["input"].([]any)
-	changed := false
-	for _, item := range items {
-		obj, _ := item.(map[string]any)
-		parts, _ := obj["content"].([]any)
-		for _, part := range parts {
-			p, _ := part.(map[string]any)
-			if p["type"] != "input_image" {
-				continue
-			}
-			if url, ok := p["image_url"].(string); ok && (hideAll || isOversizedBase64Image(url)) {
-				p["image_url"] = instrumentation.RedactedValue
-				changed = true
-			}
-		}
-	}
-	if !changed {
-		return string(body)
+	if !redactImagesValue(root, hideAll) {
+		return body
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(req); err != nil {
-		return string(body)
+	if err := enc.Encode(root); err != nil {
+		return body
 	}
-	return strings.TrimSuffix(buf.String(), "\n")
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+}
+
+func redactImagesValue(v any, hideAll bool) bool {
+	switch x := v.(type) {
+	case map[string]any:
+		changed := false
+		if x["type"] == "image_generation_call" {
+			if result, ok := x["result"].(string); ok && result != "" && (hideAll || len(result) > base64ImageMaxLength) {
+				x["result"] = instrumentation.RedactedValue
+				changed = true
+			}
+		}
+		for k, val := range x {
+			if k == "image_url" {
+				if url, ok := val.(string); ok {
+					if shouldRedactImageURL(url, hideAll) {
+						x[k] = instrumentation.RedactedValue
+						changed = true
+					}
+					continue
+				}
+				if obj, ok := val.(map[string]any); ok {
+					if url, ok := obj["url"].(string); ok && shouldRedactImageURL(url, hideAll) {
+						obj["url"] = instrumentation.RedactedValue
+						changed = true
+					}
+					if redactImagesValue(obj, hideAll) {
+						changed = true
+					}
+					continue
+				}
+			}
+			if redactImagesValue(val, hideAll) {
+				changed = true
+			}
+		}
+		return changed
+	case []any:
+		changed := false
+		for _, elem := range x {
+			if redactImagesValue(elem, hideAll) {
+				changed = true
+			}
+		}
+		return changed
+	default:
+		return false
+	}
+}
+
+func shouldRedactImageURL(url string, hideAll bool) bool {
+	return url != "" && (hideAll || isOversizedBase64Image(url))
 }
 
 // isOversizedBase64Image reports whether url is a base64 image data URI
@@ -389,6 +431,12 @@ func (m *middleware) setResponsesOutputAttrs(span trace.Span, body []byte, setSt
 			var msg string
 			if r.Error != nil {
 				msg = r.Error.Message
+			}
+			// Error messages from a failed response can quote model
+			// output or request content, so redact them when either
+			// outputs or inputs are hidden.
+			if msg != "" && (m.config.HideOutputs || m.config.HideInputs) {
+				msg = instrumentation.RedactedValue
 			}
 			span.SetStatus(codes.Error, msg)
 		} else {

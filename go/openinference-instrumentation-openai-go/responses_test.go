@@ -698,11 +698,11 @@ func streamCompletedAttrs() map[string]any {
 
 // startStream sends streamRequest through the middleware with body as
 // the SSE response body, and returns the wrapped response.
-func startStream(t *testing.T, body io.Reader) (*http.Response, *tracetest.SpanRecorder) {
+func startStream(t *testing.T, body io.Reader, opts ...openaiotel.Option) (*http.Response, *tracetest.SpanRecorder) {
 	t.Helper()
 	recorder := tracetest.NewSpanRecorder()
 	tp := trace.NewTracerProvider(trace.WithSpanProcessor(recorder))
-	mw := openaiotel.Middleware(tp.Tracer("test"))
+	mw := openaiotel.Middleware(tp.Tracer("test"), opts...)
 
 	req, err := http.NewRequest(http.MethodPost, "https://api.openai.com/v1/responses", strings.NewReader(streamRequest))
 	if err != nil {
@@ -1172,4 +1172,353 @@ func TestResponses_TargetedHideFlags(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResponses_HideInputImagesCoversScreenshotsToolsAndParams(t *testing.T) {
+	const (
+		userImg       = "data:image/png;base64,USER_IMAGE_SECRET"
+		screenshotImg = "data:image/png;base64,SCREENSHOT_SECRET"
+		funcOutImg    = "data:image/png;base64,FUNC_OUT_SECRET"
+		customOutImg  = "data:image/png;base64,CUSTOM_OUT_SECRET"
+		promptVarImg  = "data:image/png;base64,PROMPT_VAR_SECRET"
+		maskImg       = "data:image/png;base64,TOOL_MASK_SECRET"
+		genCallB64    = "IMAGE_GEN_CALL_RESULT_SECRET"
+	)
+
+	reqBody := `{"model":"computer-use-preview",` +
+		`"prompt":{"id":"pmpt_1","variables":{"ref":{"type":"input_image","image_url":"` + promptVarImg + `"}}},` +
+		`"tools":[` +
+		`{"type":"image_generation","input_image_mask":{"image_url":"` + maskImg + `"}},` +
+		`{"type":"function","name":"upload_photo","parameters":{"type":"object","properties":{"image_url":{"type":"string","description":"photo url"}}}}` +
+		`],` +
+		`"input":[` +
+		`{"role":"user","content":[{"type":"input_text","text":"Click submit"},{"type":"input_image","image_url":"` + userImg + `"}]},` +
+		`{"type":"computer_call_output","call_id":"call_cu","output":{"type":"computer_screenshot","image_url":"` + screenshotImg + `"}},` +
+		`{"type":"function_call_output","call_id":"call_fn","output":[{"type":"input_text","text":"scan result"},{"type":"input_image","image_url":"` + funcOutImg + `"}]},` +
+		`{"type":"custom_tool_call_output","call_id":"call_ct","output":[{"type":"input_image","image_url":"` + customOutImg + `"}]},` +
+		`{"type":"image_generation_call","id":"ig_1","status":"completed","result":"` + genCallB64 + `"}` +
+		`]}`
+
+	secrets := []string{userImg, screenshotImg, funcOutImg, customOutImg, promptVarImg, maskImg, genCallB64}
+
+	t.Run("HideInputImages", func(t *testing.T) {
+		span := runResponses(t, reqBody, textResponse,
+			openaiotel.WithTraceConfig(instrumentation.TraceConfig{HideInputImages: true}))
+		attrs := attrMap(span.Attributes())
+
+		for k, v := range attrs {
+			s, ok := v.(string)
+			if !ok {
+				continue
+			}
+			for _, secret := range secrets {
+				if strings.Contains(s, secret) {
+					t.Errorf("attr %s leaked image secret %q: %s", k, secret, s)
+				}
+			}
+		}
+
+		// Non-image content and schema properties named "image_url" stay intact.
+		if got, _ := attrs[semconv.LLMInputMessageContentKey(2)].(string); !strings.Contains(got, "scan result") || !strings.Contains(got, instrumentation.RedactedValue) {
+			t.Errorf("function_call_output message.content: got %q", got)
+		}
+		if got, _ := attrs[semconv.LLMInputMessageContentKey(3)].(string); !strings.Contains(got, instrumentation.RedactedValue) {
+			t.Errorf("custom_tool_call_output message.content: got %q", got)
+		}
+		if got, _ := attrs[semconv.LLMInvocationParameters].(string); !strings.Contains(got, "pmpt_1") || !strings.Contains(got, instrumentation.RedactedValue) {
+			t.Errorf("llm.invocation_parameters: got %q", got)
+		}
+		if got, _ := attrs[semconv.LLMToolKey(0)].(string); !strings.Contains(got, instrumentation.RedactedValue) {
+			t.Errorf("llm.tools.0 (image_generation mask): got %q", got)
+		}
+		if got, _ := attrs[semconv.LLMToolKey(1)].(string); !strings.Contains(got, `"photo url"`) {
+			t.Errorf("llm.tools.1 (function schema property named image_url) was corrupted: got %q", got)
+		}
+	})
+
+	t.Run("HideInputImages_ComputerScreenshotOnly", func(t *testing.T) {
+		// Reproduces the bytes.Contains("input_image") fast-path bypass:
+		// a computer-use turn with no input_image anywhere in the body.
+		onlyScreenshot := `{"model":"computer-use-preview","input":[` +
+			`{"type":"computer_call_output","call_id":"call_cu","output":{"type":"computer_screenshot","image_url":"` + screenshotImg + `"}}` +
+			`]}`
+		span := runResponses(t, onlyScreenshot, textResponse,
+			openaiotel.WithTraceConfig(instrumentation.TraceConfig{HideInputImages: true}))
+		input, _ := attrMap(span.Attributes())[semconv.InputValue].(string)
+		if strings.Contains(input, screenshotImg) {
+			t.Errorf("input.value leaked computer_screenshot: %s", input)
+		}
+		if !strings.Contains(input, instrumentation.RedactedValue) {
+			t.Errorf("input.value missing redaction sentinel: %s", input)
+		}
+	})
+
+	t.Run("HideInputs_RedactsPromptVariableImageInInvocationParams", func(t *testing.T) {
+		span := runResponses(t, reqBody, textResponse,
+			openaiotel.WithTraceConfig(instrumentation.TraceConfig{HideInputs: true}))
+		attrs := attrMap(span.Attributes())
+		if got := attrs[semconv.InputValue]; got != instrumentation.RedactedValue {
+			t.Errorf("input.value: got %v want %s", got, instrumentation.RedactedValue)
+		}
+		if got, _ := attrs[semconv.LLMInvocationParameters].(string); strings.Contains(got, promptVarImg) {
+			t.Errorf("llm.invocation_parameters leaked prompt variable image under HideInputs: %s", got)
+		}
+	})
+
+	t.Run("PositiveControl_SmallImagesRecordedWhenNotHidden", func(t *testing.T) {
+		span := runResponses(t, reqBody, textResponse,
+			openaiotel.WithTraceConfig(instrumentation.TraceConfig{}))
+		attrs := attrMap(span.Attributes())
+		input, _ := attrs[semconv.InputValue].(string)
+		for _, secret := range secrets {
+			if !strings.Contains(input, secret) {
+				t.Errorf("input.value unexpectedly dropped small image %q when HideInputImages=false", secret)
+			}
+		}
+		if got, _ := attrs[semconv.LLMInputMessageContentKey(2)].(string); !strings.Contains(got, funcOutImg) {
+			t.Errorf("function_call_output message.content unexpectedly dropped small image: %s", got)
+		}
+		if got, _ := attrs[semconv.LLMInvocationParameters].(string); !strings.Contains(got, promptVarImg) {
+			t.Errorf("llm.invocation_parameters unexpectedly dropped small image: %s", got)
+		}
+		if got, _ := attrs[semconv.LLMToolKey(0)].(string); !strings.Contains(got, maskImg) {
+			t.Errorf("llm.tools.0 unexpectedly dropped small mask image: %s", got)
+		}
+	})
+
+	t.Run("OversizedBase64RedactedEverywhereWithoutFlags", func(t *testing.T) {
+		bigScreenshot := "data:image/png;base64," + strings.Repeat("S", 32_001)
+		bigToolImg := "data:image/png;base64," + strings.Repeat("T", 32_001)
+		bigPromptImg := "data:image/png;base64," + strings.Repeat("P", 32_001)
+		bigMaskImg := "data:image/png;base64," + strings.Repeat("M", 32_001)
+		bigGenResult := strings.Repeat("G", 32_001)
+
+		bigReq := `{"model":"computer-use-preview",` +
+			`"prompt":{"id":"pmpt_1","variables":{"ref":{"type":"input_image","image_url":"` + bigPromptImg + `"}}},` +
+			`"tools":[{"type":"image_generation","input_image_mask":{"image_url":"` + bigMaskImg + `"}}],` +
+			`"input":[` +
+			`{"type":"computer_call_output","call_id":"call_cu","output":{"type":"computer_screenshot","image_url":"` + bigScreenshot + `"}},` +
+			`{"type":"function_call_output","call_id":"call_fn","output":[{"type":"input_image","image_url":"` + bigToolImg + `"}]},` +
+			`{"type":"image_generation_call","id":"ig_1","status":"completed","result":"` + bigGenResult + `"}` +
+			`]}`
+
+		span := runResponses(t, bigReq, textResponse,
+			openaiotel.WithTraceConfig(instrumentation.TraceConfig{}))
+		attrs := attrMap(span.Attributes())
+		for _, oversized := range []string{bigScreenshot, bigToolImg, bigPromptImg, bigMaskImg, bigGenResult} {
+			for k, v := range attrs {
+				if s, ok := v.(string); ok && strings.Contains(s, oversized) {
+					t.Errorf("attr %s leaked oversized base64 image", k)
+				}
+			}
+		}
+		if got, _ := attrs[semconv.LLMInputMessageContentKey(1)].(string); !strings.Contains(got, instrumentation.RedactedValue) {
+			t.Errorf("function_call_output message.content did not redact oversized base64: %s", got)
+		}
+		if got, _ := attrs[semconv.LLMInvocationParameters].(string); !strings.Contains(got, instrumentation.RedactedValue) {
+			t.Errorf("llm.invocation_parameters did not redact oversized base64: %s", got)
+		}
+		if got, _ := attrs[semconv.LLMToolKey(0)].(string); !strings.Contains(got, instrumentation.RedactedValue) {
+			t.Errorf("llm.tools.0 did not redact oversized base64: %s", got)
+		}
+	})
+
+	t.Run("SDK_EnvHideInputImages_ComputerScreenshotAndUserImage", func(t *testing.T) {
+		t.Setenv(instrumentation.EnvHideInputImages, "true")
+		server := serveJSON(t, http.StatusOK, textResponse, nil)
+		recorder := tracetest.NewSpanRecorder()
+		tp := trace.NewTracerProvider(trace.WithSpanProcessor(recorder))
+		client := newClient(t, server.URL, tp)
+
+		_, err := client.Responses.New(context.Background(), responses.ResponseNewParams{
+			Model: "computer-use-preview",
+			Input: responses.ResponseNewParamsInputUnion{OfInputItemList: responses.ResponseInputParam{
+				responses.ResponseInputItemParamOfInputMessage(responses.ResponseInputMessageContentListParam{
+					{OfInputText: &responses.ResponseInputTextParam{Text: "What is on screen?"}},
+					{OfInputImage: &responses.ResponseInputImageParam{ImageURL: openaisdk.String(userImg)}},
+				}, "user"),
+				responses.ResponseInputItemParamOfComputerCallOutput("call_cu", responses.ResponseComputerToolCallOutputScreenshotParam{
+					ImageURL: openaisdk.String(screenshotImg),
+				}),
+			}},
+		})
+		if err != nil {
+			t.Fatalf("Responses.New: %v", err)
+		}
+		_ = tp.ForceFlush(context.Background())
+
+		spans := recorder.Ended()
+		if len(spans) != 1 {
+			t.Fatalf("expected 1 span, got %d", len(spans))
+		}
+		attrs := attrMap(spans[0].Attributes())
+		for k, v := range attrs {
+			if s, ok := v.(string); ok {
+				if strings.Contains(s, userImg) || strings.Contains(s, screenshotImg) {
+					t.Errorf("attr %s leaked image URL: %s", k, s)
+				}
+			}
+		}
+		input, _ := attrs[semconv.InputValue].(string)
+		if strings.Count(input, instrumentation.RedactedValue) != 2 {
+			t.Errorf("expected 2 redacted image URLs in input.value, got: %s", input)
+		}
+	})
+}
+
+func TestResponses_FailedStatusRedactedWhenHidingOutputsOrInputs(t *testing.T) {
+	const (
+		errMsg         = "The model produced invalid content: Patient Jane Roe, diagnosis CANARY-e219"
+		failedResponse = `{"id":"resp_fail","object":"response","status":"failed","model":"gpt-6.1-sol",` +
+			`"error":{"code":"server_error","message":"` + errMsg + `"},` +
+			`"output":[],"usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}}`
+		failedNoMsgResponse = `{"id":"resp_fail2","object":"response","status":"failed","model":"gpt-6.1-sol",` +
+			`"output":[],"usage":{"input_tokens":5,"output_tokens":0,"total_tokens":5}}`
+	)
+
+	failedStream := "event: response.failed\n" +
+		"data: {\"type\":\"response.failed\",\"sequence_number\":1,\"response\":" + failedResponse + "}\n\n"
+	failedNoMsgStream := "event: response.failed\n" +
+		"data: {\"type\":\"response.failed\",\"sequence_number\":1,\"response\":" + failedNoMsgResponse + "}\n\n"
+
+	cases := []struct {
+		name            string
+		cfg             instrumentation.TraceConfig
+		respBody        string
+		streamBody      string
+		wantDescription string
+	}{
+		{
+			name:            "HideOutputs",
+			cfg:             instrumentation.TraceConfig{HideOutputs: true},
+			respBody:        failedResponse,
+			streamBody:      failedStream,
+			wantDescription: instrumentation.RedactedValue,
+		},
+		{
+			name:            "HideInputs",
+			cfg:             instrumentation.TraceConfig{HideInputs: true},
+			respBody:        failedResponse,
+			streamBody:      failedStream,
+			wantDescription: instrumentation.RedactedValue,
+		},
+		{
+			name:            "HideOutputs_EmptyErrorMessageStaysEmpty",
+			cfg:             instrumentation.TraceConfig{HideOutputs: true},
+			respBody:        failedNoMsgResponse,
+			streamBody:      failedNoMsgStream,
+			wantDescription: "",
+		},
+		{
+			name:            "PositiveControl_NoHideFlags",
+			cfg:             instrumentation.TraceConfig{},
+			respBody:        failedResponse,
+			streamBody:      failedStream,
+			wantDescription: errMsg,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run("NonStreaming/"+tc.name, func(t *testing.T) {
+			span := runResponses(t, `{"model":"gpt-6.1-sol","input":"hi"}`, tc.respBody,
+				openaiotel.WithTraceConfig(tc.cfg))
+			got := span.Status()
+			if got.Code != codes.Error || got.Description != tc.wantDescription {
+				t.Errorf("span status: got %+v want {Code:Error Description:%q}", got, tc.wantDescription)
+			}
+			if tc.cfg.HideOutputs {
+				attrs := attrMap(span.Attributes())
+				if attrs[semconv.OutputValue] != instrumentation.RedactedValue {
+					t.Errorf("output.value: got %v want %s", attrs[semconv.OutputValue], instrumentation.RedactedValue)
+				}
+				if strings.Contains(got.Description, "CANARY-e219") {
+					t.Errorf("span status description leaked canary: %q", got.Description)
+				}
+			}
+		})
+
+		t.Run("Streaming/"+tc.name, func(t *testing.T) {
+			resp, recorder := startStream(t, strings.NewReader(tc.streamBody), openaiotel.WithTraceConfig(tc.cfg))
+			if _, err := io.ReadAll(resp.Body); err != nil {
+				t.Fatalf("drain body: %v", err)
+			}
+			_ = resp.Body.Close()
+
+			spans := recorder.Ended()
+			if len(spans) != 1 {
+				t.Fatalf("expected 1 ended span, got %d", len(spans))
+			}
+			got := spans[0].Status()
+			if got.Code != codes.Error || got.Description != tc.wantDescription {
+				t.Errorf("span status: got %+v want {Code:Error Description:%q}", got, tc.wantDescription)
+			}
+			if tc.cfg.HideOutputs {
+				attrs := attrMap(spans[0].Attributes())
+				if attrs[semconv.OutputValue] != instrumentation.RedactedValue {
+					t.Errorf("output.value: got %v want %s", attrs[semconv.OutputValue], instrumentation.RedactedValue)
+				}
+				if strings.Contains(got.Description, "CANARY-e219") {
+					t.Errorf("span status description leaked canary: %q", got.Description)
+				}
+			}
+		})
+	}
+
+	t.Run("SDK_EnvHideOutputs_NonStreamingAndStreaming", func(t *testing.T) {
+		t.Setenv(instrumentation.EnvHideOutputs, "true")
+
+		// Non-streaming via SDK.
+		server := serveJSON(t, http.StatusOK, failedResponse, nil)
+		recorder := tracetest.NewSpanRecorder()
+		tp := trace.NewTracerProvider(trace.WithSpanProcessor(recorder))
+		client := newClient(t, server.URL, tp)
+
+		if _, err := client.Responses.New(context.Background(), responses.ResponseNewParams{
+			Model: "gpt-6.1-sol",
+			Input: responses.ResponseNewParamsInputUnion{OfString: openaisdk.String("hi")},
+		}); err != nil {
+			t.Fatalf("Responses.New: %v", err)
+		}
+		_ = tp.ForceFlush(context.Background())
+
+		spans := recorder.Ended()
+		if len(spans) != 1 {
+			t.Fatalf("expected 1 span, got %d", len(spans))
+		}
+		if got := spans[0].Status(); got.Code != codes.Error || got.Description != instrumentation.RedactedValue {
+			t.Errorf("non-streaming status: got %+v want Error/%s", got, instrumentation.RedactedValue)
+		}
+
+		// Streaming via SDK.
+		streamServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(failedStream))
+		}))
+		defer streamServer.Close()
+
+		streamRecorder := tracetest.NewSpanRecorder()
+		streamTP := trace.NewTracerProvider(trace.WithSpanProcessor(streamRecorder))
+		streamClient := newClient(t, streamServer.URL, streamTP)
+
+		sdkStream := streamClient.Responses.NewStreaming(context.Background(), responses.ResponseNewParams{
+			Model: "gpt-6.1-sol",
+			Input: responses.ResponseNewParamsInputUnion{OfString: openaisdk.String("hi")},
+		})
+		for sdkStream.Next() {
+		}
+		if err := sdkStream.Err(); err != nil {
+			t.Fatalf("SDK stream: %v", err)
+		}
+		_ = sdkStream.Close()
+		_ = streamTP.ForceFlush(context.Background())
+
+		streamSpans := streamRecorder.Ended()
+		if len(streamSpans) != 1 {
+			t.Fatalf("expected 1 streaming span, got %d", len(streamSpans))
+		}
+		if got := streamSpans[0].Status(); got.Code != codes.Error || got.Description != instrumentation.RedactedValue {
+			t.Errorf("streaming status: got %+v want Error/%s", got, instrumentation.RedactedValue)
+		}
+	})
 }

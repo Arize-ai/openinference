@@ -45,7 +45,7 @@ func (m *middleware) setDecisionsRequestAttrs(span trace.Span, body []byte) {
 	// decision images are inline base64 data URIs, so HideInputImages and
 	// the oversized-image limit both apply. Under HideInputs the value is
 	// redacted and the mime type omitted because the sentinel is not JSON.
-	span.SetAttributes(attribute.String(semconv.InputValue, m.config.MaskInputValue(redactInputImages(body, m.config.ShouldHideInputImages()))))
+	span.SetAttributes(attribute.String(semconv.InputValue, m.config.MaskInputValue(string(redactInputImages(body, m.config.ShouldHideInputImages())))))
 	if !m.config.HideInputs {
 		span.SetAttributes(attribute.String(semconv.InputMimeType, semconv.MimeTypeJSON))
 	}
