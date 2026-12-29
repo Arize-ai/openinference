@@ -5,10 +5,11 @@ import logging
 import threading
 import weakref
 from abc import ABC
-from contextvars import ContextVar, Token
+from contextvars import ContextVar
 from typing import (
     Any,
     AsyncGenerator,
+    Awaitable,
     Callable,
     Dict,
     Iterable,
@@ -63,19 +64,38 @@ P = ParamSpec("P")
 T = TypeVar("T")
 
 
-def _safe_detach(token: Token[Context]) -> None:
-    """Detach an OpenTelemetry context token without logging when it cannot be reset.
+async def _iterate_in_context(
+    generator: AsyncGenerator[Event, None], context: Context
+) -> AsyncGenerator[Event, None]:
+    """Iterates ``generator`` with ``context`` attached only while ``generator`` runs.
 
-    ``opentelemetry.context.detach`` logs an ERROR when the token was created in a
-    different ``contextvars.Context``. That happens when an async generator holding a
-    span open is closed by asyncio's async-generator finalizer, which runs
-    ``aclose()`` in a fresh task: the generator's context is gone and there is
-    nothing left to reset. The span is still ended by the caller.
+    No token is held across a ``yield``, so the caller handles each event in its own
+    context. Holding one would leave the span current in the caller's task when the
+    caller stops early without ``aclose()`` (a ``break`` on the final response): every
+    later span there, the next ``invocation`` included, would join the ended span's
+    trace and inherit its session and user ids. Whatever context ``generator`` leaves
+    current is carried into its next step, and closing ``generator`` runs under that
+    context too, like ADK's own ``stream_in_scope``.
     """
+
+    async def step(awaitable: Awaitable[T]) -> T:
+        nonlocal context
+        token = context_api.attach(context)
+        try:
+            return await awaitable
+        finally:
+            context = context_api.get_current()
+            context_api.detach(token)
+
     try:
-        context_api._RUNTIME_CONTEXT.detach(token)
-    except Exception:
-        logger.debug("Failed to detach context", exc_info=True)
+        while True:
+            try:
+                event = await step(generator.__anext__())
+            except StopAsyncIteration:
+                return
+            yield event
+    finally:
+        await step(generator.aclose())
 
 
 class _SpanAsyncGenerator(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ignore]
@@ -85,7 +105,8 @@ class _SpanAsyncGenerator(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,
     ``transfer_to_agent``, for example). Keeping the generator returned by
     ``__aiter__`` lets ``aclose()`` end the span in the caller's task when ADK closes
     the generator explicitly; when ADK drops it instead, asyncio's finalizer closes it
-    in another task and ``_safe_detach`` keeps that quiet.
+    in another task. Either way the caller's context is left as it was, because
+    ``_iterate_in_context`` attaches the span's context only while ADK's generator runs.
     """
 
     __wrapped__: AsyncGenerator[Event, None]
@@ -107,10 +128,11 @@ class _SpanAsyncGenerator(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,
     async def aclose(self) -> None:
         span_generator, self._self_span_generator = self._self_span_generator, None
         try:
-            await self.__wrapped__.aclose()
-        finally:
             if span_generator is not None:
+                # Closes ADK's generator too, under the span's context.
                 await span_generator.aclose()
+        finally:
+            await self.__wrapped__.aclose()
 
 
 class _WithTracer(ABC):
@@ -182,10 +204,10 @@ class _RunnerRunAsync(_WithTracer):
                 # Skip pushing a new session context if one already exists in ambient context.
                 if session_id is not None and SpanAttributes.SESSION_ID not in ambient_attributes:
                     context = context_api.set_value(SpanAttributes.SESSION_ID, session_id, context)
-                token = context_api.attach(context)
+                events = _iterate_in_context(generator, context)
                 try:
                     has_output_with_content = False
-                    async for event in generator:
+                    async for event in events:
                         if event.is_final_response():
                             event_has_content = _event_has_content(event)
                             if has_output_with_content and not event_has_content:
@@ -215,8 +237,10 @@ class _RunnerRunAsync(_WithTracer):
                     span.record_exception(exception)
                     raise
                 finally:
-                    _safe_detach(token)
-                    span.end()
+                    try:
+                        await events.aclose()
+                    finally:
+                        span.end()
 
         return _AsyncGenerator(generator)
 
@@ -245,11 +269,11 @@ class _BaseAgentRunAsync(_WithTracer):
             @staticmethod
             async def _aiter(generator: AsyncGenerator[Event, None]) -> AsyncGenerator[Event, None]:
                 span = tracer.start_span(name=name, attributes=attributes)
-                token = context_api.attach(trace_api.set_span_in_context(span))
+                events = _iterate_in_context(generator, trace_api.set_span_in_context(span))
                 try:
                     last_escalation_event: Optional[Event] = None
                     has_output_with_content = False
-                    async for event in generator:
+                    async for event in events:
                         if event.actions.escalate:
                             last_escalation_event = event
                         if event.is_final_response():
@@ -295,8 +319,10 @@ class _BaseAgentRunAsync(_WithTracer):
                     span.record_exception(exception)
                     raise
                 finally:
-                    _safe_detach(token)
-                    span.end()
+                    try:
+                        await events.aclose()
+                    finally:
+                        span.end()
 
         return _AsyncGenerator(generator)
 
