@@ -9,8 +9,9 @@ Reference: agent_framework/observability.py OtelAttr enum
 
 import json
 import logging
-from typing import Any, Dict, Iterator, List, Tuple
+from typing import Any, Dict, FrozenSet, Iterator, List, Optional, Tuple
 
+from openinference.instrumentation import REDACTED_VALUE, TraceConfig
 from openinference.semconv.trace import SpanAttributes
 
 logger = logging.getLogger(__name__)
@@ -83,6 +84,54 @@ EXECUTOR_PROCESS_SPAN = "executor.process"
 EDGE_GROUP_TYPE = "edge_group.type"
 EDGE_GROUP_ID = "edge_group.id"
 
+# Additional GenAI invocation parameter keys that may appear on spans or in metadata
+RAW_INVOCATION_PARAMETER_KEYS: FrozenSet[str] = frozenset(
+    {
+        LLM_REQUEST_MAX_TOKENS,
+        LLM_REQUEST_TEMPERATURE,
+        LLM_REQUEST_TOP_P,
+        "gen_ai.request.top_k",
+        "gen_ai.request.stop_sequences",
+        "gen_ai.request.frequency_penalty",
+        "gen_ai.request.presence_penalty",
+        "gen_ai.request.seed",
+    }
+)
+
+RAW_INPUT_MESSAGE_KEYS: FrozenSet[str] = frozenset(
+    {
+        INPUT_MESSAGES,
+        SYSTEM_INSTRUCTIONS,
+        "gen_ai.prompt",
+    }
+)
+RAW_INPUT_PREFIXES: Tuple[str, ...] = ("gen_ai.prompt.",)
+
+RAW_OUTPUT_MESSAGE_KEYS: FrozenSet[str] = frozenset(
+    {
+        OUTPUT_MESSAGES,
+        "gen_ai.completion",
+    }
+)
+RAW_OUTPUT_PREFIXES: Tuple[str, ...] = ("gen_ai.completion.",)
+
+
+def _hides_input_messages(config: Optional[TraceConfig]) -> bool:
+    if config is None:
+        return False
+    return bool(
+        config.hide_input_messages
+        or config.hide_input_text
+        or config.hide_input_images
+        or config.hide_prompts
+    )
+
+
+def _hides_output_messages(config: Optional[TraceConfig]) -> bool:
+    if config is None:
+        return False
+    return bool(config.hide_output_messages or config.hide_output_text or config.hide_choices)
+
 
 def safe_json_dumps(obj: Any) -> str:
     """Safely serialize an object to JSON string.
@@ -100,7 +149,10 @@ def safe_json_dumps(obj: Any) -> str:
 
 
 def get_attributes(
-    attrs: Dict[str, Any], span_name: str, span_id: int
+    attrs: Dict[str, Any],
+    span_name: str,
+    span_id: int,
+    config: Optional[TraceConfig] = None,
 ) -> Iterator[Tuple[str, Any]]:
     """
     Extract OpenInference attributes from Microsoft Agent Framework GenAI attributes.
@@ -109,6 +161,8 @@ def get_attributes(
         attrs: Original span attributes with GenAI semantic conventions
         span_name: The span name
         span_id: The span context ID
+        config: Optional TraceConfig used to avoid leaking hidden message or
+            parameter values through derived summary attributes or metadata
 
     Returns:
         Iterator of (key, value) pairs for OpenInference attributes
@@ -131,18 +185,20 @@ def get_attributes(
 
     # Extract span-kind specific attributes
     if span_kind in ["LLM", "AGENT"]:
-        yield from _extract_llm_agent_attributes(attrs, input_messages, output_messages, span_kind)
+        yield from _extract_llm_agent_attributes(
+            attrs, input_messages, output_messages, span_kind, config=config
+        )
     elif span_kind == "TOOL":
         yield from _extract_tool_attributes(attrs)
     elif span_kind == "CHAIN":
-        yield from _extract_chain_attributes(attrs, input_messages, output_messages)
+        yield from _extract_chain_attributes(attrs, input_messages, output_messages, config=config)
 
     # Extract session and invocation parameters
     yield from _extract_session_info(attrs)
     yield from _extract_invocation_parameters(attrs)
 
     # Add remaining attributes as metadata
-    yield from _extract_metadata(attrs)
+    yield from _extract_metadata(attrs, config=config)
 
 
 def _determine_span_kind(span_name: str, attrs: Dict[str, Any]) -> str:
@@ -378,6 +434,7 @@ def _extract_llm_agent_attributes(
     input_messages: List[Dict[str, Any]],
     output_messages: List[Dict[str, Any]],
     span_kind: str,
+    config: Optional[TraceConfig] = None,
 ) -> Iterator[Tuple[str, Any]]:
     """Handle LLM and AGENT span attributes."""
     # Agent Framework 1.0 puts the system prompt in the input messages as well as
@@ -397,7 +454,9 @@ def _extract_llm_agent_attributes(
     if output_messages:
         yield from _flatten_messages(output_messages, "llm.output_messages")
 
-    yield from _create_input_output_values(attrs, all_input_messages, output_messages, span_kind)
+    yield from _create_input_output_values(
+        attrs, all_input_messages, output_messages, span_kind, config=config
+    )
 
     if attrs.get(SYSTEM_INSTRUCTIONS) or attrs.get(AGENT_NAME):
         yield "llm.system", "microsoft.agent_framework"
@@ -430,9 +489,13 @@ def _create_input_output_values(
     input_messages: List[Dict[str, Any]],
     output_messages: List[Dict[str, Any]],
     span_kind: str,
+    config: Optional[TraceConfig] = None,
 ) -> Iterator[Tuple[str, Any]]:
     """Create input.value and output.value attributes."""
     model_name = attrs.get(LLM_REQUEST_MODEL, "unknown")
+    hide_input_msgs = _hides_input_messages(config)
+    hide_output_msgs = _hides_output_messages(config)
+    hide_choices = bool(config and config.hide_choices)
 
     if span_kind in ["LLM", "AGENT"]:
         if input_messages:
@@ -440,10 +503,16 @@ def _create_input_output_values(
             # whether or not Agent Framework put the system prompt in the input messages
             prompt_messages = [m for m in input_messages if m.get("message.role") != "system"]
             if len(prompt_messages) == 1 and prompt_messages[0].get("message.role") == "user":
-                yield "input.value", prompt_messages[0].get("message.content", "")
-                yield "input.mime_type", "text/plain"
+                if hide_input_msgs:
+                    yield "input.value", REDACTED_VALUE
+                else:
+                    yield "input.value", prompt_messages[0].get("message.content", "")
+                    yield "input.mime_type", "text/plain"
             else:
-                input_structure = {"messages": input_messages, "model": model_name}
+                input_structure: Dict[str, Any] = {}
+                if not hide_input_msgs:
+                    input_structure["messages"] = input_messages
+                input_structure["model"] = model_name
                 yield "input.value", safe_json_dumps(input_structure)
                 yield "input.mime_type", "application/json"
 
@@ -473,44 +542,47 @@ def _create_input_output_values(
                 if completion_tokens is not None and prompt_tokens is not None:
                     total_tokens = completion_tokens + prompt_tokens
 
-                output_message: Dict[str, Any] = {
-                    "content": content,
-                    "role": last_message.get("message.role", "assistant"),
+                choice: Dict[str, Any] = {
+                    "finish_reason": finish_reason,
+                    "index": 0,
                 }
-                # A tool-calling turn has no text, so show the requested calls instead
-                if tool_calls := last_message.get("message.tool_calls"):
-                    output_message["tool_calls"] = [
-                        {
-                            "id": tool_call.get("tool_call.id", ""),
-                            "type": "function",
-                            "function": {
-                                "name": tool_call.get("tool_call.function.name", ""),
-                                "arguments": tool_call.get("tool_call.function.arguments", ""),
-                            },
-                        }
-                        for tool_call in tool_calls
-                    ]
+                if not hide_output_msgs:
+                    output_message: Dict[str, Any] = {
+                        "content": content,
+                        "role": last_message.get("message.role", "assistant"),
+                    }
+                    # A tool-calling turn has no text, so show the requested calls instead
+                    if tool_calls := last_message.get("message.tool_calls"):
+                        output_message["tool_calls"] = [
+                            {
+                                "id": tool_call.get("tool_call.id", ""),
+                                "type": "function",
+                                "function": {
+                                    "name": tool_call.get("tool_call.function.name", ""),
+                                    "arguments": tool_call.get("tool_call.function.arguments", ""),
+                                },
+                            }
+                            for tool_call in tool_calls
+                        ]
+                    choice["message"] = output_message
 
-                output_structure = {
-                    "choices": [
-                        {
-                            "finish_reason": finish_reason,
-                            "index": 0,
-                            "message": output_message,
-                        }
-                    ],
-                    "model": model_name,
-                    "usage": {
-                        "completion_tokens": completion_tokens,
-                        "prompt_tokens": prompt_tokens,
-                        "total_tokens": total_tokens,
-                    },
+                output_structure: Dict[str, Any] = {}
+                if not hide_choices:
+                    output_structure["choices"] = [choice]
+                output_structure["model"] = model_name
+                output_structure["usage"] = {
+                    "completion_tokens": completion_tokens,
+                    "prompt_tokens": prompt_tokens,
+                    "total_tokens": total_tokens,
                 }
                 yield "output.value", safe_json_dumps(output_structure)
                 yield "output.mime_type", "application/json"
             else:
-                yield "output.value", content
-                yield "output.mime_type", "text/plain"
+                if hide_output_msgs:
+                    yield "output.value", REDACTED_VALUE
+                else:
+                    yield "output.value", content
+                    yield "output.mime_type", "text/plain"
 
 
 def _extract_tool_attributes(attrs: Dict[str, Any]) -> Iterator[Tuple[str, Any]]:
@@ -544,22 +616,32 @@ def _extract_chain_attributes(
     attrs: Dict[str, Any],
     input_messages: List[Dict[str, Any]],
     output_messages: List[Dict[str, Any]],
+    config: Optional[TraceConfig] = None,
 ) -> Iterator[Tuple[str, Any]]:
     """Handle CHAIN span attributes (workflows, executors)."""
+    hide_input_msgs = _hides_input_messages(config)
+    hide_output_msgs = _hides_output_messages(config)
+
     if input_messages:
         for msg in input_messages:
             if msg.get("message.role") == "user":
                 if content := msg.get("message.content"):
-                    yield "input.value", content
-                    yield "input.mime_type", "text/plain"
+                    if hide_input_msgs:
+                        yield "input.value", REDACTED_VALUE
+                    else:
+                        yield "input.value", content
+                        yield "input.mime_type", "text/plain"
                     break
 
     if output_messages:
         for msg in reversed(output_messages):
             if msg.get("message.role") == "assistant":
                 if content := msg.get("message.content"):
-                    yield "output.value", content
-                    yield "output.mime_type", "text/plain"
+                    if hide_output_msgs:
+                        yield "output.value", REDACTED_VALUE
+                    else:
+                        yield "output.value", content
+                        yield "output.mime_type", "text/plain"
                     break
 
 
@@ -621,7 +703,9 @@ def _map_tools(tools_data: Any) -> Iterator[Tuple[str, Any]]:
         logger.debug(f"Failed to parse tools: {e}")
 
 
-def _extract_metadata(attrs: Dict[str, Any]) -> Iterator[Tuple[str, Any]]:
+def _extract_metadata(
+    attrs: Dict[str, Any], config: Optional[TraceConfig] = None
+) -> Iterator[Tuple[str, Any]]:
     """Add remaining attributes as metadata."""
     metadata: Dict[str, Any] = {}
     skip_keys = {
@@ -656,9 +740,20 @@ def _extract_metadata(attrs: Dict[str, Any]) -> Iterator[Tuple[str, Any]]:
         EDGE_GROUP_ID,
         EDGE_GROUP_TYPE,
     }
+    skip_prefixes: List[str] = []
+    if config is not None:
+        if config.hide_inputs or _hides_input_messages(config):
+            skip_keys |= RAW_INPUT_MESSAGE_KEYS
+            skip_prefixes.extend(RAW_INPUT_PREFIXES)
+        if config.hide_outputs or _hides_output_messages(config):
+            skip_keys |= RAW_OUTPUT_MESSAGE_KEYS
+            skip_prefixes.extend(RAW_OUTPUT_PREFIXES)
+        if config.hide_llm_invocation_parameters:
+            skip_keys |= RAW_INVOCATION_PARAMETER_KEYS
 
+    prefixes = tuple(skip_prefixes)
     for key, value in attrs.items():
-        if key not in skip_keys:
+        if key not in skip_keys and (not prefixes or not key.startswith(prefixes)):
             metadata[key] = _serialize_value(value)
 
     if metadata:
