@@ -1,6 +1,7 @@
 import type { ContextManager, Span, SpanOptions, Tracer } from "@opentelemetry/api";
-import { context, SpanKind } from "@opentelemetry/api";
+import { context, createContextKey, SpanKind, trace } from "@opentelemetry/api";
 import { AsyncHooksContextManager } from "@opentelemetry/context-async-hooks";
+import { isTracingSuppressed, suppressTracing } from "@opentelemetry/core";
 import {
   InMemorySpanExporter,
   NodeTracerProvider,
@@ -8,9 +9,13 @@ import {
 } from "@opentelemetry/sdk-trace-node";
 import { afterEach, beforeEach, describe, expect, it, type Mocked, vi } from "vitest";
 
-import { SESSION_ID } from "@arizeai/openinference-semantic-conventions";
+import {
+  OpenInferenceSpanKind,
+  SemanticConventions,
+  SESSION_ID,
+} from "@arizeai/openinference-semantic-conventions";
 
-import { OITracer, REDACTED_VALUE, setSession } from "../../src";
+import { getLLMAttributes, OITracer, REDACTED_VALUE, setSession } from "../../src";
 import { OISpan } from "../../src/trace/trace-config/OISpan";
 
 const getMockMethod = <T, K extends keyof T>(mock: T, method: K) => mock[method];
@@ -266,6 +271,186 @@ describe("OITracer", () => {
       expect(childSpanParentId).toBe(parentSpanId);
       expect(childSpan?.spanContext().traceId).toBe(parentSpan?.spanContext().traceId);
       expect(parent2?.spanContext().traceId).not.toBe(childSpan?.spanContext().traceId);
+    });
+
+    it("should activate the masking OISpan so trace.getActiveSpan() honors TraceConfig", () => {
+      const tracer = tracerProvider.getTracer("test");
+      const oiTracer = new OITracer({
+        tracer,
+        traceConfig: {
+          hideInputs: true,
+          hideOutputs: true,
+        },
+      });
+      const secretPrompt = "secret prompt";
+      const secretAnswer = "secret answer";
+      const rawSecret = "raw secret";
+
+      oiTracer.startActiveSpan("masked-active", (span) => {
+        const activeSpan = trace.getActiveSpan();
+        expect(activeSpan).toBe(span);
+        expect(activeSpan).toBeInstanceOf(OISpan);
+        activeSpan?.setAttributes(
+          getLLMAttributes({
+            provider: "openai",
+            modelName: "gpt-4o",
+            inputMessages: [{ role: "user", content: secretPrompt }],
+            outputMessages: [{ role: "assistant", content: secretAnswer }],
+          }),
+        );
+        activeSpan?.setAttribute(SemanticConventions.INPUT_VALUE, rawSecret);
+        span.end();
+      });
+
+      expect(trace.getActiveSpan()).toBeUndefined();
+      const [finishedSpan] = memoryExporter.getFinishedSpans();
+      expect(finishedSpan).toBeDefined();
+      expect(finishedSpan.attributes[SemanticConventions.INPUT_VALUE]).toBe(REDACTED_VALUE);
+      expect(finishedSpan.attributes[SemanticConventions.LLM_PROVIDER]).toBe("openai");
+      expect(finishedSpan.attributes[SemanticConventions.LLM_MODEL_NAME]).toBe("gpt-4o");
+      const attributeKeys = Object.keys(finishedSpan.attributes);
+      expect(
+        attributeKeys.some((key) => key.startsWith(`${SemanticConventions.LLM_INPUT_MESSAGES}.`)),
+      ).toBe(false);
+      expect(
+        attributeKeys.some((key) => key.startsWith(`${SemanticConventions.LLM_OUTPUT_MESSAGES}.`)),
+      ).toBe(false);
+      const serializedAttributes = JSON.stringify(finishedSpan.attributes);
+      expect(serializedAttributes).not.toContain(secretPrompt);
+      expect(serializedAttributes).not.toContain(secretAnswer);
+      expect(serializedAttributes).not.toContain(rawSecret);
+    });
+
+    it("should preserve explicit context values and restore the active span on throw", () => {
+      const tracer = tracerProvider.getTracer("test");
+      const oiTracer = new OITracer({
+        tracer,
+        traceConfig: {
+          hideInputs: true,
+        },
+      });
+      const customKey = createContextKey("test-custom-key");
+      const customContext = setSession(context.active(), { sessionId: "session-42" }).setValue(
+        customKey,
+        "preserved",
+      );
+
+      expect(() =>
+        oiTracer.startActiveSpan("throwing-active", { attributes: {} }, customContext, (span) => {
+          expect(trace.getActiveSpan()).toBe(span);
+          expect(context.active().getValue(customKey)).toBe("preserved");
+          trace.getActiveSpan()?.setAttribute(SemanticConventions.INPUT_VALUE, "hidden");
+          span.end();
+          throw new Error("boom");
+        }),
+      ).toThrow("boom");
+
+      expect(trace.getActiveSpan()).toBeUndefined();
+      const [finishedSpan] = memoryExporter.getFinishedSpans();
+      expect(finishedSpan).toBeDefined();
+      expect(finishedSpan.attributes[SESSION_ID]).toBe("session-42");
+      expect(finishedSpan.attributes[SemanticConventions.INPUT_VALUE]).toBe(REDACTED_VALUE);
+    });
+
+    it("should restore outer OISpan and link nested OITracer and raw OTel child spans", () => {
+      const tracer = tracerProvider.getTracer("test");
+      const oiTracer = new OITracer({
+        tracer,
+        traceConfig: {
+          hideInputs: true,
+        },
+      });
+
+      oiTracer.startActiveSpan("outer", (outerSpan) => {
+        expect(trace.getActiveSpan()).toBe(outerSpan);
+        oiTracer.startActiveSpan("inner-oi", (innerSpan) => {
+          expect(trace.getActiveSpan()).toBe(innerSpan);
+          innerSpan.end();
+        });
+        expect(trace.getActiveSpan()).toBe(outerSpan);
+        const rawChildSpan = tracer.startSpan("inner-raw");
+        rawChildSpan.end();
+        outerSpan.end();
+      });
+
+      const finishedSpans = memoryExporter.getFinishedSpans();
+      const outerSpan = finishedSpans.find((span) => span.name === "outer");
+      const innerOiSpan = finishedSpans.find((span) => span.name === "inner-oi");
+      const innerRawSpan = finishedSpans.find((span) => span.name === "inner-raw");
+
+      expect(outerSpan).toBeDefined();
+      expect(innerOiSpan).toBeDefined();
+      expect(innerRawSpan).toBeDefined();
+      expect(innerOiSpan?.parentSpanContext?.spanId).toBe(outerSpan?.spanContext().spanId);
+      expect(innerOiSpan?.spanContext().traceId).toBe(outerSpan?.spanContext().traceId);
+      expect(innerRawSpan?.parentSpanContext?.spanId).toBe(outerSpan?.spanContext().spanId);
+      expect(innerRawSpan?.spanContext().traceId).toBe(outerSpan?.spanContext().traceId);
+    });
+
+    it("should preserve tracing suppression while activating the non-recording OISpan", () => {
+      const tracer = tracerProvider.getTracer("test");
+      const oiTracer = new OITracer({
+        tracer,
+        traceConfig: {
+          hideInputs: true,
+        },
+      });
+
+      context.with(suppressTracing(context.active()), () => {
+        oiTracer.startActiveSpan("suppressed", (span) => {
+          expect(isTracingSuppressed(context.active())).toBe(true);
+          expect(trace.getActiveSpan()).toBe(span);
+          expect(trace.getActiveSpan()?.isRecording()).toBe(false);
+          const childSpan = oiTracer.startSpan("suppressed-child");
+          childSpan.end();
+          span.end();
+        });
+      });
+
+      expect(memoryExporter.getFinishedSpans()).toHaveLength(0);
+    });
+
+    it("should derive masked gen_ai attributes from attributes set via trace.getActiveSpan()", () => {
+      const tracer = tracerProvider.getTracer("test");
+      const oiTracer = new OITracer({
+        tracer,
+        traceConfig: {
+          enableGenAISemconv: true,
+          hideInputText: true,
+        },
+      });
+      const secretQuestion = "secret question";
+
+      oiTracer.startActiveSpan(
+        "genai-active",
+        {
+          attributes: {
+            [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
+          },
+        },
+        (span) => {
+          trace.getActiveSpan()?.setAttributes(
+            getLLMAttributes({
+              provider: "openai",
+              modelName: "gpt-4o",
+              inputMessages: [{ role: "user", content: secretQuestion }],
+            }),
+          );
+          span.end();
+        },
+      );
+
+      const [finishedSpan] = memoryExporter.getFinishedSpans();
+      expect(finishedSpan).toBeDefined();
+      expect(finishedSpan.attributes).toMatchObject({
+        "gen_ai.operation.name": "chat",
+        "gen_ai.provider.name": "openai",
+        "gen_ai.request.model": "gpt-4o",
+        "gen_ai.input.messages": JSON.stringify([
+          { role: "user", parts: [{ type: "text", content: REDACTED_VALUE }] },
+        ]),
+      });
+      expect(JSON.stringify(finishedSpan.attributes)).not.toContain(secretQuestion);
     });
   });
 });

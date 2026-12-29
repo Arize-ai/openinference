@@ -9,9 +9,11 @@ import { SemanticConventions } from "@arizeai/openinference-semantic-conventions
 import {
   defaultProcessInput,
   defaultProcessOutput,
+  getEmbeddingAttributes,
   getLLMAttributes,
   observe,
 } from "../../src/helpers";
+import { OITracer, REDACTED_VALUE } from "../../src/trace";
 
 let spanExporter: InMemorySpanExporter;
 let tracerProvider: NodeTracerProvider;
@@ -83,5 +85,51 @@ describe("observe", () => {
       JSON.stringify({ model: "gpt-4", prompt: "hi" }),
     );
     expect(span.attributes[SemanticConventions.OUTPUT_VALUE]).toBe(JSON.stringify(result));
+  });
+
+  it("should mask attributes set via trace.getActiveSpan() after await", async () => {
+    const oiTracer = new OITracer({
+      tracer: tracerProvider.getTracer("test"),
+      traceConfig: {
+        hideEmbeddingVectors: true,
+        hideInputs: true,
+      },
+    });
+    const embed = async (texts: string[]) => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      const vectors = texts.map(() => [0.1, 0.2, 0.3]);
+      trace.getActiveSpan()?.setAttributes(
+        getEmbeddingAttributes({
+          modelName: "text-embedding-3-small",
+          embeddings: vectors.map((vector, index) => ({
+            text: texts[index],
+            vector,
+          })),
+        }),
+      );
+      return vectors;
+    };
+    const decorated = decorate(
+      {
+        kind: "EMBEDDING",
+        tracer: oiTracer,
+      },
+      embed,
+      "embed",
+    );
+
+    await decorated(["secret doc"]);
+
+    const [finishedSpan] = spanExporter.getFinishedSpans();
+    expect(finishedSpan).toBeDefined();
+    expect(finishedSpan.attributes[SemanticConventions.INPUT_VALUE]).toBe(REDACTED_VALUE);
+    expect(finishedSpan.attributes[SemanticConventions.EMBEDDING_MODEL_NAME]).toBe(
+      "text-embedding-3-small",
+    );
+    expect(
+      finishedSpan.attributes[
+        `${SemanticConventions.EMBEDDING_EMBEDDINGS}.0.${SemanticConventions.EMBEDDING_VECTOR}`
+      ],
+    ).toBeUndefined();
   });
 });
