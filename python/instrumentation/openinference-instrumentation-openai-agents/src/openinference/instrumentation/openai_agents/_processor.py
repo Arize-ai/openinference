@@ -53,6 +53,8 @@ from openai.types.responses.response_input_item_param import (
     FunctionCallOutput,
     Message,
 )
+from openai.types.responses.response_input_item_param import McpCall as ResponseMcpCallParam
+from openai.types.responses.response_output_item import McpCall as ResponseMcpCall
 from openai.types.responses.response_output_message_param import Content
 from opentelemetry.context import attach, detach, get_value
 from opentelemetry.trace import Span as OtelSpan
@@ -412,8 +414,8 @@ def _get_attributes_from_input(
     obj: Iterable[ResponseInputItemParam],
     msg_idx: int = 1,
 ) -> Iterator[tuple[str, AttributeValue]]:
-    # Some items expand to more than one message (a file search that carries its results);
-    # `offset` keeps later message indices contiguous when that happens.
+    # Some items expand to more than one message (a file search or MCP call that carries
+    # its result); `offset` keeps later message indices contiguous when that happens.
     offset = 0
     for i, item in enumerate(obj, msg_idx):
         prefix = f"{LLM_INPUT_MESSAGES}.{i + offset}."
@@ -494,7 +496,17 @@ def _get_attributes_from_input(
         elif item["type"] == "mcp_approval_response":
             continue  # TODO
         elif item["type"] == "mcp_call":
-            continue  # TODO
+            yield f"{prefix}{MESSAGE_ROLE}", "assistant"
+            yield from _get_attributes_from_response_mcp_tool_call(
+                item,
+                f"{prefix}{MESSAGE_TOOL_CALLS}.0.",
+            )
+            if _mcp_call_has_result(item):
+                offset += 1
+                yield from _get_attributes_from_mcp_call_output(
+                    item,
+                    f"{LLM_INPUT_MESSAGES}.{i + offset}.",
+                )
         elif item["type"] == "shell_call":
             # TODO: Handle shell call
             continue
@@ -1155,7 +1167,18 @@ def _get_attributes_from_response_output(
         elif item.type == "local_shell_call":
             ...  # TODO
         elif item.type == "mcp_call":
-            ...  # TODO
+            yield f"{LLM_OUTPUT_MESSAGES}.{msg_idx}.{MESSAGE_ROLE}", "assistant"
+            prefix = f"{LLM_OUTPUT_MESSAGES}.{msg_idx}.{MESSAGE_TOOL_CALLS}.{tool_call_idx}."
+            yield from _get_attributes_from_response_mcp_tool_call(item, prefix)
+            tool_call_idx += 1
+            if _mcp_call_has_result(item):
+                # Close the assistant message and record the MCP call result as a tool message.
+                msg_idx += 1
+                tool_call_idx = 0
+                yield from _get_attributes_from_mcp_call_output(
+                    item, f"{LLM_OUTPUT_MESSAGES}.{msg_idx}."
+                )
+                msg_idx += 1
         elif item.type == "mcp_list_tools":
             ...  # TODO
         elif item.type == "mcp_approval_request":
@@ -1276,6 +1299,54 @@ def _get_attributes_from_file_search_results(
     if (id_ := data.get("id")) is not None:
         yield f"{prefix}{MESSAGE_TOOL_CALL_ID}", id_
     yield f"{prefix}{MESSAGE_CONTENT}", safe_json_dumps(_dump_model(results))
+
+
+def _mcp_call_field(
+    obj: Union[ResponseMcpCall, ResponseMcpCallParam],
+    key: str,
+) -> Any:
+    if isinstance(obj, Mapping):
+        return obj.get(key)
+    return getattr(obj, key, None)
+
+
+def _mcp_call_has_result(obj: Union[ResponseMcpCall, ResponseMcpCallParam]) -> bool:
+    return _mcp_call_field(obj, "output") is not None or _mcp_call_field(obj, "error") is not None
+
+
+def _get_attributes_from_response_mcp_tool_call(
+    obj: Union[ResponseMcpCall, ResponseMcpCallParam],
+    prefix: str = "",
+) -> Iterator[tuple[str, AttributeValue]]:
+    """Tool call attributes for a hosted MCP tool call (output item or replayed input item)."""
+    if (id_ := _mcp_call_field(obj, "id")) is not None:
+        yield f"{prefix}{TOOL_CALL_ID}", id_
+    if (name := _mcp_call_field(obj, "name")) is not None:
+        yield f"{prefix}{TOOL_CALL_FUNCTION_NAME}", name
+    if (arguments := _mcp_call_field(obj, "arguments")) is not None and arguments != "{}":
+        yield f"{prefix}{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}", arguments
+
+
+def _get_attributes_from_mcp_call_output(
+    obj: Union[ResponseMcpCall, ResponseMcpCallParam],
+    prefix: str = "",
+) -> Iterator[tuple[str, AttributeValue]]:
+    """A tool message carrying the inline output or error of a hosted MCP tool call."""
+    output = _mcp_call_field(obj, "output")
+    error = _mcp_call_field(obj, "error")
+    if output is None and error is None:
+        return
+    yield f"{prefix}{MESSAGE_ROLE}", "tool"
+    if (id_ := _mcp_call_field(obj, "id")) is not None:
+        yield f"{prefix}{MESSAGE_TOOL_CALL_ID}", id_
+    if output is not None and error is not None:
+        content = safe_json_dumps({"output": _dump_model(output), "error": _dump_model(error)})
+    elif output is not None:
+        content = output if isinstance(output, str) else safe_json_dumps(_dump_model(output))
+    else:
+        dumped_error = _dump_model(error)
+        content = dumped_error if isinstance(dumped_error, str) else safe_json_dumps(dumped_error)
+    yield f"{prefix}{MESSAGE_CONTENT}", content
 
 
 def _get_attributes_from_response_function_web_search(
