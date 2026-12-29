@@ -168,6 +168,11 @@ def _get_message_contents_attributes(
     `hide_images` redacts the images nested in blocks that are recorded as JSON.
     `unfinished_block_indexes` identifies blocks that never received content_block_stop.
     """
+    # A response whose content is a plain string is one text block, not one block
+    # per character.
+    if isinstance(blocks, str):
+        blocks = [{"type": "text", "text": blocks}]
+
     tool_index = 0
     for j, block in enumerate(blocks):
         attributes = _attributes_or_nothing(
