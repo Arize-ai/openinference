@@ -316,6 +316,29 @@ describe("AnthropicInstrumentation - other Messages methods", () => {
       expect(toolSpan.attributes[OUTPUT_MIME_TYPE]).toBe(MimeType.TEXT);
     });
 
+    it("calls a run that the caller replaced after starting the runner", async () => {
+      const client = new Anthropic({
+        apiKey: "fake-api-key",
+        fetch: sequenceFetch([
+          () => jsonResponse(toolUseMessage),
+          () => jsonResponse(finalMessage),
+        ]),
+      });
+      const firstRun = vi.fn(() => "sunny");
+      const secondRun = vi.fn(() => "locked");
+      const tool = weatherTool(firstRun);
+
+      const runner = client.beta.messages.toolRunner({ ...request, tools: [tool] });
+      tool.run = secondRun;
+      await runner;
+
+      expect(firstRun).not.toHaveBeenCalled();
+      expect(secondRun).toHaveBeenCalledTimes(1);
+      await waitForSpans(4);
+      const [toolSpan] = byKind(memoryExporter.getFinishedSpans(), OpenInferenceSpanKind.TOOL);
+      expect(toolSpan.attributes[OUTPUT_VALUE]).toBe("locked");
+    });
+
     it("keeps the CHAIN span on an SDK whose runner has no addTools()", async () => {
       // SDKs before 0.133 have no addTools().
       const addTools = Object.getOwnPropertyDescriptor(BetaToolRunner.prototype, "addTools");
