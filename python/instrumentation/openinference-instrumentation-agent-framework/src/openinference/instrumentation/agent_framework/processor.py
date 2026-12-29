@@ -23,6 +23,10 @@ from openinference.instrumentation.agent_framework.version import __version__
 
 logger = logging.getLogger(__name__)
 
+# Agent Framework creates its spans with a tracer of this name
+# (agent_framework.observability.get_tracer).
+_AGENT_FRAMEWORK_SCOPE_NAME = "agent_framework"
+
 
 class AgentFrameworkToOpenInferenceProcessor(SpanProcessor):
     """
@@ -31,7 +35,8 @@ class AgentFrameworkToOpenInferenceProcessor(SpanProcessor):
 
     This processor intercepts spans on completion and transforms their attributes
     from the GenAI semantic conventions used by Microsoft Agent Framework to the
-    OpenInference semantic conventions.
+    OpenInference semantic conventions. Spans from other tracers, such as other
+    instrumentors or the application's own spans, are left unchanged.
 
     Usage:
         ```python
@@ -70,6 +75,8 @@ class AgentFrameworkToOpenInferenceProcessor(SpanProcessor):
         """
         if not hasattr(span, "_attributes") or not span._attributes:
             return
+        if not self._is_agent_framework_span(span):
+            return
 
         try:
             # Get span context information
@@ -106,6 +113,12 @@ class AgentFrameworkToOpenInferenceProcessor(SpanProcessor):
             span._status = Status(status_code=StatusCode.ERROR, description=str(e))
             logger.exception(e)
             logger.warning(f"Error processing span in AgentFrameworkToOpenInferenceProcessor: {e}")
+
+    @staticmethod
+    def _is_agent_framework_span(span: ReadableSpan) -> bool:
+        """Return True if Agent Framework emitted the span, judged by its tracer's name."""
+        scope = span.instrumentation_scope
+        return scope is not None and scope.name == _AGENT_FRAMEWORK_SCOPE_NAME
 
     def shutdown(self) -> None:
         """Shutdown the processor."""
