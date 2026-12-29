@@ -641,7 +641,38 @@ def _json_dumps(obj: Any) -> str:
     """
     if isinstance(obj, dict):
         obj = {str(k): v for k, v in obj.items()}
-    return json.dumps(obj, cls=_OpenInferenceJSONEncoder, ensure_ascii=False)
+    try:
+        return json.dumps(obj, cls=_OpenInferenceJSONEncoder, ensure_ascii=False)
+    except TypeError:
+        # json.dumps never routes mapping keys through `default`, so nested keys such
+        # as tuples or bytes raise. Normalize only on this fallback path.
+        return json.dumps(
+            _normalize_mapping_keys(obj), cls=_KeyNormalizingJSONEncoder, ensure_ascii=False
+        )
+
+
+class _KeyNormalizingJSONEncoder(_OpenInferenceJSONEncoder):
+    """Also stringifies non-JSON mapping keys in the values `default` returns."""
+
+    def default(self, obj: Any) -> Any:
+        return _normalize_mapping_keys(super().default(obj))
+
+
+def _stringify_non_json_key(key: Any) -> Any:
+    """JSON only accepts str, int, float, bool, and None as mapping keys."""
+    return key if isinstance(key, (str, int, float, bool, type(None))) else str(key)
+
+
+def _normalize_mapping_keys(obj: Any) -> Any:
+    """Recursively stringify mapping keys that `json.dumps` cannot encode."""
+    if isinstance(obj, Mapping):
+        return {
+            _stringify_non_json_key(key): _normalize_mapping_keys(value)
+            for key, value in obj.items()
+        }
+    if isinstance(obj, (list, tuple)):
+        return [_normalize_mapping_keys(value) for value in obj]
+    return obj
 
 
 @stop_on_exception
