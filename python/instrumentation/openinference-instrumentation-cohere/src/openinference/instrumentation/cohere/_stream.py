@@ -30,6 +30,7 @@ class _EventAccumulator:
 
     def __init__(self) -> None:
         self._texts: List[str] = []
+        self._thinking: List[str] = []
         self._tool_plans: List[str] = []
         self._usage: Any = None
         self._finish_reason: Optional[str] = None
@@ -53,6 +54,9 @@ class _EventAccumulator:
             if (content := getattr(message, "content", None)) is not None:
                 if text := getattr(content, "text", None):
                     self._texts.append(text)
+                # Reasoning models stream a thinking block ahead of the text block.
+                if thinking := getattr(content, "thinking", None):
+                    self._thinking.append(thinking)
         elif event_type == "tool-plan-delta":
             if tool_plan := getattr(message, "tool_plan", None):
                 self._tool_plans.append(tool_plan)
@@ -87,10 +91,16 @@ class _EventAccumulator:
             )
             for _, entry in sorted(self._tool_calls.items())
         ]
+        content: Any = "".join(self._texts)
+        if thinking := "".join(self._thinking):
+            # As in a non-streaming response, thinking is a block of its own ahead
+            # of the text block.
+            text_blocks = [SimpleNamespace(type="text", text=content)] if content else []
+            content = [SimpleNamespace(type="thinking", thinking=thinking), *text_blocks]
         self._response = SimpleNamespace(
             message=SimpleNamespace(
                 role="assistant",
-                content="".join(self._texts),
+                content=content,
                 tool_plan="".join(self._tool_plans) or None,
                 tool_calls=tool_calls or None,
             ),
@@ -101,12 +111,15 @@ class _EventAccumulator:
 
     def get_attributes(self) -> Iterator[Tuple[str, AttributeValue]]:
         message = self._get_response().message
-        if message.content and not message.tool_calls:
+        if message.content and isinstance(message.content, str) and not message.tool_calls:
             yield SpanAttributes.OUTPUT_VALUE, message.content
             return
         payload: Dict[str, Any] = {"role": message.role}
-        if message.content:
-            payload["content"] = message.content
+        if isinstance(message.content, str):
+            if message.content:
+                payload["content"] = message.content
+        else:
+            payload["content"] = [vars(block) for block in message.content]
         if message.tool_plan:
             payload["tool_plan"] = message.tool_plan
         if message.tool_calls:
