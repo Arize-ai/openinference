@@ -461,6 +461,8 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
               | Stream<openai.Chat.Completions.ChatCompletionChunk>
               | openai.Chat.Completions.ChatCompletion,
           ) => {
+            // The span is already ended when the caller read the raw response first.
+            if (!span.isRecording()) return result;
             if (isChatCompletionResponse(result)) {
               // Record the results
               span.setAttributes({
@@ -488,6 +490,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
           };
           observeRejection(execPromise, recordError);
           const wrappedPromise = invokeMaybeAPIPromise(execPromise, wrappedPromiseThen);
+          endSpanWithoutResult({ promise: wrappedPromise, span, recordError });
           return context.bind(execContext, wrappedPromise);
         };
       },
@@ -533,6 +536,8 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
             },
           );
           const wrappedPromiseThen = (result: Completion | Stream<Completion>) => {
+            // The span is already ended when the caller read the raw response first.
+            if (!span.isRecording()) return result;
             if (isCompletionResponse(result)) {
               // Record the results
               span.setAttributes({
@@ -551,6 +556,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
           };
           observeRejection(execPromise, recordError);
           const wrappedPromise = invokeMaybeAPIPromise(execPromise, wrappedPromiseThen);
+          endSpanWithoutResult({ promise: wrappedPromise, span, recordError });
           return context.bind(execContext, wrappedPromise);
         };
       },
@@ -599,6 +605,8 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
             },
           );
           const wrappedPromiseThen = (result: CreateEmbeddingResponse) => {
+            // The span is already ended when the caller read the raw response first.
+            if (!span.isRecording()) return result;
             if (result) {
               // Record the results
               span.setAttributes({
@@ -613,6 +621,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
           };
           observeRejection(execPromise, recordError);
           const wrappedPromise = invokeMaybeAPIPromise(execPromise, wrappedPromiseThen);
+          endSpanWithoutResult({ promise: wrappedPromise, span, recordError });
           return context.bind(execContext, wrappedPromise);
         };
       },
@@ -663,6 +672,8 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
               },
             );
             const wrappedPromiseThen = (result: Stream<ResponseStreamEvent> | ResponseType) => {
+              // The span is already ended when the caller read the raw response first.
+              if (!span.isRecording()) return result;
               const recordSpan = (result?: ResponseType) => {
                 if (!result) {
                   span.setStatus({ code: SpanStatusCode.ERROR });
@@ -713,6 +724,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
             };
             observeRejection(execPromise, recordError);
             const wrappedPromise = invokeMaybeAPIPromise(execPromise, wrappedPromiseThen);
+            endSpanWithoutResult({ promise: wrappedPromise, span, recordError });
             return context.bind(execContext, wrappedPromise);
           };
         },
@@ -756,6 +768,8 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
               },
             );
             const wrappedPromiseThen = (result: Decision) => {
+              // The span is already ended when the caller read the raw response first.
+              if (!span.isRecording()) return result;
               span.setAttributes(
                 getDecisionsResponseAttributes({ response: result, requestModelName: body.model }),
               );
@@ -765,6 +779,7 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
             };
             observeRejection(execPromise, recordError);
             const wrappedPromise = invokeMaybeAPIPromise(execPromise, wrappedPromiseThen);
+            endSpanWithoutResult({ promise: wrappedPromise, span, recordError });
             return context.bind(execContext, wrappedPromise);
           };
         },
@@ -875,10 +890,10 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
                 requestFormat: body.output_format,
               }),
             );
-            endImagesSpanWithoutResult({
+            endSpanWithoutResult({
               promise: wrappedPromise,
               span,
-              getUploadAttributes,
+              getFinalAttributes: getUploadAttributes,
               recordError,
             });
             return context.bind(execContext, wrappedPromise);
@@ -924,10 +939,10 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
                 requestFormat: body.output_format,
               }),
             );
-            endImagesSpanWithoutResult({
+            endSpanWithoutResult({
               promise: wrappedPromise,
               span,
-              getUploadAttributes,
+              getFinalAttributes: getUploadAttributes,
               recordError,
             });
             return context.bind(execContext, wrappedPromise);
@@ -972,10 +987,10 @@ export class OpenAIInstrumentation extends InstrumentationBase<typeof openai> {
                 requestFormat: "png",
               }),
             );
-            endImagesSpanWithoutResult({
+            endSpanWithoutResult({
               promise: wrappedPromise,
               span,
-              getUploadAttributes,
+              getFinalAttributes: getUploadAttributes,
               recordError,
             });
             return context.bind(execContext, wrappedPromise);
@@ -1140,26 +1155,26 @@ function recordImagesResult<T extends ImagesResult>({
 }
 
 /**
- * Ends an Images span when its APIPromise finishes without a result to record, which happens when
- * the caller only asks for the raw response, or when the response body fails to parse.
+ * Ends a span when its APIPromise finishes without a result to record, which happens when the
+ * caller only asks for the raw response, or when the response body fails to parse.
  *
  * This watches the promise's own methods because parsing the body from here would consume it
  * before the caller reads it.
  *
  * @param params.promise - The promise returned to the caller
  * @param params.span - The span to end
- * @param params.getUploadAttributes - Gets the input attributes read so far
+ * @param params.getFinalAttributes - Gets attributes to set just before the span ends
  * @param params.recordError - Records an error on the span and ends it
  */
-function endImagesSpanWithoutResult({
+function endSpanWithoutResult({
   promise,
   span,
-  getUploadAttributes,
+  getFinalAttributes,
   recordError,
 }: {
   promise: unknown;
   span: Span;
-  getUploadAttributes: () => Attributes;
+  getFinalAttributes?: () => Attributes;
   recordError: (error: unknown) => void;
 }): void {
   if (!isAPIPromise<unknown>(promise)) return;
@@ -1167,6 +1182,13 @@ function endImagesSpanWithoutResult({
   const parse: unknown = Reflect.get(promise, "parse");
   if (typeof parse !== "function") return;
   const asResponse = promise.asResponse.bind(promise);
+  const thenUnwrap = promise._thenUnwrap.bind(promise);
+  // The SDK's parse() helpers derive a new promise from this one, so watch that one too.
+  promise._thenUnwrap = (transform) => {
+    const derivedPromise = thenUnwrap(transform);
+    endSpanWithoutResult({ promise: derivedPromise, span, getFinalAttributes, recordError });
+    return derivedPromise;
+  };
   let isParsing = false;
   Reflect.set(promise, "parse", () => {
     isParsing = true;
@@ -1180,11 +1202,14 @@ function endImagesSpanWithoutResult({
     const response = asResponse();
     void response.then(
       () => {
-        // withResponse() also parses, which records the result and ends the span.
-        if (isParsing || !span.isRecording()) return;
-        span.setAttributes(getUploadAttributes());
-        span.setStatus({ code: SpanStatusCode.OK });
-        span.end();
+        // The caller may await the same promise after reading the raw response. Parsing records
+        // the result and ends the span, so give it a chance to start first.
+        setTimeout(() => {
+          if (isParsing || !span.isRecording()) return;
+          if (getFinalAttributes) span.setAttributes(getFinalAttributes());
+          span.setStatus({ code: SpanStatusCode.OK });
+          span.end();
+        }, 0);
       },
       // A failed request is already recorded through observeRejection.
       () => undefined,
