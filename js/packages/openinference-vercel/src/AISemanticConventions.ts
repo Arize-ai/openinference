@@ -85,6 +85,11 @@ const TOKEN_COUNT_REASONING =
   `${AI_PREFIX}.${AIPrefixes.usage}.${AIUsagePostfixes.reasoningTokens}` as const;
 const TOKEN_COUNT_CACHED_INPUT =
   `${AI_PREFIX}.${AIPrefixes.usage}.${AIUsagePostfixes.cachedInputTokens}` as const;
+// The AI SDK v7 emits these breakdowns nested; not every integration also emits a flat key.
+const TOKEN_COUNT_OUTPUT_DETAILS_REASONING =
+  `${AI_PREFIX}.${AIPrefixes.usage}.outputTokenDetails.reasoningTokens` as const;
+const TOKEN_COUNT_INPUT_DETAILS_CACHE_WRITE =
+  `${AI_PREFIX}.${AIPrefixes.usage}.inputTokenDetails.cacheWriteTokens` as const;
 const TOKEN_COUNT_TOKENS = `${AI_PREFIX}.${AIPrefixes.usage}.${AIUsagePostfixes.tokens}` as const;
 
 // Response attributes
@@ -158,6 +163,8 @@ export const AISemanticConventions = {
   TOKEN_COUNT_TOTAL,
   TOKEN_COUNT_REASONING,
   TOKEN_COUNT_CACHED_INPUT,
+  TOKEN_COUNT_OUTPUT_DETAILS_REASONING,
+  TOKEN_COUNT_INPUT_DETAILS_CACHE_WRITE,
   TOKEN_COUNT_TOKENS,
 
   // Response

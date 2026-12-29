@@ -1145,7 +1145,9 @@ const getTokenCountAttributes = (
     result[SemanticConventions.LLM_TOKEN_COUNT_TOTAL] = totalCount;
   }
 
-  const reasoningCount = attributes[VercelAISemanticConventions.TOKEN_COUNT_REASONING];
+  const reasoningCount =
+    attributes[VercelAISemanticConventions.TOKEN_COUNT_REASONING] ??
+    attributes[VercelAISemanticConventions.TOKEN_COUNT_OUTPUT_DETAILS_REASONING];
   if (typeof reasoningCount === "number") {
     result[SemanticConventions.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING] = reasoningCount;
   }
@@ -1153,6 +1155,12 @@ const getTokenCountAttributes = (
   const cachedInputCount = attributes[VercelAISemanticConventions.TOKEN_COUNT_CACHED_INPUT];
   if (typeof cachedInputCount === "number") {
     result[SemanticConventions.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] = cachedInputCount;
+  }
+
+  const cacheWriteCount =
+    attributes[VercelAISemanticConventions.TOKEN_COUNT_INPUT_DETAILS_CACHE_WRITE];
+  if (typeof cacheWriteCount === "number") {
+    result[SemanticConventions.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE] = cacheWriteCount;
   }
 
   return Object.keys(result).length > 0 ? result : null;

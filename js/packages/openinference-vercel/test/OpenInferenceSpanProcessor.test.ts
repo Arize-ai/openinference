@@ -637,6 +637,23 @@ const generateVercelAttributeTestCases = (): SpanProcessorTestCase[] => {
       },
     ],
     [
+      // `@ai-sdk/otel` with `usage: true` emits only the nested reasoning count, and
+      // `LegacyOpenTelemetry` only the nested cache write count.
+      "nested ai.usage reasoning and cache write tokens to OpenInference token counts",
+      {
+        vercelFunctionName: "ai.generateText.doGenerate",
+        vercelAttributes: {
+          "ai.usage.outputTokenDetails.reasoningTokens": 30,
+          "ai.usage.inputTokenDetails.cacheWriteTokens": 40,
+        },
+        expectedOpenInferenceAttributes: {
+          [SemanticConventions.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING]: 30,
+          [SemanticConventions.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE]: 40,
+          [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
+        },
+      },
+    ],
+    [
       "gen_ai.usage token counts take precedence over ai.usage token counts",
       {
         vercelFunctionName: "ai.generateText.doGenerate",
@@ -644,11 +661,15 @@ const generateVercelAttributeTestCases = (): SpanProcessorTestCase[] => {
           "gen_ai.usage.input_tokens": 12,
           "gen_ai.usage.output_tokens": 8,
           "gen_ai.usage.cache_read.input_tokens": 3,
+          "gen_ai.usage.cache_creation.input_tokens": 4,
           [VercelAISemanticConventions.TOKEN_COUNT_INPUT]: 99,
           [VercelAISemanticConventions.TOKEN_COUNT_OUTPUT]: 99,
           [VercelAISemanticConventions.TOKEN_COUNT_TOTAL]: 99,
           [VercelAISemanticConventions.TOKEN_COUNT_REASONING]: 5,
           [VercelAISemanticConventions.TOKEN_COUNT_CACHED_INPUT]: 99,
+          // The flat reasoning key takes precedence over the nested one.
+          "ai.usage.outputTokenDetails.reasoningTokens": 99,
+          "ai.usage.inputTokenDetails.cacheWriteTokens": 99,
         },
         expectedOpenInferenceAttributes: {
           [SemanticConventions.LLM_TOKEN_COUNT_PROMPT]: 12,
@@ -656,6 +677,7 @@ const generateVercelAttributeTestCases = (): SpanProcessorTestCase[] => {
           [SemanticConventions.LLM_TOKEN_COUNT_TOTAL]: 20,
           [SemanticConventions.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING]: 5,
           [SemanticConventions.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ]: 3,
+          [SemanticConventions.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE]: 4,
           [SemanticConventions.OPENINFERENCE_SPAN_KIND]: OpenInferenceSpanKind.LLM,
         },
       },
