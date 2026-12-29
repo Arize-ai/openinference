@@ -345,3 +345,104 @@ def test_uninstrument_restores_methods(tracer_provider: TracerProvider) -> None:
     assert ConversableAgent.generate_reply is not original
     instrumentor.uninstrument()
     assert ConversableAgent.generate_reply is original
+
+
+def _assert_interrupted_span(
+    span: ReadableSpan,
+    name: str,
+    exception_type: str,
+) -> None:
+    """A span whose call was interrupted before returning."""
+    assert span.name == name
+    assert span.status.status_code is StatusCode.ERROR
+    assert span.status.description == "cancelled"
+    assert [event.name for event in span.events] == ["exception"]
+    assert dict(span.events[0].attributes or {})["exception.type"] == exception_type
+
+
+def test_interrupted_chat_marks_chat_and_reply_spans_failed(
+    instrumentor: AG2Instrumentor,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """Ctrl-C inside a reply must not leave its spans looking like clean exits."""
+    sender = _agent("sender")
+    recipient = _agent("recipient")
+
+    def interrupt(
+        recipient: Any, messages: Any = None, sender: Any = None, config: Any = None
+    ) -> Any:
+        raise KeyboardInterrupt("cancelled")
+
+    recipient.register_reply(lambda sender: True, interrupt, position=0)
+
+    with pytest.raises(KeyboardInterrupt, match="cancelled"):
+        sender.initiate_chat(recipient, message="hello", max_turns=1, silent=True)
+
+    spans = {span.name: span for span in in_memory_span_exporter.get_finished_spans()}
+    assert set(spans) == {"sender.initiate_chat", "recipient.generate_reply"}
+    for name, span in spans.items():
+        _assert_interrupted_span(span, name, "KeyboardInterrupt")
+
+
+@pytest.mark.asyncio
+async def test_cancelled_async_chat_marks_chat_and_reply_spans_failed(
+    instrumentor: AG2Instrumentor,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """A cancelled task must not leave its spans looking like clean exits."""
+    sender = _agent("sender")
+    recipient = _agent("recipient")
+
+    async def interrupt(
+        recipient: Any, messages: Any = None, sender: Any = None, config: Any = None
+    ) -> Any:
+        raise asyncio.CancelledError("cancelled")
+
+    recipient.register_reply(lambda sender: True, interrupt, position=0)
+
+    with pytest.raises(asyncio.CancelledError):
+        await sender.a_initiate_chat(recipient, message="hello", max_turns=1, silent=True)
+
+    spans = {span.name: span for span in in_memory_span_exporter.get_finished_spans()}
+    assert set(spans) == {"sender.a_initiate_chat", "recipient.a_generate_reply"}
+    for name, span in spans.items():
+        _assert_interrupted_span(span, name, "asyncio.exceptions.CancelledError")
+
+
+def test_interrupted_tool_marks_span_failed(
+    instrumentor: AG2Instrumentor,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """Ctrl-C inside a tool must not leave its span looking like a clean exit."""
+    agent = _agent("executor")
+
+    def interrupt() -> None:
+        raise KeyboardInterrupt("cancelled")
+
+    agent.register_function({"interrupt": interrupt})
+
+    with pytest.raises(KeyboardInterrupt, match="cancelled"):
+        agent.execute_function({"name": "interrupt", "arguments": "{}"})
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    _assert_interrupted_span(span, "interrupt", "KeyboardInterrupt")
+
+
+@pytest.mark.asyncio
+async def test_cancelled_async_tool_marks_span_failed(
+    instrumentor: AG2Instrumentor,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """A cancelled tool call must not leave its span looking like a clean exit."""
+    agent = _agent("executor")
+
+    async def interrupt() -> None:
+        raise asyncio.CancelledError("cancelled")
+
+    agent.register_function({"interrupt": interrupt})
+
+    with pytest.raises(asyncio.CancelledError):
+        await agent.a_execute_function({"name": "interrupt", "arguments": "{}"})
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    _assert_interrupted_span(span, "interrupt", "asyncio.exceptions.CancelledError")
