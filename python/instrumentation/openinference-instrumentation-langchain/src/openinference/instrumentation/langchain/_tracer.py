@@ -1146,8 +1146,8 @@ class _RawAnthropicUsageWithCacheReadOrWrite(TypedDict):
     # https://github.com/anthropics/anthropic-sdk-python/blob/2e2f663104c8926434088828c08fbdf202d6d6fd/src/anthropic/types/usage.py#L13
     input_tokens: int
     output_tokens: int
-    cache_read_input_tokens: NotRequired[int]
-    cache_creation_input_tokens: NotRequired[int]
+    cache_read_input_tokens: NotRequired[Optional[int]]
+    cache_creation_input_tokens: NotRequired[Optional[int]]
 
 
 def _is_raw_anthropic_usage_with_cache_read_or_write(
@@ -1158,11 +1158,15 @@ def _is_raw_anthropic_usage_with_cache_read_or_write(
         and "output_tokens" in obj
         and isinstance(obj["input_tokens"], int)
         and isinstance(obj["output_tokens"], int)
+        # The Anthropic SDK reports the cache fields as null when the response omits them.
         and (
-            ("cache_read_input_tokens" in obj and isinstance(obj["cache_read_input_tokens"], int))
+            (
+                "cache_read_input_tokens" in obj
+                and isinstance(obj["cache_read_input_tokens"], (int, type(None)))
+            )
             or (
                 "cache_creation_input_tokens" in obj
-                and isinstance(obj["cache_creation_input_tokens"], int)
+                and isinstance(obj["cache_creation_input_tokens"], (int, type(None)))
             )
         )
     )
@@ -1174,19 +1178,15 @@ def _token_counts_from_raw_anthropic_usage_with_cache_read_or_write(
     input_tokens = obj["input_tokens"]
     output_tokens = obj["output_tokens"]
 
-    cache_creation_input_tokens = 0
-    cache_read_input_tokens = 0
-
-    if "cache_creation_input_tokens" in obj:
-        cache_creation_input_tokens = obj["cache_creation_input_tokens"]
-    if "cache_read_input_tokens" in obj:
-        cache_read_input_tokens = obj["cache_read_input_tokens"]
+    cache_creation_input_tokens = obj.get("cache_creation_input_tokens") or 0
+    cache_read_input_tokens = obj.get("cache_read_input_tokens") or 0
 
     prompt_tokens = input_tokens + cache_creation_input_tokens + cache_read_input_tokens
     completion_tokens = output_tokens
 
     yield LLM_TOKEN_COUNT_PROMPT, prompt_tokens
     yield LLM_TOKEN_COUNT_COMPLETION, completion_tokens
+    yield LLM_TOKEN_COUNT_TOTAL, prompt_tokens + completion_tokens
 
     if cache_creation_input_tokens:
         yield LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE, cache_creation_input_tokens

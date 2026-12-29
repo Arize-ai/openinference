@@ -168,6 +168,7 @@ def test_token_counts_from_lc_usage_metadata(
             {
                 SpanAttributes.LLM_TOKEN_COUNT_PROMPT: 18,  # 10 + 5 + 3
                 SpanAttributes.LLM_TOKEN_COUNT_COMPLETION: 20,
+                SpanAttributes.LLM_TOKEN_COUNT_TOTAL: 38,
                 SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE: 5,
                 SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ: 3,
             },
@@ -179,6 +180,7 @@ def test_token_counts_from_lc_usage_metadata(
             {
                 SpanAttributes.LLM_TOKEN_COUNT_PROMPT: 23,  # 15 + 8
                 SpanAttributes.LLM_TOKEN_COUNT_COMPLETION: 25,
+                SpanAttributes.LLM_TOKEN_COUNT_TOTAL: 48,
                 SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE: 8,
             },
             True,
@@ -189,6 +191,7 @@ def test_token_counts_from_lc_usage_metadata(
             {
                 SpanAttributes.LLM_TOKEN_COUNT_PROMPT: 18,  # 12 + 6
                 SpanAttributes.LLM_TOKEN_COUNT_COMPLETION: 18,
+                SpanAttributes.LLM_TOKEN_COUNT_TOTAL: 36,
                 SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ: 6,
             },
             True,
@@ -199,6 +202,7 @@ def test_token_counts_from_lc_usage_metadata(
             {
                 SpanAttributes.LLM_TOKEN_COUNT_PROMPT: 10,
                 SpanAttributes.LLM_TOKEN_COUNT_COMPLETION: 20,
+                SpanAttributes.LLM_TOKEN_COUNT_TOTAL: 30,
             },
             True,
             id="zero_cache_write",
@@ -213,9 +217,41 @@ def test_token_counts_from_lc_usage_metadata(
             {
                 SpanAttributes.LLM_TOKEN_COUNT_PROMPT: 10,
                 SpanAttributes.LLM_TOKEN_COUNT_COMPLETION: 20,
+                SpanAttributes.LLM_TOKEN_COUNT_TOTAL: 30,
             },
             True,
             id="zero_both_cache",
+        ),
+        pytest.param(
+            {
+                "input_tokens": 10,
+                "output_tokens": 20,
+                "cache_creation_input_tokens": None,
+                "cache_read_input_tokens": None,
+            },
+            {
+                SpanAttributes.LLM_TOKEN_COUNT_PROMPT: 10,
+                SpanAttributes.LLM_TOKEN_COUNT_COMPLETION: 20,
+                SpanAttributes.LLM_TOKEN_COUNT_TOTAL: 30,
+            },
+            True,
+            id="null_both_cache",
+        ),
+        pytest.param(
+            {
+                "input_tokens": 10,
+                "output_tokens": 20,
+                "cache_creation_input_tokens": None,
+                "cache_read_input_tokens": 4,
+            },
+            {
+                SpanAttributes.LLM_TOKEN_COUNT_PROMPT: 14,  # 10 + 4
+                SpanAttributes.LLM_TOKEN_COUNT_COMPLETION: 20,
+                SpanAttributes.LLM_TOKEN_COUNT_TOTAL: 34,
+                SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ: 4,
+            },
+            True,
+            id="null_cache_write",
         ),
         pytest.param(
             {"input_tokens": 10, "output_tokens": 20},
