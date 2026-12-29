@@ -60,8 +60,31 @@ class OpenInferenceSpanProcessor(SpanProcessor):
             openinference_attributes_iter = get_attributes(span.attributes)
             openinference_attributes = dict(openinference_attributes_iter)
 
-            # Combine the attributes with the openinference attributes
-            span._attributes = {**span.attributes, **openinference_attributes}
+            # Merge the attributes, honouring the span attribute count limit that the
+            # tracer provider configured. The span handed to on_end is a ReadableSpan,
+            # which has no set_attribute and does not carry SpanLimits, so the limit is
+            # read from its bounded attribute mapping and applied here.
+            merged_attributes = dict(span.attributes)
+            max_attributes = getattr(getattr(span, "_attributes", None), "maxlen", None)
+            skipped = 0
+            for key, value in openinference_attributes.items():
+                if (
+                    max_attributes is not None
+                    and key not in merged_attributes
+                    and len(merged_attributes) >= max_attributes
+                ):
+                    skipped += 1
+                    continue
+                merged_attributes[key] = value
+            if skipped:
+                logger.debug(
+                    "Dropped %d OpenInference attribute(s) from span %s: "
+                    "the span attribute limit of %s was reached",
+                    skipped,
+                    span.name,
+                    max_attributes,
+                )
+            span._attributes = merged_attributes
             if not span.status.status_code == StatusCode.ERROR:
                 span._status = Status(status_code=StatusCode.OK)
             # Determine if the span should be exported
