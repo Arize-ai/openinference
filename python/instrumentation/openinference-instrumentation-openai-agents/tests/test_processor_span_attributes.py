@@ -1438,3 +1438,75 @@ def test_group_id_sdk_integration() -> None:
     assert attrs.pop("openinference.span.kind") == "AGENT"
     assert attrs.pop("session.id") == "conv-1"
     assert not attrs, f"unexpected attributes: {attrs}"
+
+
+def test_streamed_chat_completions_generation_records_output_messages() -> None:
+    """Streamed GenerationSpanData wraps a Response dict in output; extract llm.output_messages (#4545)."""
+    from agents.tracing.span_data import GenerationSpanData
+
+    processor, exporter = _make_processor()
+
+    text_response = _text_response("4").model_dump()
+    tool_response = Response(
+        id="resp-tool",
+        created_at=0.0,
+        model="gpt-4o-mini",
+        object="response",
+        output=[
+            {
+                "id": "fc-1",
+                "call_id": "call_1",
+                "type": "function_call",
+                "name": "add",
+                "arguments": '{"a":2,"b":2}',
+                "status": "completed",
+            }
+        ],
+        parallel_tool_calls=False,
+        tool_choice="auto",
+        tools=[],
+    ).model_dump()
+
+    spans = [
+        _FakeSpan(
+            "gen-text",
+            None,
+            GenerationSpanData(
+                input=[{"role": "user", "content": "What is 2 + 2?"}],
+                output=[text_response],
+                model="gpt-4o-mini",
+            ),
+        ),
+        _FakeSpan(
+            "gen-tool",
+            None,
+            GenerationSpanData(
+                input=[{"role": "user", "content": "Add 2 and 2"}],
+                output=[tool_response],
+                model="gpt-4o-mini",
+            ),
+        ),
+    ]
+    _run(processor, _FakeTrace(), spans)
+
+    llm_spans = [
+        _attrs(span)
+        for span in exporter.get_finished_spans()
+        if _attrs(span).get("openinference.span.kind") == "LLM"
+    ]
+    assert len(llm_spans) == 2
+
+    text_attrs = next(a for a in llm_spans if "What is 2 + 2?" in str(a.get("input.value")))
+    tool_attrs = next(a for a in llm_spans if "Add 2 and 2" in str(a.get("input.value")))
+    assert text_attrs["llm.output_messages.0.message.role"] == "assistant"
+    assert text_attrs["llm.output_messages.0.message.content"] == "4"
+
+    assert tool_attrs["llm.output_messages.0.message.role"] == "assistant"
+    assert tool_attrs["llm.output_messages.0.message.tool_calls.0.tool_call.id"] == "call_1"
+    assert (
+        tool_attrs["llm.output_messages.0.message.tool_calls.0.tool_call.function.name"] == "add"
+    )
+    assert (
+        tool_attrs["llm.output_messages.0.message.tool_calls.0.tool_call.function.arguments"]
+        == '{"a":2,"b":2}'
+    )
