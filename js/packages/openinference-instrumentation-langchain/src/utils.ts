@@ -3,7 +3,7 @@ import type { Attributes } from "@opentelemetry/api";
 import { diag } from "@opentelemetry/api";
 import { isAttributeValue } from "@opentelemetry/core";
 
-import { withSafety } from "@arizeai/openinference-core";
+import { isPresent, withSafety } from "@arizeai/openinference-core";
 import {
   MimeType,
   OpenInferenceSpanKind,
@@ -17,6 +17,7 @@ import type {
   LLMMessage,
   LLMMessageFunctionCall,
   LLMMessagesAttributes,
+  LLMMessageToolCall,
   LLMMessageToolCalls,
   LLMParameterAttributes,
   LLMProviderAttributes,
@@ -290,33 +291,154 @@ function getFunctionCallDataFromAdditionalKwargs(
 }
 
 /**
- * Gets the tool calls from the langchain message additional kwargs and formats them into OpenInference attributes.
- * @param additionalKwargs - The langchain message additional kwargs to extract the tool calls from
- * @returns the OpenInference attributes for the tool calls
+ * Formats raw or structured tool call arguments as a JSON string for
+ * `tool_call.function.arguments`. Existing strings are preserved verbatim;
+ * non-nullish structured values are JSON-stringified safely; nullish or
+ * unserializable values yield `undefined`.
+ *
+ * @param args - The tool call arguments value to format
+ * @returns The formatted argument string, or `undefined` when absent or unserializable
  */
-function getToolCallDataFromAdditionalKwargs(
-  additionalKwargs: Record<string, unknown>,
-): LLMMessageToolCalls {
-  const toolCalls = additionalKwargs.tool_calls;
-  if (!Array.isArray(toolCalls)) {
-    return {};
+function formatToolCallArguments(args: unknown): string | undefined {
+  if (isString(args)) {
+    return args;
   }
-  const formattedToolCalls = toolCalls.map((toolCall) => {
-    if (!isObject(toolCall) && !isObject(toolCall.function)) {
-      return {};
+  if (!isPresent(args)) {
+    return undefined;
+  }
+  return safelyJSONStringify(args) ?? undefined;
+}
+
+/**
+ * Parses a single OpenAI-format raw tool call from `additional_kwargs.tool_calls`
+ * into OpenInference `tool_call.*` attributes. Skips malformed entries that are
+ * not objects or lack a `function` object so one invalid entry does not drop the
+ * rest of the span's messages.
+ *
+ * @param toolCall - A raw tool call entry from `additional_kwargs.tool_calls`
+ * @returns The formatted OpenInference tool call, or `null` when malformed or empty
+ */
+function parseRawToolCall(toolCall: unknown): LLMMessageToolCall | null {
+  if (!isObject(toolCall) || !isObject(toolCall.function)) {
+    return null;
+  }
+  const formattedToolCall: LLMMessageToolCall = {};
+  if (isString(toolCall.id) && toolCall.id.length > 0) {
+    formattedToolCall[SemanticConventions.TOOL_CALL_ID] = toolCall.id;
+  }
+  if (isString(toolCall.function.name) && toolCall.function.name.length > 0) {
+    formattedToolCall[SemanticConventions.TOOL_CALL_FUNCTION_NAME] = toolCall.function.name;
+  }
+  const formattedArgs = formatToolCallArguments(toolCall.function.arguments);
+  if (isPresent(formattedArgs)) {
+    formattedToolCall[SemanticConventions.TOOL_CALL_FUNCTION_ARGUMENTS_JSON] = formattedArgs;
+  }
+  return Object.keys(formattedToolCall).length > 0 ? formattedToolCall : null;
+}
+
+/**
+ * Parses a single LangChain standard `ToolCall` (`{ id, name, args, type }`)
+ * into OpenInference `tool_call.*` attributes. Structured `args` objects are
+ * JSON-serialized into `tool_call.function.arguments`.
+ *
+ * @param toolCall - A standard LangChain tool call entry from `tool_calls`
+ * @returns The formatted OpenInference tool call, or `null` when malformed or empty
+ */
+function parseStandardToolCall(toolCall: unknown): LLMMessageToolCall | null {
+  if (!isObject(toolCall)) {
+    return null;
+  }
+  const formattedToolCall: LLMMessageToolCall = {};
+  if (isString(toolCall.id) && toolCall.id.length > 0) {
+    formattedToolCall[SemanticConventions.TOOL_CALL_ID] = toolCall.id;
+  }
+  if (isString(toolCall.name) && toolCall.name.length > 0) {
+    formattedToolCall[SemanticConventions.TOOL_CALL_FUNCTION_NAME] = toolCall.name;
+  }
+  const formattedArgs = formatToolCallArguments(toolCall.args);
+  if (isPresent(formattedArgs)) {
+    formattedToolCall[SemanticConventions.TOOL_CALL_FUNCTION_ARGUMENTS_JSON] = formattedArgs;
+  }
+  return Object.keys(formattedToolCall).length > 0 ? formattedToolCall : null;
+}
+
+/**
+ * Extracts `message.tool_calls` attributes from a LangChain message.
+ *
+ * Precedence: reads OpenAI-format `additional_kwargs.tool_calls` first when it
+ * yields valid tool calls (preserving exact raw OpenAI arguments and avoiding
+ * duplicates on `ChatOpenAI`, which populates both fields), and otherwise falls
+ * back to LangChain's standard `tool_calls` list on `lc_kwargs.tool_calls` (or
+ * directly on the message object) used by `ChatAnthropic`, `ChatBedrockConverse`,
+ * and `ChatGoogleGenerativeAI`.
+ *
+ * @param params - The message objects to inspect
+ * @param params.messageData - The LangChain message object
+ * @param params.messageKwargs - The message's `lc_kwargs` object
+ * @returns OpenInference `message.tool_calls` attributes, or an empty object when none are present
+ */
+function getToolCallDataFromMessage({
+  messageData,
+  messageKwargs,
+}: {
+  messageData: Record<string, unknown>;
+  messageKwargs: Record<string, unknown>;
+}): LLMMessageToolCalls {
+  const additionalKwargs = messageKwargs.additional_kwargs;
+  let rawToolCalls: LLMMessageToolCall[] = [];
+  if (isObject(additionalKwargs) && isNonEmptyArray(additionalKwargs.tool_calls)) {
+    rawToolCalls = additionalKwargs.tool_calls.map(parseRawToolCall).filter(isPresent);
+    if (rawToolCalls.length > 0 && rawToolCalls.length === additionalKwargs.tool_calls.length) {
+      return {
+        [SemanticConventions.MESSAGE_TOOL_CALLS]: rawToolCalls,
+      };
     }
-    const toolCallName = isString(toolCall.function.name) ? toolCall.function.name : undefined;
-    const toolCallArgs = isString(toolCall.function.arguments)
-      ? toolCall.function.arguments
-      : undefined;
+  }
+
+  const standardToolCalls = isNonEmptyArray(messageKwargs.tool_calls)
+    ? messageKwargs.tool_calls
+    : messageData.tool_calls;
+  if (isNonEmptyArray(standardToolCalls)) {
+    const formattedToolCalls = standardToolCalls.map(parseStandardToolCall).filter(isPresent);
+    if (formattedToolCalls.length > 0) {
+      return {
+        [SemanticConventions.MESSAGE_TOOL_CALLS]: formattedToolCalls,
+      };
+    }
+  }
+
+  if (rawToolCalls.length > 0) {
     return {
-      [SemanticConventions.TOOL_CALL_FUNCTION_NAME]: toolCallName,
-      [SemanticConventions.TOOL_CALL_FUNCTION_ARGUMENTS_JSON]: toolCallArgs,
+      [SemanticConventions.MESSAGE_TOOL_CALLS]: rawToolCalls,
     };
-  });
-  return {
-    [SemanticConventions.MESSAGE_TOOL_CALLS]: formattedToolCalls,
-  };
+  }
+  return {};
+}
+
+/**
+ * Extracts `message.tool_call_id` from a LangChain tool result message.
+ * Reads `lc_kwargs.tool_call_id` first, falling back to `messageData.tool_call_id`.
+ * Empty or non-string values are omitted.
+ *
+ * @param params - The message objects to inspect
+ * @param params.messageData - The LangChain message object
+ * @param params.messageKwargs - The message's `lc_kwargs` object
+ * @returns The non-empty tool call identifier, or `undefined` when absent
+ */
+function getToolCallIdFromMessage({
+  messageData,
+  messageKwargs,
+}: {
+  messageData: Record<string, unknown>;
+  messageKwargs: Record<string, unknown>;
+}): string | undefined {
+  if (isString(messageKwargs.tool_call_id) && messageKwargs.tool_call_id.length > 0) {
+    return messageKwargs.tool_call_id;
+  }
+  if (isString(messageData.tool_call_id) && messageData.tool_call_id.length > 0) {
+    return messageData.tool_call_id;
+  }
+  return undefined;
 }
 
 /**
@@ -348,14 +470,21 @@ function parseMessage(messageData: Record<string, unknown>): LLMMessage {
     }
   }
 
-  const additionalKwargs = messageKwargs.additional_kwargs;
-  if (!isObject(additionalKwargs)) {
-    return message;
+  const toolCallId = getToolCallIdFromMessage({ messageData, messageKwargs });
+  if (isPresent(toolCallId)) {
+    message[SemanticConventions.MESSAGE_TOOL_CALL_ID] = toolCallId;
   }
+
+  const additionalKwargs = messageKwargs.additional_kwargs;
+  const functionCallData = isObject(additionalKwargs)
+    ? getFunctionCallDataFromAdditionalKwargs(additionalKwargs)
+    : {};
+  const toolCallData = getToolCallDataFromMessage({ messageData, messageKwargs });
+
   return {
     ...message,
-    ...getFunctionCallDataFromAdditionalKwargs(additionalKwargs),
-    ...getToolCallDataFromAdditionalKwargs(additionalKwargs),
+    ...functionCallData,
+    ...toolCallData,
   };
 }
 

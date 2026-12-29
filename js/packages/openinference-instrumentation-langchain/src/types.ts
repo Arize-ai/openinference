@@ -1,7 +1,14 @@
 import type { LLMSystem, SemanticConventions } from "@arizeai/openinference-semantic-conventions";
 
-type LLMMessageToolCall = {
+/**
+ * OpenInference attributes for a single tool call in an LLM message.
+ */
+export type LLMMessageToolCall = {
+  /** Provider-assigned identifier for the tool call (`tool_call.id`). */
+  [SemanticConventions.TOOL_CALL_ID]?: string;
+  /** Name of the function invoked by the tool call (`tool_call.function.name`). */
   [SemanticConventions.TOOL_CALL_FUNCTION_NAME]?: string;
+  /** JSON-encoded arguments passed to the tool call (`tool_call.function.arguments`). */
   [SemanticConventions.TOOL_CALL_FUNCTION_ARGUMENTS_JSON]?: string;
 };
 
@@ -27,6 +34,8 @@ export type LLMMessage = LLMMessageToolCalls &
     [SemanticConventions.MESSAGE_ROLE]?: string;
     [SemanticConventions.MESSAGE_CONTENT]?: string;
     [SemanticConventions.MESSAGE_CONTENTS]?: LLMMessageContent[];
+    /** Tool call identifier answered by a tool result message (`message.tool_call_id`). */
+    [SemanticConventions.MESSAGE_TOOL_CALL_ID]?: string;
   };
 
 export type LLMMessagesAttributes =
