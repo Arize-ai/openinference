@@ -14,6 +14,7 @@ from groq.types.chat.chat_completion import (  # type: ignore[attr-defined]
 from groq.types.completion_usage import CompletionUsage
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.semconv.attributes.server_attributes import SERVER_ADDRESS, SERVER_PORT
 from opentelemetry.util._importlib_metadata import entry_points
 from opentelemetry.util.types import AttributeValue
 
@@ -464,6 +465,8 @@ def test_groq_multimodal_input(
     output_message = f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0"
     assert attributes.pop(f"{output_message}.{MessageAttributes.MESSAGE_ROLE}") == "assistant"
     assert attributes.pop(f"{output_message}.{MessageAttributes.MESSAGE_CONTENT}") == "idk, sorry!"
+    assert attributes.pop(SERVER_ADDRESS) == "api.groq.com"
+    assert attributes.pop(SERVER_PORT) == 443
     assert not attributes
 
 
@@ -585,3 +588,97 @@ def test_groq_with_generator_content(
         == "https://example.com/cat.png"
     )
     assert not input_messages
+
+
+@pytest.mark.parametrize(
+    ("base_url", "expected_address", "expected_port"),
+    [
+        (None, "api.groq.com", 443),
+        ("http://proxy.internal/v1", "proxy.internal", 80),
+        ("https://user:secret@proxy.example:8443/tenant/v1?token=abc", "proxy.example", 8443),
+        ("http://[::1]:8080/v1", "::1", 8080),
+        ("custom://internal-host/v1", "internal-host", None),
+    ],
+)
+def test_groq_sync_records_server_address_and_port(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_groq_instrumentation: Any,
+    base_url: Optional[str],
+    expected_address: str,
+    expected_port: Optional[int],
+) -> None:
+    kwargs: Dict[str, Any] = {"api_key": "fake"}
+    if base_url is not None:
+        kwargs["base_url"] = base_url
+    client = Groq(**kwargs)
+    client.chat.completions._post = lambda *a, **kw: MOCK_COMPLETION  # type: ignore[assignment]
+
+    client.chat.completions.create(
+        messages=[{"role": "user", "content": "hi"}],
+        model="fake_model",
+    )
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(spans[0].attributes or {})
+    assert attributes[SERVER_ADDRESS] == expected_address
+    if expected_port is None:
+        assert SERVER_PORT not in attributes
+    else:
+        assert attributes[SERVER_PORT] == expected_port
+    for leaked in ("user:secret", "tenant", "token=abc"):
+        assert leaked not in str(attributes)
+
+
+@pytest.mark.asyncio
+async def test_groq_async_records_server_address_and_port(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_groq_instrumentation: Any,
+) -> None:
+    async def _fake_post(*args: Any, **kwargs: Any) -> Any:
+        return MOCK_COMPLETION
+
+    client = AsyncGroq(
+        api_key="fake",
+        base_url="https://user:secret@async-proxy.example:9443/org/v1?key=xyz",
+    )
+    client.chat.completions._post = _fake_post
+
+    await client.chat.completions.create(
+        messages=[{"role": "user", "content": "hi"}],
+        model="fake_model",
+    )
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(spans[0].attributes or {})
+    assert attributes[SERVER_ADDRESS] == "async-proxy.example"
+    assert attributes[SERVER_PORT] == 9443
+    for leaked in ("user:secret", "/org/v1", "key=xyz"):
+        assert leaked not in str(attributes)
+
+
+def test_get_server_attributes_ignores_missing_or_invalid_base_url() -> None:
+    from types import SimpleNamespace
+
+    from openinference.instrumentation.groq._wrappers import _get_server_attributes
+
+    assert list(_get_server_attributes(SimpleNamespace())) == []
+    assert (
+        list(_get_server_attributes(SimpleNamespace(_client=SimpleNamespace(base_url=None)))) == []
+    )
+    assert (
+        list(_get_server_attributes(SimpleNamespace(_client=SimpleNamespace(base_url="not-a-url"))))
+        == []
+    )
+    assert list(
+        _get_server_attributes(
+            SimpleNamespace(
+                _client=SimpleNamespace(
+                    base_url=SimpleNamespace(host="h.example", port=True, scheme="https")
+                )
+            )
+        )
+    ) == [(SERVER_ADDRESS, "h.example"), (SERVER_PORT, 443)]

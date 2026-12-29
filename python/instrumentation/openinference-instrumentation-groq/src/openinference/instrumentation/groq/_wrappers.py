@@ -4,10 +4,12 @@ from abc import ABC
 from contextlib import contextmanager
 from enum import Enum
 from inspect import Signature, signature
+from itertools import chain
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Tuple
 
 import opentelemetry.context as context_api
 from opentelemetry import trace as trace_api
+from opentelemetry.semconv.attributes.server_attributes import SERVER_ADDRESS, SERVER_PORT
 from opentelemetry.trace import INVALID_SPAN
 from opentelemetry.util.types import AttributeValue
 
@@ -157,7 +159,10 @@ class _CompletionsWrapper(_WithTracer):
         span_name = "Completions"
         with self._start_as_current_span(
             span_name=span_name,
-            attributes=self._request_extractor.get_attributes_from_request(request_parameters),
+            attributes=chain(
+                self._request_extractor.get_attributes_from_request(request_parameters),
+                _get_server_attributes(instance),
+            ),
             context_attributes=get_attributes_from_context(),
             extra_attributes=self._request_extractor.get_extra_attributes_from_request(
                 request_parameters
@@ -242,7 +247,10 @@ class _AsyncCompletionsWrapper(_WithTracer):
         span_name = "AsyncCompletions"
         with self._start_as_current_span(
             span_name=span_name,
-            attributes=self._request_extractor.get_attributes_from_request(request_parameters),
+            attributes=chain(
+                self._request_extractor.get_attributes_from_request(request_parameters),
+                _get_server_attributes(instance),
+            ),
             context_attributes=get_attributes_from_context(),
             extra_attributes=self._request_extractor.get_extra_attributes_from_request(
                 request_parameters
@@ -291,6 +299,31 @@ class _AsyncCompletionsWrapper(_WithTracer):
                 logger.exception(f"Failed to finalize response of type {type(response)}")
                 span.finish_tracing()
         return response
+
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _get_server_attributes(instance: Any) -> Iterator[Tuple[str, AttributeValue]]:
+    """Yield server.address and server.port from the Groq client's base URL.
+
+    Only host and port are recorded: paths, queries, and credentials are never included.
+    """
+    client = getattr(instance, "_client", None)
+    base_url = getattr(client, "base_url", None)
+    host = getattr(base_url, "host", None)
+    if not host or not isinstance(host, str):
+        return
+    yield SERVER_ADDRESS, host
+    port = getattr(base_url, "port", None)
+    if isinstance(port, int) and not isinstance(port, bool):
+        yield SERVER_PORT, port
+        return
+    scheme = getattr(base_url, "scheme", None)
+    if isinstance(scheme, str):
+        default_port = _DEFAULT_PORTS.get(scheme.lower())
+        if default_port is not None:
+            yield SERVER_PORT, default_port
 
 
 def _is_api_response(response: Any) -> bool:
