@@ -110,7 +110,16 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
             close = getattr(self.__wrapped__, "close", None)
             if callable(close):
                 close()
-        finally:
+        except BaseException as exception:
+            if not self._self_is_finished:
+                self._self_with_span.record_exception(exception)  # type: ignore[arg-type]
+                status = trace_api.Status(
+                    status_code=trace_api.StatusCode.ERROR,
+                    description=f"{type(exception).__name__}: {exception}",
+                )
+                self._finish_tracing(status=status)
+            raise
+        else:
             self._finish_tracing()
 
     def __del__(self) -> None:
