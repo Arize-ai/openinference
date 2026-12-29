@@ -37,6 +37,7 @@ from openinference.instrumentation.mistralai._utils import (
     _as_input_attributes,
     _finish_tracing,
     _io_value_and_type,
+    _materialize_one_shot_iterables,
 )
 from openinference.instrumentation.mistralai._with_span import _WithSpan
 from openinference.semconv.trace import (
@@ -230,6 +231,7 @@ class _SyncChatWrapper(_WithTracer, _WithMistralAI):
     ) -> Any:
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
             return wrapped(*args, **kwargs)
+        kwargs = _materialize_one_shot_iterables(kwargs)
         try:
             request_parameters = self._parse_args(signature(wrapped), instance, *args, **kwargs)
         except Exception:
@@ -279,6 +281,7 @@ class _AsyncChatWrapper(_WithTracer, _WithMistralAI):
     ) -> Any:
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
             return await wrapped(*args, **kwargs)
+        kwargs = _materialize_one_shot_iterables(kwargs)
         try:
             request_parameters = self._parse_args(signature(wrapped), instance, *args, **kwargs)
         except Exception:
@@ -328,6 +331,7 @@ class _AsyncStreamChatWrapper(_WithTracer, _WithMistralAI):
     ) -> Any:
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
             return wrapped(*args, **kwargs)
+        kwargs = _materialize_one_shot_iterables(kwargs)
         try:
             request_parameters = self._parse_args(signature(wrapped), instance, *args, **kwargs)
         except Exception:
