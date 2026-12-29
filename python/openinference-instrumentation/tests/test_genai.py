@@ -1074,3 +1074,50 @@ def test_genai_semconv_only_keeps_user_defined_genai_attributes(
     attributes = dict(in_memory_span_exporter.get_finished_spans()[0].attributes or {})
     assert attributes[GenAIAttributes.GEN_AI_REQUEST_MODEL] == "custom-model"
     assert SpanAttributes.LLM_MODEL_NAME not in attributes
+
+
+def test_genai_usage_maps_reasoning_output_tokens() -> None:
+    """A reasoning token count reaches gen_ai, like the cache read and write counts.
+
+    ``llm.token_count.completion_details.reasoning`` has a GenAI counterpart in
+    ``gen_ai.usage.reasoning.output_tokens``. Without the mapping, a span with
+    ``genai_semconv_only=True`` lost the count entirely: the OpenInference
+    attribute was removed and no ``gen_ai.*`` attribute carried it.
+    """
+    attributes: Dict[str, Any] = {
+        SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.LLM.value,
+        SpanAttributes.LLM_TOKEN_COUNT_PROMPT: 10,
+        SpanAttributes.LLM_TOKEN_COUNT_COMPLETION: 8,
+        SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING: 5,
+    }
+
+    genai_attributes = get_genai_attributes(attributes)
+
+    assert genai_attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 10
+    assert genai_attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == 8
+    assert genai_attributes[GenAIAttributes.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS] == 5
+
+
+def test_genai_semconv_only_keeps_reasoning_token_count(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """The count survives the OpenInference attribute removal as a gen_ai attribute."""
+    tracer = OITracer(
+        tracer_provider.get_tracer(__name__),
+        TraceConfig(genai_semconv_only=True),
+    )
+
+    tracer.start_span(
+        "llm-span",
+        openinference_span_kind="llm",
+        attributes={
+            SpanAttributes.LLM_MODEL_NAME: "gpt-4o-mini",
+            SpanAttributes.LLM_TOKEN_COUNT_COMPLETION: 8,
+            SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING: 5,
+        },
+    ).end()
+
+    attributes = dict(in_memory_span_exporter.get_finished_spans()[0].attributes or {})
+    assert attributes[GenAIAttributes.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS] == 5
+    assert SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING not in attributes
