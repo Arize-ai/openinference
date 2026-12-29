@@ -309,21 +309,26 @@ def _get_server_attributes(instance: Any) -> Iterator[Tuple[str, AttributeValue]
 
     Only host and port are recorded: paths, queries, and credentials are never included.
     """
-    client = getattr(instance, "_client", None)
-    base_url = getattr(client, "base_url", None)
-    host = getattr(base_url, "host", None)
-    if not host or not isinstance(host, str):
+    try:
+        client = getattr(instance, "_client", None)
+        base_url = getattr(client, "base_url", None)
+        host = getattr(base_url, "host", None)
+        if not host or not isinstance(host, str):
+            return
+        attributes: List[Tuple[str, AttributeValue]] = [(SERVER_ADDRESS, host)]
+        port = getattr(base_url, "port", None)
+        if isinstance(port, int) and not isinstance(port, bool):
+            attributes.append((SERVER_PORT, port))
+        else:
+            scheme = getattr(base_url, "scheme", None)
+            if isinstance(scheme, str):
+                default_port = _DEFAULT_PORTS.get(scheme.lower())
+                if default_port is not None:
+                    attributes.append((SERVER_PORT, default_port))
+    except Exception:
+        logger.debug("Failed to read server attributes from Groq client", exc_info=True)
         return
-    yield SERVER_ADDRESS, host
-    port = getattr(base_url, "port", None)
-    if isinstance(port, int) and not isinstance(port, bool):
-        yield SERVER_PORT, port
-        return
-    scheme = getattr(base_url, "scheme", None)
-    if isinstance(scheme, str):
-        default_port = _DEFAULT_PORTS.get(scheme.lower())
-        if default_port is not None:
-            yield SERVER_PORT, default_port
+    yield from attributes
 
 
 def _is_api_response(response: Any) -> bool:

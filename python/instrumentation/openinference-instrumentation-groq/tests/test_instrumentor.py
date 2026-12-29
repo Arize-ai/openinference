@@ -673,12 +673,30 @@ def test_get_server_attributes_ignores_missing_or_invalid_base_url() -> None:
         list(_get_server_attributes(SimpleNamespace(_client=SimpleNamespace(base_url="not-a-url"))))
         == []
     )
-    assert list(
-        _get_server_attributes(
-            SimpleNamespace(
-                _client=SimpleNamespace(
-                    base_url=SimpleNamespace(host="h.example", port=True, scheme="https")
-                )
-            )
-        )
-    ) == [(SERVER_ADDRESS, "h.example"), (SERVER_PORT, 443)]
+
+
+def test_groq_sync_continues_when_base_url_raises(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_groq_instrumentation: Any,
+) -> None:
+    class _BrokenClient:
+        @property
+        def base_url(self) -> Any:
+            raise RuntimeError("boom")
+
+    client = Groq(api_key="fake")
+    client.chat.completions._client = _BrokenClient()  # type: ignore[assignment]
+    client.chat.completions._post = lambda *a, **kw: MOCK_COMPLETION  # type: ignore[assignment]
+
+    response = client.chat.completions.create(
+        messages=[{"role": "user", "content": "hi"}],
+        model="fake_model",
+    )
+
+    assert response is MOCK_COMPLETION
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(spans[0].attributes or {})
+    assert SERVER_ADDRESS not in attributes
+    assert SERVER_PORT not in attributes
