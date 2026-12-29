@@ -374,6 +374,81 @@ class _WithTracer:
         raise NotImplementedError("Subclasses must implement _wrap_async")
 
 
+class _TextStreamCallback:
+    """Processes generic text-model invoke_model_with_response_stream events (Meta, Titan, Cohere, Mistral)."""
+
+    def __init__(self, span: Span) -> None:
+        self._span = span
+        self._parts: list[str] = []
+        self._finish_reason: Optional[str] = None
+        self._prompt_tokens: Optional[int] = None
+        self._completion_tokens: Optional[int] = None
+
+    def __call__(self, obj: Any) -> Any:
+        span = self._span
+        if isinstance(obj, dict) and "chunk" in obj and "bytes" in obj["chunk"]:
+            try:
+                payload = json.loads(obj["chunk"]["bytes"])
+                if isinstance(payload, dict):
+                    self._consume_payload(payload)
+            except Exception:
+                pass
+        elif isinstance(obj, (StopIteration, StopAsyncIteration)):
+            if self._parts:
+                span.set_attribute(OUTPUT_VALUE, "".join(self._parts))
+                span.set_attribute(OUTPUT_MIME_TYPE, TEXT)
+            if self._finish_reason is not None:
+                span.set_attribute(LLM_FINISH_REASON, self._finish_reason)
+            if isinstance(self._prompt_tokens, int):
+                span.set_attribute(LLM_TOKEN_COUNT_PROMPT, self._prompt_tokens)
+            if isinstance(self._completion_tokens, int):
+                span.set_attribute(LLM_TOKEN_COUNT_COMPLETION, self._completion_tokens)
+            if isinstance(self._prompt_tokens, int) and isinstance(self._completion_tokens, int):
+                span.set_attribute(
+                    LLM_TOKEN_COUNT_TOTAL, self._prompt_tokens + self._completion_tokens
+                )
+            _finish(span, None, {}, isinstance(obj, _StreamClosed))
+        elif isinstance(obj, BaseException):
+            _finish(span, obj, {})
+        return obj
+
+    def _consume_payload(self, payload: Dict[str, Any]) -> None:
+        text: Any = None
+        for key in ("generation", "outputText", "text"):
+            if isinstance(payload.get(key), str):
+                text = payload[key]
+                break
+        if text is None and isinstance(outputs := payload.get("outputs"), list) and outputs:
+            first = outputs[0]
+            if isinstance(first, dict):
+                if isinstance(first.get("text"), str):
+                    text = first["text"]
+                if isinstance(first.get("stop_reason"), str) and first["stop_reason"]:
+                    self._finish_reason = first["stop_reason"]
+        if isinstance(text, str) and text:
+            self._parts.append(text)
+
+        for key in ("stop_reason", "completionReason", "finish_reason"):
+            if isinstance(val := payload.get(key), str) and val:
+                self._finish_reason = val
+                break
+
+        if isinstance(metrics := payload.get("amazon-bedrock-invocationMetrics"), dict):
+            if isinstance(prompt := metrics.get("inputTokenCount"), int):
+                self._prompt_tokens = prompt
+            if isinstance(completion := metrics.get("outputTokenCount"), int):
+                self._completion_tokens = completion
+        else:
+            if isinstance(prompt := payload.get("prompt_token_count"), int):
+                self._prompt_tokens = prompt
+            elif isinstance(prompt := payload.get("inputTextTokenCount"), int):
+                self._prompt_tokens = prompt
+            if isinstance(completion := payload.get("generation_token_count"), int):
+                self._completion_tokens = completion
+            elif isinstance(completion := payload.get("totalOutputTextTokenCount"), int):
+                self._completion_tokens = completion
+
+
 class _InvokeModelWithResponseStream(_WithTracer):
     _name = "bedrock.invoke_model_with_response_stream"
 
@@ -458,6 +533,13 @@ class _InvokeModelWithResponseStream(_WithTracer):
                     _use_span(span),
                 )
                 return response
+            set_input_attributes(span, body, dict(kwargs))
+            response["body"] = _EventStream(
+                response["body"],
+                _TextStreamCallback(span),
+                _use_span(span),
+            )
+            return response
         span.set_attribute(LLM_INVOCATION_PARAMETERS, safe_json_dumps(body))
         span.set_attribute(INPUT_MIME_TYPE, JSON)
         span.set_attribute(INPUT_VALUE, safe_json_dumps(body))
@@ -952,6 +1034,7 @@ IMAGE_URL = ImageAttributes.IMAGE_URL
 INPUT_MIME_TYPE = SpanAttributes.INPUT_MIME_TYPE
 INPUT_VALUE = SpanAttributes.INPUT_VALUE
 JSON = OpenInferenceMimeTypeValues.JSON.value
+TEXT = OpenInferenceMimeTypeValues.TEXT.value
 LLM = OpenInferenceSpanKindValues.LLM.value
 LLM_INPUT_MESSAGES = SpanAttributes.LLM_INPUT_MESSAGES
 LLM_INVOCATION_PARAMETERS = SpanAttributes.LLM_INVOCATION_PARAMETERS
