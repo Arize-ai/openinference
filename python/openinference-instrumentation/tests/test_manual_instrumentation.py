@@ -3689,6 +3689,67 @@ class TestSamplerAttributeAccess:
         assert captured_attributes["session.id"] == "session_123"
         assert "metadata" in captured_attributes  # metadata is JSON-encoded
 
+    def test_sampler_sees_the_session_id_the_span_exports(
+        self,
+        in_memory_span_exporter: InMemorySpanExporter,
+    ) -> None:
+        """A conflicting session.id must reach the sampler as the value the span keeps.
+
+        Context attributes are applied to the span after the caller's attributes, so the
+        context value is the one exported and the one the sampler has to see.
+        """
+        captured_attributes: Dict[str, Any] = {}
+
+        from typing import Optional, Sequence
+
+        import opentelemetry.trace
+        from opentelemetry.context import Context
+        from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+        from opentelemetry.sdk.trace.sampling import Decision, Sampler, SamplingResult
+        from opentelemetry.trace import Link
+        from opentelemetry.util.types import Attributes
+
+        from openinference.instrumentation import (
+            TraceConfig,
+            TracerProvider,
+            using_session,
+        )
+
+        class AttributeCapturingSampler(Sampler):
+            def should_sample(
+                self,
+                parent_context: Optional[Context],
+                trace_id: int,
+                name: str,
+                kind: Optional[opentelemetry.trace.SpanKind] = None,
+                attributes: Optional[Attributes] = None,
+                links: Optional[Sequence[Link]] = None,
+                trace_state: Optional[opentelemetry.trace.TraceState] = None,
+            ) -> SamplingResult:
+                if attributes:
+                    captured_attributes.update(attributes)
+                return SamplingResult(Decision.RECORD_AND_SAMPLE)
+
+            def get_description(self) -> str:
+                return "AttributeCapturingSampler"
+
+        tracer_provider = TracerProvider(config=TraceConfig(), sampler=AttributeCapturingSampler())
+        tracer_provider.add_span_processor(SimpleSpanProcessor(in_memory_span_exporter))
+        tracer = tracer_provider.get_tracer(__name__)
+
+        with using_session("session_from_context"):
+            with tracer.start_as_current_span(
+                "conflicting-session",
+                attributes={SESSION_ID: "session_from_attribute"},
+            ):
+                pass
+
+        spans = in_memory_span_exporter.get_finished_spans()
+        assert len(spans) == 1
+        exported_session_id = spans[0].attributes[SESSION_ID]
+        assert exported_session_id == "session_from_context"
+        assert captured_attributes[SESSION_ID] == exported_session_id
+
     def test_sampler_receives_masked_attributes(
         self,
         in_memory_span_exporter: InMemorySpanExporter,
