@@ -6,7 +6,7 @@ Bedrock clients (bedrock-runtime and bedrock-agent-runtime) are instrumented wit
 OpenTelemetry spans. Sync and async clients are handled separately: sync uses
 _model_invocation_wrapper and BufferedStreamingBody for invoke_model; async uses
 _async_model_invocation_wrapper and _LazyAsyncInvokeModelBody so that the response
-body is read only when the caller awaits read(), and span attributes are set at that time.
+body is read only when the caller first reads it, and span attributes are set at that time.
 
 Streaming APIs (invoke_model_with_response_stream, converse_stream, invoke_agent, etc.)
 use wrappers that start a span and wrap the event stream so the span is ended when
@@ -24,8 +24,10 @@ Edge cases and limitations:
 - Errors: API or parse failures set span status to ERROR, record_exception when we
   handle the exception, and end the span. Sync invoke_model uses a context manager
   that also records and sets status on any uncaught exception.
-- Async invoke_model: Span is completed on first read() of the response body, or in
-  __del__ if the body is never read (best-effort).
+- Sync invoke_model: a body read that fails (e.g. a truncated response) marks the span
+  ERROR, and the caller's read() raises the same error.
+- Async invoke_model: Span is completed on first read of the response body, when the
+  body is closed, or in __del__ if the body is never read (best-effort).
 - Streaming: Span ends when the event stream is fully consumed or on first exception.
   A stream that is closed or dropped before its end ends the span with the output
   read so far and leaves the status unset.
@@ -45,9 +47,11 @@ from inspect import signature
 from typing import (
     IO,
     Any,
+    AsyncIterator,
     Callable,
     Collection,
     Dict,
+    List,
     Optional,
     Tuple,
     TypeVar,
@@ -160,6 +164,12 @@ class BufferedStreamingBody(StreamingBody):  # type: ignore
     Used by the sync invoke_model wrapper: read once for attribution, reset(), then
     return the same body to the caller. Expects botocore's StreamingBody interface
     (_raw_stream, _content_length).
+
+    The first read() goes through botocore's StreamingBody.read(), which translates
+    transport errors and checks Content-Length. The body then continues over the
+    buffered bytes, so every StreamingBody method (read(n), iteration, iter_lines(),
+    readlines(), readinto(), tell(), close(), `with`) sees the whole response. If that
+    first read fails, every later read raises the same error.
     """
 
     _raw_stream: IO[bytes]
@@ -167,37 +177,45 @@ class BufferedStreamingBody(StreamingBody):  # type: ignore
     def __init__(self, raw_stream: IO[bytes], content_length: int) -> None:
         super().__init__(raw_stream, content_length)
         self._buffer: Optional[io.IOBase] = None
+        self._read_error: Optional[Exception] = None
 
     def read(self, amt: Optional[int] = None) -> bytes:
         if self._buffer is None:
-            self._buffer = io.BytesIO(self._raw_stream.read())
-        output: bytes = self._buffer.read(amt)
+            if self._read_error is not None:
+                raise self._read_error
+            try:
+                data = super().read()
+            except Exception as e:
+                self._read_error = e
+                raise
+            self._buffer = self._raw_stream = io.BytesIO(data)
+            self._amount_read = 0
+        output: bytes = super().read(amt)
         return output
 
     def reset(self) -> None:
         """Rewind the buffer so the body can be read again by the caller."""
         if self._buffer is not None:
             self._buffer.seek(0)
+            self._amount_read = 0
 
 
 class _LazyAsyncInvokeModelBody:
     """
-    Async response body that defers reading and span completion until first read().
+    Async response body that defers reading and span completion until first read.
 
-    real_stream is aiobotocore's StreamingBody (async read()). On first read() we
-    await it, parse JSON for span attributes, end the span, and cache the bytes.
+    real_stream is aiobotocore's StreamingBody (async read()). On the first read of any
+    size, the whole body is read from the real stream, parsed for span attributes, and
+    the span is ended. Reads are then served from the buffered bytes, from the caller's
+    current position, so `read(n)` loops reach the end of the body.
 
-    - On first read(): reads the full body from the real stream, parses JSON, sets
-      response attributes on the span, ends the span, and returns (optionally
-      sliced) bytes. Result is cached.
-    - On later read(): returns from cache so the caller can read in chunks if desired.
-    - If the body is never read (e.g. response discarded), __del__ ends the span
-      as a best-effort fallback so we do not leave spans open indefinitely.
-
-    Limitation: only implements read() — does not subclass aiobotocore's StreamingBody,
-    so isinstance checks and methods beyond read() (iter_lines, iter_chunks, __aiter__,
-    etc.) are not available. Callers using only read() are unaffected.
+    It mirrors aiobotocore's StreamingBody interface (read, readinto, readlines,
+    iter_chunks, iter_lines, async iteration, tell, close, `async with`); any other
+    attribute is looked up on the real stream. If the body is closed or dropped without
+    being read, the span is ended without response attributes.
     """
+
+    _DEFAULT_CHUNK_SIZE = 1024
 
     def __init__(
         self,
@@ -212,14 +230,22 @@ class _LazyAsyncInvokeModelBody:
         self._kwargs = kwargs
         self._response = response
         self._is_claude_message_api = is_claude_message_api
-        self._cached: Optional[bytes] = None
+        self._buffer: Optional[io.BytesIO] = None
         self._span_ended = False
 
-    async def read(self, amt: Optional[int] = None) -> bytes:
-        # Already read and attributed: serve from cache.
-        if self._cached is not None:
-            out: bytes = self._cached if amt is None else self._cached[:amt]
-            return out
+    def __getattr__(self, name: str) -> Any:
+        if name == "_real_stream":
+            raise AttributeError(name)
+        return getattr(self._real_stream, name)
+
+    def _end_span(self) -> None:
+        if not self._span_ended:
+            self._span_ended = True
+            self._span.end()
+
+    async def _load(self) -> io.BytesIO:
+        if self._buffer is not None:
+            return self._buffer
         # Stream read is a legitimate failure (network/service error): record and propagate.
         try:
             body_bytes = cast(bytes, await self._real_stream.read())
@@ -228,11 +254,9 @@ class _LazyAsyncInvokeModelBody:
                 self._span.record_exception(e)
                 self._span.set_status(Status(StatusCode.ERROR))
             finally:
-                if not self._span_ended:
-                    self._span.end()
-                    self._span_ended = True
+                self._end_span()
             raise
-        self._cached = body_bytes
+        self._buffer = io.BytesIO(body_bytes)
         # Instrumentation failures (JSON parsing, attribute extraction) are internal errors.
         # Log and continue so the caller always receives their response bytes, mirroring the
         # sync _model_invocation_wrapper which uses logger.warning for the same errors.
@@ -250,18 +274,70 @@ class _LazyAsyncInvokeModelBody:
         except Exception:
             logger.warning("Failed to extract response attributes", exc_info=True)
         finally:
-            if not self._span_ended:
-                self._span.end()
-                self._span_ended = True
-        return body_bytes if amt is None else body_bytes[:amt]
+            self._end_span()
+        return self._buffer
+
+    async def read(self, amt: Optional[int] = None) -> bytes:
+        buffer = await self._load()
+        return buffer.read(-1 if amt is None else amt)
+
+    async def readinto(self, b: bytearray) -> int:
+        chunk = await self.read(len(b))
+        b[: len(chunk)] = chunk
+        return len(chunk)
+
+    async def readlines(self) -> List[bytes]:
+        return [line async for line in self.iter_lines()]
+
+    def __aiter__(self) -> AsyncIterator[bytes]:
+        return self.iter_chunks(self._DEFAULT_CHUNK_SIZE)
+
+    async def __anext__(self) -> bytes:
+        if chunk := await self.read(self._DEFAULT_CHUNK_SIZE):
+            return chunk
+        raise StopAsyncIteration
+
+    async def iter_lines(
+        self, chunk_size: int = _DEFAULT_CHUNK_SIZE, keepends: bool = False
+    ) -> AsyncIterator[bytes]:
+        pending = b""
+        async for chunk in self.iter_chunks(chunk_size):
+            lines = (pending + chunk).splitlines(True)
+            for line in lines[:-1]:
+                yield line.splitlines(keepends)[0]
+            pending = lines[-1]
+        if pending:
+            yield pending.splitlines(keepends)[0]
+
+    async def iter_chunks(self, chunk_size: int = _DEFAULT_CHUNK_SIZE) -> AsyncIterator[bytes]:
+        while chunk := await self.read(chunk_size):
+            yield chunk
+
+    def tell(self) -> int:
+        return 0 if self._buffer is None else self._buffer.tell()
+
+    def close(self) -> Any:
+        try:
+            return self._real_stream.close()
+        finally:
+            self._end_span()
+
+    async def __aenter__(self) -> "_LazyAsyncInvokeModelBody":
+        await self._real_stream.__aenter__()
+        return self
+
+    async def __aexit__(self, *args: Any) -> Any:
+        try:
+            return await self._real_stream.__aexit__(*args)
+        finally:
+            self._end_span()
 
     def __del__(self) -> None:
         """Best-effort: end the span if the body was never read."""
-        if not self._span_ended:
-            try:
-                self._span.end()
-            except Exception:
-                pass
+        try:
+            self._end_span()
+        except Exception:
+            pass
 
 
 # -----------------------------------------------------------------------------
@@ -449,26 +525,28 @@ def _model_invocation_wrapper(tracer: Tracer) -> Callable[[InstrumentedClient], 
 
                 response = wrapped_client._unwrapped_invoke_model(*args, **kwargs)
 
-                try:
-                    body = response.get("body")
-                    if body is not None:
-                        # Botocore response body has _raw_stream and _content_length.
-                        response["body"] = BufferedStreamingBody(
-                            body._raw_stream, body._content_length
-                        )
-                        try:
-                            response_body = json.loads(response.get("body").read())
-                        finally:
-                            response["body"].reset()
-
+                body = response.get("body")
+                if body is not None:
+                    # Botocore response body has _raw_stream and _content_length.
+                    response["body"] = BufferedStreamingBody(body._raw_stream, body._content_length)
+                    try:
+                        body_bytes = response["body"].read()
+                    except Exception as e:
+                        # The caller's read() raises the same error.
+                        span.record_exception(e)
+                        span.set_status(Status(StatusCode.ERROR, f"{type(e).__name__}: {e}"))
+                        return response  # type: ignore
+                    response["body"].reset()
+                    try:
+                        response_body = json.loads(body_bytes)
                         if is_claude_message_api:
                             anthropic_attributes.set_response_attributes(span, response_body)
                         else:
                             _extract_invoke_model_attributes.set_response_attributes(
                                 span, kwargs, response_body, response
                             )
-                except Exception:
-                    logger.warning("Failed to extract response attributes", exc_info=True)
+                    except Exception:
+                        logger.warning("Failed to extract response attributes", exc_info=True)
 
                 span.set_attributes(dict(get_attributes_from_context()))
                 span.set_status(Status(StatusCode.OK))

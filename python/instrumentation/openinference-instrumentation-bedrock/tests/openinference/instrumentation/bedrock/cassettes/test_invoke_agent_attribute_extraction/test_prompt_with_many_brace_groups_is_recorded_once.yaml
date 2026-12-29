@@ -1,0 +1,51 @@
+interactions:
+- request:
+    body: '{"inputText": "hi", "enableTrace": true}'
+    headers: {}
+    method: POST
+    uri: https://bedrock-agent-runtime.ap-south-1.amazonaws.com/agents/FQBGXINMYT/agentAliases/PPY9UTNXJL/sessions/default_session_id/text
+  response:
+    body:
+      string: !!binary |
+        AAACjwAAAEv6UsE5CzpldmVudC10eXBlBwAFdHJhY2UNOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0
+        aW9uL2pzb24NOm1lc3NhZ2UtdHlwZQcABWV2ZW50eyJhZ2VudEFsaWFzSWQiOiJQUFk5VVROWEpM
+        IiwiYWdlbnRJZCI6IkZRQkdYSU5NWVQiLCJhZ2VudFZlcnNpb24iOiIyIiwiZXZlbnRUaW1lIjoi
+        MjAyNS0wNS0yMVQwOTo1MDoxOS40ODMzMDUzNTZaIiwic2Vzc2lvbklkIjoiZGVmYXVsdF9zZXNz
+        aW9uX2lkIiwidHJhY2UiOnsib3JjaGVzdHJhdGlvblRyYWNlIjp7Im1vZGVsSW52b2NhdGlvbklu
+        cHV0Ijp7ImZvdW5kYXRpb25Nb2RlbCI6ImFudGhyb3BpYy5jbGF1ZGUtMy01LXNvbm5ldC0yMDI0
+        MDYyMC12MTowIiwiaW5mZXJlbmNlQ29uZmlndXJhdGlvbiI6eyJtYXhpbXVtTGVuZ3RoIjoyMDQ4
+        LCJ0ZW1wZXJhdHVyZSI6MC4wfSwidGV4dCI6IntcInN5c3RlbVwiOiBcIllvdSBhcmUgYSBoZWxw
+        ZnVsIGFnZW50LlwiLCBcIm1lc3NhZ2VzXCI6IFt7XCJjb250ZW50XCI6IFwiRmlsbCBpbiB0aGUg
+        dGVtcGxhdGVzIHt9IGFuZCB7fSBhbmQge30gYW5kIHt9LlwiLCBcInJvbGVcIjogXCJ1c2VyXCJ9
+        XX0iLCJ0cmFjZUlkIjoiMDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAwLTAiLCJ0
+        eXBlIjoiT1JDSEVTVFJBVElPTiJ9fX19h+FUwgAAAwsAAABLdWgEzgs6ZXZlbnQtdHlwZQcABXRy
+        YWNlDTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29uDTptZXNzYWdlLXR5cGUHAAVldmVu
+        dHsiYWdlbnRBbGlhc0lkIjoiUFBZOVVUTlhKTCIsImFnZW50SWQiOiJGUUJHWElOTVlUIiwiYWdl
+        bnRWZXJzaW9uIjoiMiIsImV2ZW50VGltZSI6IjIwMjUtMDUtMjFUMDk6NTA6MTkuNDgzMzA1MzU2
+        WiIsInNlc3Npb25JZCI6ImRlZmF1bHRfc2Vzc2lvbl9pZCIsInRyYWNlIjp7Im9yY2hlc3RyYXRp
+        b25UcmFjZSI6eyJtb2RlbEludm9jYXRpb25PdXRwdXQiOnsibWV0YWRhdGEiOnsiY2xpZW50UmVx
+        dWVzdElkIjoiNWMwNmUxOTctY2E3MC00YWIyLTg5YzktYjlmODU0Mzc1YmZmIiwiZW5kVGltZSI6
+        IjIwMjUtMDUtMjFUMDk6NTA6MjMuMTA3MTE0NTEwWiIsInN0YXJ0VGltZSI6IjIwMjUtMDUtMjFU
+        MDk6NTA6MTkuNDgzNjEyMTI4WiIsInRvdGFsVGltZU1zIjozNjI0LCJ1c2FnZSI6eyJpbnB1dFRv
+        a2VucyI6MTAsIm91dHB1dFRva2VucyI6NX19LCJyYXdSZXNwb25zZSI6eyJjb250ZW50Ijoie1wi
+        bW9kZWxcIjogXCJjbGF1ZGUtMy01LXNvbm5ldC0yMDI0MDYyMFwiLCBcInR5cGVcIjogXCJtZXNz
+        YWdlXCIsIFwicm9sZVwiOiBcImFzc2lzdGFudFwiLCBcImNvbnRlbnRcIjogW3tcInR5cGVcIjog
+        XCJ0ZXh0XCIsIFwidGV4dFwiOiBcImRvbmVcIn1dLCBcInN0b3BfcmVhc29uXCI6IFwiZW5kX3R1
+        cm5cIn0ifSwidHJhY2VJZCI6IjAwMDAwMDAwLTAwMDAtMDAwMC0wMDAwLTAwMDAwMDAwMDAwMC0w
+        In19fX0WU/l6AAACBQAAAEsBBGkKCzpldmVudC10eXBlBwAFdHJhY2UNOmNvbnRlbnQtdHlwZQcA
+        EGFwcGxpY2F0aW9uL2pzb24NOm1lc3NhZ2UtdHlwZQcABWV2ZW50eyJhZ2VudEFsaWFzSWQiOiJQ
+        UFk5VVROWEpMIiwiYWdlbnRJZCI6IkZRQkdYSU5NWVQiLCJhZ2VudFZlcnNpb24iOiIyIiwiZXZl
+        bnRUaW1lIjoiMjAyNS0wNS0yMVQwOTo1MDoxOS40ODMzMDUzNTZaIiwic2Vzc2lvbklkIjoiZGVm
+        YXVsdF9zZXNzaW9uX2lkIiwidHJhY2UiOnsib3JjaGVzdHJhdGlvblRyYWNlIjp7Im9ic2VydmF0
+        aW9uIjp7ImZpbmFsUmVzcG9uc2UiOnsibWV0YWRhdGEiOnsiZW5kVGltZSI6IjIwMjUtMDUtMjFU
+        MDk6NTA6MjUuNjAwMzcyOTU1WiIsIm9wZXJhdGlvblRvdGFsVGltZU1zIjo2MzU2LCJzdGFydFRp
+        bWUiOiIyMDI1LTA1LTIxVDA5OjUwOjE5LjI0NDIwOTIxM1oifSwidGV4dCI6ImRvbmUifSwidHJh
+        Y2VJZCI6IjAwMDAwMDAwLTAwMDAtMDAwMC0wMDAwLTAwMDAwMDAwMDAwMC0wIiwidHlwZSI6IkZJ
+        TklTSCJ9fX19LxuCcQAAAG8AAABLn06n7Qs6ZXZlbnQtdHlwZQcABWNodW5rDTpjb250ZW50LXR5
+        cGUHABBhcHBsaWNhdGlvbi9qc29uDTptZXNzYWdlLXR5cGUHAAVldmVudHsiYnl0ZXMiOiJaRzl1
+        WlE9PSJ9rTfm6Q==
+    headers: {}
+    status:
+      code: 200
+      message: OK
+version: 1

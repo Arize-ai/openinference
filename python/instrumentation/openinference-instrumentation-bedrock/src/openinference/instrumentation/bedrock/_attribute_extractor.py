@@ -156,18 +156,28 @@ class AttributeExtractor:
                 role = message["role"] if "role" in message else ""
                 if "content" in message and (content := message["content"]):
                     parsed_contents = fix_loose_json_string(content) or [content]
+                    # The raw content is recorded at most once, however many {...} groups
+                    # without a usable "type" it holds.
+                    raw_content_added = False
                     for parsed_content in parsed_contents:
-                        message_content = content
-                        if isinstance(parsed_content, dict):
-                            if "type" in parsed_content and (
-                                parsed_content_type := parsed_content["type"]
-                            ):
-                                message_content = (
-                                    parsed_content[parsed_content_type]
-                                    if parsed_content_type in parsed_content
-                                    else ""
+                        if (
+                            isinstance(parsed_content, dict)
+                            and "type" in parsed_content
+                            and (parsed_content_type := parsed_content["type"])
+                        ):
+                            messages.append(
+                                Message(
+                                    content=(
+                                        parsed_content[parsed_content_type]
+                                        if parsed_content_type in parsed_content
+                                        else ""
+                                    ),
+                                    role=role,
                                 )
-                        messages.append(Message(content=message_content, role=role))
+                            )
+                        elif not raw_content_added:
+                            messages.append(Message(content=content, role=role))
+                            raw_content_added = True
         except Exception:
             return [Message(content=input_text, role="assistant")]
         return messages
@@ -984,10 +994,19 @@ class AttributeExtractor:
             if "content" in raw_response and (output_text := raw_response["content"]):
                 try:
                     data = json.loads(str(output_text))
-                    if "model" in data and (model := data["model"]) is not None:
-                        return str(model)
-                except Exception as e:
-                    logger.debug(str(e))
+                except Exception:
+                    return None
+                # Only a provider response body names the model. Any other JSON here is
+                # text the model wrote, which must not become llm.model_name.
+                if (
+                    isinstance(data, dict)
+                    and data.get("type") == "message"
+                    and data.get("role") == "assistant"
+                    and isinstance(data.get("content"), list)
+                    and isinstance(model := data.get("model"), str)
+                    and model
+                ):
+                    return model
         return None
 
     @classmethod
@@ -1512,7 +1531,9 @@ class AttributeExtractor:
             to ensure consistent document attribute formatting across different
             retrieval operation types.
         """
-        return cls.get_attributes_from_knowledge_base_lookup_output(response["retrievalResults"])
+        return cls.get_attributes_from_knowledge_base_lookup_output(
+            response.get("retrievalResults") or []
+        )
 
     @classmethod
     def extract_bedrock_rag_response_attributes(
@@ -1545,7 +1566,7 @@ class AttributeExtractor:
         """
         index = 0
         attributes: Dict[str, Any] = {}
-        for citation in response["citations"]:
+        for citation in response.get("citations") or []:
             documents = citation["retrievedReferences"] if "retrievedReferences" in citation else []
             for document in documents:
                 attributes |= cls.get_document_attributes(index, document)

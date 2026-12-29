@@ -125,7 +125,10 @@ class _NovaStreamCallback:
                 except Exception:
                     pass
         elif isinstance(obj, (StopIteration, StopAsyncIteration)):
-            self._finalize_output()
+            try:
+                self._finalize_output()
+            except Exception:
+                logger.exception("Failed to record the Nova stream's output on its span")
             _finish(span, None, {}, isinstance(obj, _StreamClosed))
         elif isinstance(obj, BaseException):
             _finish(span, obj, {})
@@ -143,21 +146,21 @@ class _NovaStreamCallback:
                 self._content_block(index)["toolUse"] = {
                     "toolUseId": tool_use.get("toolUseId", ""),
                     "name": tool_use.get("name", ""),
-                    "input": "",
+                    "input": [],
                 }
         if (delta_event := payload.get("contentBlockDelta")) and isinstance(delta_event, dict):
             index = delta_event.get("contentBlockIndex")
             delta = delta_event.get("delta") or {}
             if isinstance(index, int):
                 block = self._content_block(index)
-                if text := delta.get("text"):
-                    block["text"] = f"{block.get('text', '')}{text}"
+                if isinstance(text := delta.get("text"), str) and text:
+                    block.setdefault("text", []).append(text)
                 elif isinstance(tool_use_delta := delta.get("toolUse"), dict):
                     tool_use = block.setdefault(
-                        "toolUse", {"toolUseId": "", "name": "", "input": ""}
+                        "toolUse", {"toolUseId": "", "name": "", "input": []}
                     )
                     if (fragment := tool_use_delta.get("input")) is not None:
-                        tool_use["input"] += (
+                        tool_use["input"].append(
                             fragment if isinstance(fragment, str) else str(fragment)
                         )
         if (stop_event := payload.get("messageStop")) and isinstance(stop_event, dict):
@@ -191,10 +194,10 @@ class _NovaStreamCallback:
         content_blocks: list[dict[str, Any]] = []
         for idx in sorted(self._content_blocks):
             block = self._content_blocks[idx]
-            if text_output := block.get("text"):
+            if text_output := "".join(block.get("text", [])):
                 content_blocks.append({"text": text_output})
             if tool_use := block.get("toolUse"):
-                raw_input = tool_use.get("input", "")
+                raw_input = "".join(tool_use.get("input", []))
                 tool_input: Any = raw_input
                 if isinstance(raw_input, str) and raw_input:
                     try:
@@ -262,18 +265,21 @@ class _OpenAIStreamCallback:
                 except Exception:
                     pass
         elif isinstance(obj, (StopIteration, StopAsyncIteration)):
-            if self._choices and (
-                finish_reason := self._choices[min(self._choices)]["finish_reason"]
-            ):
-                span.set_attribute(LLM_FINISH_REASON, finish_reason)
-            for key, attribute in (
-                ("prompt_tokens", LLM_TOKEN_COUNT_PROMPT),
-                ("completion_tokens", LLM_TOKEN_COUNT_COMPLETION),
-                ("total_tokens", LLM_TOKEN_COUNT_TOTAL),
-            ):
-                if isinstance(value := self._usage.get(key), int):
-                    span.set_attribute(attribute, value)
-            span.set_attributes(get_openai_output_attributes(self._output_messages()))
+            try:
+                if self._choices and (
+                    finish_reason := self._choices[min(self._choices)]["finish_reason"]
+                ):
+                    span.set_attribute(LLM_FINISH_REASON, finish_reason)
+                for key, attribute in (
+                    ("prompt_tokens", LLM_TOKEN_COUNT_PROMPT),
+                    ("completion_tokens", LLM_TOKEN_COUNT_COMPLETION),
+                    ("total_tokens", LLM_TOKEN_COUNT_TOTAL),
+                ):
+                    if isinstance(value := self._usage.get(key), int):
+                        span.set_attribute(attribute, value)
+                span.set_attributes(get_openai_output_attributes(self._output_messages()))
+            except Exception:
+                logger.exception("Failed to record the OpenAI stream's output on its span")
             _finish(span, None, {}, isinstance(obj, _StreamClosed))
         elif isinstance(obj, BaseException):
             _finish(span, obj, {})
@@ -287,8 +293,8 @@ class _OpenAIStreamCallback:
             index if isinstance(index, int) else 0,
             {
                 "role": "assistant",
-                "content": "",
-                "refusal": "",
+                "content": [],
+                "refusal": [],
                 "tool_calls": {},
                 "finish_reason": None,
             },
@@ -296,10 +302,10 @@ class _OpenAIStreamCallback:
         delta = choice.get("delta") or {}
         if role := delta.get("role"):
             state["role"] = role
-        if content := delta.get("content"):
-            state["content"] += content
-        if refusal := delta.get("refusal"):
-            state["refusal"] += refusal
+        if isinstance(content := delta.get("content"), str):
+            state["content"].append(content)
+        if isinstance(refusal := delta.get("refusal"), str):
+            state["refusal"].append(refusal)
         for tool_call in delta.get("tool_calls") or []:
             self._add_tool_call_delta(state["tool_calls"], tool_call)
         if finish_reason := choice.get("finish_reason"):
@@ -313,28 +319,39 @@ class _OpenAIStreamCallback:
         if not isinstance(index, int):
             index = len(tool_calls)
         accumulated = tool_calls.setdefault(
-            index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}}
+            index, {"id": "", "type": "function", "function": {"name": "", "arguments": []}}
         )
         if tool_call_id := tool_call.get("id"):
             accumulated["id"] = tool_call_id
         function = tool_call.get("function") or {}
         if name := function.get("name"):
             accumulated["function"]["name"] = name
-        if arguments := function.get("arguments"):
-            accumulated["function"]["arguments"] += arguments
+        if isinstance(arguments := function.get("arguments"), str):
+            accumulated["function"]["arguments"].append(arguments)
 
     def _output_messages(self) -> list[Dict[str, Any]]:
         messages: list[Dict[str, Any]] = []
         for index in sorted(self._choices):
             state = self._choices[index]
-            if not (state["content"] or state["refusal"] or state["tool_calls"]):
+            content = "".join(state["content"])
+            refusal = "".join(state["refusal"])
+            if not (content or refusal or state["tool_calls"]):
                 continue
-            message: Dict[str, Any] = {"role": state["role"], "content": state["content"] or None}
-            if state["refusal"]:
-                message["refusal"] = state["refusal"]
+            message: Dict[str, Any] = {"role": state["role"], "content": content or None}
+            if refusal:
+                message["refusal"] = refusal
             if state["tool_calls"]:
                 tool_calls = state["tool_calls"]
-                message["tool_calls"] = [tool_calls[i] for i in sorted(tool_calls)]
+                message["tool_calls"] = [
+                    {
+                        **tool_calls[i],
+                        "function": {
+                            **tool_calls[i]["function"],
+                            "arguments": "".join(tool_calls[i]["function"]["arguments"]),
+                        },
+                    }
+                    for i in sorted(tool_calls)
+                ]
             messages.append(message)
         return messages
 
@@ -523,6 +540,14 @@ class _InvokeModelWithResponseStream(_WithTracer):
             return response
 
 
+def _converse_stream_request_attributes(kwargs: Mapping[str, Any]) -> Dict[str, Any]:
+    try:
+        return dict(get_attributes_from_request_data(cast("ConverseStreamRequestTypeDef", kwargs)))
+    except Exception:
+        logger.exception("Failed to set converse_stream request attributes on span")
+        return {}
+
+
 class _ConverseStream(_WithTracer):
     """
     A decorator class for tracing Bedrock 'converse_stream' API calls with OpenTelemetry.
@@ -586,9 +611,7 @@ class _ConverseStream(_WithTracer):
             return wrapped(*args, **kwargs)
         with self._tracer.start_as_current_span(
             self._name,
-            attributes=get_attributes_from_request_data(
-                cast("ConverseStreamRequestTypeDef", kwargs)
-            ),
+            attributes=_converse_stream_request_attributes(kwargs),
             end_on_exit=False,
         ) as span:
             response = wrapped(*args, **kwargs)
@@ -605,9 +628,7 @@ class _ConverseStream(_WithTracer):
             return await wrapped(*args, **kwargs)
         with self._tracer.start_as_current_span(
             self._name,
-            attributes=get_attributes_from_request_data(
-                cast("ConverseStreamRequestTypeDef", kwargs)
-            ),
+            attributes=_converse_stream_request_attributes(kwargs),
             end_on_exit=False,
         ) as span:
             try:
@@ -709,6 +730,17 @@ class _InvokeAgentWithResponseStream(_WithTracer):
                 raise
 
 
+def _set_rag_stream_input_attributes(span: Span, kwargs: Mapping[str, Any]) -> None:
+    try:
+        span.set_attributes(
+            AttributeExtractor.extract_bedrock_rag_input_attributes(
+                cast("RetrieveAndGenerateRequestTypeDef", kwargs)
+            )
+        )
+    except Exception:
+        logger.exception("Failed to set retrieve_and_generate_stream request attributes on span")
+
+
 class _RetrieveAndGenerateStream(_WithTracer):
     _name = "bedrock_agent.retrieve_and_generate_stream"
 
@@ -750,12 +782,8 @@ class _RetrieveAndGenerateStream(_WithTracer):
             self._name,
             end_on_exit=False,
         ) as span:
+            _set_rag_stream_input_attributes(span, kwargs)
             try:
-                span.set_attributes(
-                    AttributeExtractor.extract_bedrock_rag_input_attributes(
-                        cast("RetrieveAndGenerateRequestTypeDef", kwargs)
-                    )
-                )
                 response = wrapped(*args, **kwargs)
                 response["stream"] = _EventStream(
                     response["stream"],
@@ -781,12 +809,8 @@ class _RetrieveAndGenerateStream(_WithTracer):
             self._name,
             end_on_exit=False,
         ) as span:
+            _set_rag_stream_input_attributes(span, kwargs)
             try:
-                span.set_attributes(
-                    AttributeExtractor.extract_bedrock_rag_input_attributes(
-                        cast("RetrieveAndGenerateRequestTypeDef", kwargs)
-                    )
-                )
                 response = await wrapped(*args, **kwargs)
                 response["stream"] = _EventStream(
                     response["stream"],
@@ -906,6 +930,21 @@ def _apply_guardrail_wrapper(tracer: Tracer) -> Callable[[Any], Callable[..., An
             else:
                 span.set_status(Status(StatusCode.OK))
 
+        def _try_set_input_attributes(span: Span, kwargs: Mapping[str, Any]) -> None:
+            try:
+                _set_input_attributes(span, kwargs)
+            except Exception:
+                logger.exception("Failed to set apply_guardrail request attributes on span")
+
+        def _try_set_response_attributes(
+            span: Span, kwargs: Mapping[str, Any], response: Any
+        ) -> None:
+            try:
+                _set_response_attributes(span, kwargs, response)
+            except Exception:
+                logger.exception("Failed to set apply_guardrail response attributes on span")
+                span.set_status(Status(StatusCode.OK))
+
         if _is_async_at_decoration(wrapped_client.apply_guardrail):
 
             @wraps(wrapped_client.apply_guardrail)
@@ -914,15 +953,15 @@ def _apply_guardrail_wrapper(tracer: Tracer) -> Callable[[Any], Callable[..., An
                     return await wrapped_client._unwrapped_apply_guardrail(*args, **kwargs)
 
                 with tracer.start_as_current_span("bedrock.apply_guardrail") as span:
-                    _set_input_attributes(span, kwargs)
+                    _try_set_input_attributes(span, kwargs)
                     try:
                         response = await wrapped_client._unwrapped_apply_guardrail(*args, **kwargs)
-                        _set_response_attributes(span, kwargs, response)
-                        return response
                     except Exception as e:
                         span.record_exception(e)
                         span.set_status(Status(StatusCode.ERROR, str(e)))
                         raise
+                    _try_set_response_attributes(span, kwargs, response)
+                    return response
 
             return async_instrumented_response
 
@@ -932,15 +971,15 @@ def _apply_guardrail_wrapper(tracer: Tracer) -> Callable[[Any], Callable[..., An
                 return wrapped_client._unwrapped_apply_guardrail(*args, **kwargs)
 
             with tracer.start_as_current_span("bedrock.apply_guardrail") as span:
-                _set_input_attributes(span, kwargs)
+                _try_set_input_attributes(span, kwargs)
                 try:
                     response = wrapped_client._unwrapped_apply_guardrail(*args, **kwargs)
-                    _set_response_attributes(span, kwargs, response)
-                    return response
                 except Exception as e:
                     span.record_exception(e)
                     span.set_status(Status(StatusCode.ERROR, str(e)))
                     raise
+                _try_set_response_attributes(span, kwargs, response)
+                return response
 
         return sync_instrumented_response
 

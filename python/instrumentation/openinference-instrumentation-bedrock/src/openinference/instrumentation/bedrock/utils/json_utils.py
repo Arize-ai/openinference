@@ -67,7 +67,8 @@ def fix_loose_json_string(s: str) -> list[dict[str, Any]]:
             fixed_obj = json.loads(obj_fixed)
             fixed_objects.append(fixed_obj)
         except json.JSONDecodeError:
-            logger.debug(f"Failed to decode JSON object: {obj_fixed}")
+            # The fragment is prompt text, which TraceConfig may hide, so it is not logged.
+            logger.debug("Failed to decode a loose JSON object")
             continue
 
     return fixed_objects

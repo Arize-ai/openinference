@@ -8,8 +8,10 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
+    Dict,
     Iterable,
     Iterator,
+    List,
     Mapping,
     Optional,
     Tuple,
@@ -79,38 +81,47 @@ class _AnthropicMessagesCallback:
     ) -> None:
         self._span = span
         self._snapshot: Optional[Message] = None
+        self._fragments: Dict[int, List[str]] = {}
         self._request_attributes = dict(_attributes_from_request(request))
 
     def __call__(self, obj: _AnyT) -> _AnyT:
         span = self._span
         if isinstance(obj, dict):
             if "chunk" in obj and "bytes" in obj["chunk"]:
-                payload = json.loads(obj["chunk"]["bytes"])
-                if payload.get("type") == "message_stop" and isinstance(
-                    metrics := payload.get("amazon-bedrock-invocationMetrics"), dict
-                ):
-                    if isinstance(v := metrics.get("inputTokenCount"), int):
-                        span.set_attribute(LLM_TOKEN_COUNT_PROMPT, v)
-                    if isinstance(v := metrics.get("outputTokenCount"), int):
-                        span.set_attribute(LLM_TOKEN_COUNT_COMPLETION, v)
                 try:
+                    payload = json.loads(obj["chunk"]["bytes"])
+                    if payload.get("type") == "message_stop" and isinstance(
+                        metrics := payload.get("amazon-bedrock-invocationMetrics"), dict
+                    ):
+                        if isinstance(v := metrics.get("inputTokenCount"), int):
+                            span.set_attribute(LLM_TOKEN_COUNT_PROMPT, v)
+                        if isinstance(v := metrics.get("outputTokenCount"), int):
+                            span.set_attribute(LLM_TOKEN_COUNT_COMPLETION, v)
                     self._snapshot = accumulate_event(
                         event=parse_event(payload),
                         current_snapshot=self._snapshot,
+                        fragments=self._fragments,
                     )
-                except BaseException as e:
-                    logger.warning(str(e))
-                    pass
+                except Exception as e:
+                    # The exception text can hold the event's content, which TraceConfig
+                    # may hide, so only its type is logged.
+                    logger.warning("Failed to process Anthropic stream event: %s", type(e).__name__)
         elif isinstance(obj, (StopIteration, StopAsyncIteration)):
             closed = isinstance(obj, _StreamClosed)
-            if (message := self._snapshot) is None:
-                _finish(span, None, self._request_attributes, closed)
-            else:
-                if message.model:
-                    self._request_attributes[LLM_MODEL_NAME] = message.model
-                for k, v in _attributes_from_message(message, f"{LLM_OUTPUT_MESSAGES}.{0}."):
-                    span.set_attribute(k, v)
-                _finish(span, asdict(message), self._request_attributes, closed)
+            try:
+                if (message := self._snapshot) is None:
+                    _finish(span, None, self._request_attributes, closed)
+                else:
+                    _join_fragments(message, self._fragments)
+                    if message.model:
+                        self._request_attributes[LLM_MODEL_NAME] = message.model
+                    for k, v in _attributes_from_message(message, f"{LLM_OUTPUT_MESSAGES}.{0}."):
+                        span.set_attribute(k, v)
+                    _finish(span, asdict(message), self._request_attributes, closed)
+            except Exception:
+                logger.exception("Failed to record the Anthropic stream's output on its span")
+                if span.is_recording():
+                    span.end()
         elif isinstance(obj, BaseException):
             _finish(span, obj, self._request_attributes)
         return obj
@@ -399,10 +410,15 @@ def accumulate_event(
     *,
     event: RawMessageStreamEvent,
     current_snapshot: Optional[Message] = None,
+    fragments: Dict[int, List[str]],
 ) -> Message:
     """
     Based on
     https://github.com/anthropics/anthropic-sdk-python/blob/0f9ccca8e26cf27b969e38c02899fde4b3489c86/src/anthropic/lib/streaming/_messages.py#L370
+
+    Deltas are collected in `fragments` by content block index rather than appended to
+    the snapshot, so a delta never copies the text received before it. Call
+    _join_fragments to apply them to the snapshot.
     """
     if current_snapshot is None:
         if isinstance(event, RawMessageStartEvent):
@@ -414,16 +430,26 @@ def accumulate_event(
     elif isinstance(event, RawContentBlockDeltaEvent):
         content = current_snapshot.content[event.index]
         if isinstance(content, TextBlock) and isinstance(event.delta, TextDelta):
-            content.text += event.delta.text
+            fragments.setdefault(event.index, [content.text]).append(event.delta.text)
         elif isinstance(content, ToolUseBlock) and isinstance(event.delta, InputJSONDelta):
             if not isinstance(content.input, str):
                 content.input = ""
-            content.input += event.delta.partial_json
+            fragments.setdefault(event.index, [content.input]).append(event.delta.partial_json)
     elif isinstance(event, RawMessageDeltaEvent):
         current_snapshot.stop_reason = event.delta.stop_reason
         current_snapshot.stop_sequence = event.delta.stop_sequence
         current_snapshot.usage.output_tokens = event.usage.output_tokens
     return current_snapshot
+
+
+def _join_fragments(snapshot: Message, fragments: Dict[int, List[str]]) -> None:
+    for index, parts in fragments.items():
+        content = snapshot.content[index]
+        if isinstance(content, TextBlock):
+            content.text = "".join(parts)
+        elif isinstance(content, ToolUseBlock):
+            content.input = "".join(parts)
+    fragments.clear()
 
 
 def parse_event(obj: dict[str, Any]) -> RawMessageStreamEvent:

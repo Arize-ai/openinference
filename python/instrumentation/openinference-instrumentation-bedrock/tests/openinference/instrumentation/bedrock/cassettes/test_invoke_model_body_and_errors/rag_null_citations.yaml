@@ -1,0 +1,16 @@
+interactions:
+- request:
+    body: '{"input": {"text": "What is Task Decomposition?"}, "retrieveAndGenerateConfiguration": {"knowledgeBaseConfiguration": {"knowledgeBaseId": "SSGLURQ9A5", "modelArn": "anthropic.claude-3-haiku-20240307-v1:0"}, "type": "KNOWLEDGE_BASE"}}'
+    headers: {}
+    method: POST
+    uri: https://bedrock-agent-runtime.ap-south-1.amazonaws.com/retrieveAndGenerate
+  response:
+    body:
+      string: '{"citations":null,"output":{"text":"I cannot answer that from the knowledge base."},"sessionId":"session-1"}'
+    headers:
+      Content-Type:
+      - application/json
+    status:
+      code: 200
+      message: OK
+version: 1

@@ -63,18 +63,24 @@ def _retrieve_wrapper(tracer: Tracer) -> Callable[[BaseClient], Callable[..., An
                     return await wrapped_client._unwrapped_retrieve(*args, **kwargs)  # type: ignore
 
                 with tracer.start_as_current_span("bedrock.retrieve") as span:
-                    span.set_attributes(
-                        AttributeExtractor.extract_bedrock_retrieve_input_attributes(
-                            cast("RetrieveRequestTypeDef", kwargs)
+                    try:
+                        span.set_attributes(
+                            AttributeExtractor.extract_bedrock_retrieve_input_attributes(
+                                cast("RetrieveRequestTypeDef", kwargs)
+                            )
                         )
-                    )
+                    except Exception:
+                        logger.exception("Failed to set retrieve request attributes on span")
                     response = await wrapped_client._unwrapped_retrieve(*args, **kwargs)
-                    span.set_attributes(dict(get_attributes_from_context()))
-                    span.set_attributes(
-                        AttributeExtractor.extract_bedrock_retrieve_response_attributes(
-                            cast("RetrieveResponseTypeDef", response)
+                    try:
+                        span.set_attributes(dict(get_attributes_from_context()))
+                        span.set_attributes(
+                            AttributeExtractor.extract_bedrock_retrieve_response_attributes(
+                                cast("RetrieveResponseTypeDef", response)
+                            )
                         )
-                    )
+                    except Exception:
+                        logger.exception("Failed to set retrieve response attributes on span")
                     span.set_status(Status(StatusCode.OK))
                     return response  # type: ignore
 
@@ -87,18 +93,24 @@ def _retrieve_wrapper(tracer: Tracer) -> Callable[[BaseClient], Callable[..., An
                     return wrapped_client._unwrapped_retrieve(*args, **kwargs)  # type: ignore
 
                 with tracer.start_as_current_span("bedrock.retrieve") as span:
-                    span.set_attributes(
-                        AttributeExtractor.extract_bedrock_retrieve_input_attributes(
-                            cast("RetrieveRequestTypeDef", kwargs)
+                    try:
+                        span.set_attributes(
+                            AttributeExtractor.extract_bedrock_retrieve_input_attributes(
+                                cast("RetrieveRequestTypeDef", kwargs)
+                            )
                         )
-                    )
+                    except Exception:
+                        logger.exception("Failed to set retrieve request attributes on span")
                     response = wrapped_client._unwrapped_retrieve(*args, **kwargs)
-                    span.set_attributes(dict(get_attributes_from_context()))
-                    span.set_attributes(
-                        AttributeExtractor.extract_bedrock_retrieve_response_attributes(
-                            cast("RetrieveResponseTypeDef", response)
+                    try:
+                        span.set_attributes(dict(get_attributes_from_context()))
+                        span.set_attributes(
+                            AttributeExtractor.extract_bedrock_retrieve_response_attributes(
+                                cast("RetrieveResponseTypeDef", response)
+                            )
                         )
-                    )
+                    except Exception:
+                        logger.exception("Failed to set retrieve response attributes on span")
                     span.set_status(Status(StatusCode.OK))
                     return response  # type: ignore
 
@@ -138,20 +150,30 @@ def _retrieve_and_generate_wrapper(tracer: Tracer) -> Callable[[BaseClient], Cal
                     return await wrapped_client._unwrapped_retrieve_and_generate(*args, **kwargs)  # type: ignore
 
                 with tracer.start_as_current_span("bedrock.retrieve_and_generate") as span:
-                    span.set_attributes(
-                        AttributeExtractor.extract_bedrock_rag_input_attributes(
-                            cast("RetrieveAndGenerateRequestTypeDef", kwargs)
+                    try:
+                        span.set_attributes(
+                            AttributeExtractor.extract_bedrock_rag_input_attributes(
+                                cast("RetrieveAndGenerateRequestTypeDef", kwargs)
+                            )
                         )
-                    )
+                    except Exception:
+                        logger.exception(
+                            "Failed to set retrieve_and_generate request attributes on span"
+                        )
                     response = await wrapped_client._unwrapped_retrieve_and_generate(
                         *args, **kwargs
                     )
-                    span.set_attributes(dict(get_attributes_from_context()))
-                    span.set_attributes(
-                        AttributeExtractor.extract_bedrock_rag_response_attributes(
-                            cast("RetrieveAndGenerateResponseTypeDef", response)
+                    try:
+                        span.set_attributes(dict(get_attributes_from_context()))
+                        span.set_attributes(
+                            AttributeExtractor.extract_bedrock_rag_response_attributes(
+                                cast("RetrieveAndGenerateResponseTypeDef", response)
+                            )
                         )
-                    )
+                    except Exception:
+                        logger.exception(
+                            "Failed to set retrieve_and_generate response attributes on span"
+                        )
                     span.set_status(Status(StatusCode.OK))
                     return response  # type: ignore
 
@@ -164,18 +186,28 @@ def _retrieve_and_generate_wrapper(tracer: Tracer) -> Callable[[BaseClient], Cal
                     return wrapped_client._unwrapped_retrieve_and_generate(*args, **kwargs)  # type: ignore
 
                 with tracer.start_as_current_span("bedrock.retrieve_and_generate") as span:
-                    span.set_attributes(
-                        AttributeExtractor.extract_bedrock_rag_input_attributes(
-                            cast("RetrieveAndGenerateRequestTypeDef", kwargs)
+                    try:
+                        span.set_attributes(
+                            AttributeExtractor.extract_bedrock_rag_input_attributes(
+                                cast("RetrieveAndGenerateRequestTypeDef", kwargs)
+                            )
                         )
-                    )
+                    except Exception:
+                        logger.exception(
+                            "Failed to set retrieve_and_generate request attributes on span"
+                        )
                     response = wrapped_client._unwrapped_retrieve_and_generate(*args, **kwargs)
-                    span.set_attributes(dict(get_attributes_from_context()))
-                    span.set_attributes(
-                        AttributeExtractor.extract_bedrock_rag_response_attributes(
-                            cast("RetrieveAndGenerateResponseTypeDef", response)
+                    try:
+                        span.set_attributes(dict(get_attributes_from_context()))
+                        span.set_attributes(
+                            AttributeExtractor.extract_bedrock_rag_response_attributes(
+                                cast("RetrieveAndGenerateResponseTypeDef", response)
+                            )
                         )
-                    )
+                    except Exception:
+                        logger.exception(
+                            "Failed to set retrieve_and_generate response attributes on span"
+                        )
                     span.set_status(Status(StatusCode.OK))
                     return response  # type: ignore
 
@@ -196,7 +228,7 @@ class _RagEventStream:
         _span (Span): The OpenTelemetry span associated with this RAG operation.
         _request_parameters (Mapping[str, Any]): The original request parameters.
         tracer (Tracer): OpenTelemetry tracer instance.
-        output (str): Accumulated output text from the streaming response.
+        output_chunks (List[str]): Output text fragments from the streaming response.
         citations (List): List of citations collected from the streaming response.
         start_index (int): Starting index for processing (currently unused).
     """
@@ -216,10 +248,9 @@ class _RagEventStream:
         self._span = span
         self._request_parameters = request
         self.tracer = tracer
-        self.output: str = ""
+        self.output_chunks: List[str] = []
         self.citations: List[Dict[str, Any]] = []
         self.start_index = 0
-        self.output = ""
 
     def __call__(self, obj: _AnyT) -> _AnyT:
         """
@@ -248,8 +279,8 @@ class _RagEventStream:
         """
         if isinstance(obj, dict):
             try:
-                if output := obj.get("output", {}).get("text"):
-                    self.output += output
+                if isinstance(output := obj.get("output", {}).get("text"), str) and output:
+                    self.output_chunks.append(output)
                 if citation := obj.get("citation"):
                     self.citations += [citation]
             except Exception:
@@ -261,7 +292,10 @@ class _RagEventStream:
                     AttributeExtractor.extract_bedrock_rag_response_attributes(
                         cast(
                             "RetrieveAndGenerateResponseTypeDef",
-                            {"citations": self.citations, "output": {"text": self.output}},
+                            {
+                                "citations": self.citations,
+                                "output": {"text": "".join(self.output_chunks)},
+                            },
                         )
                     )
                 )

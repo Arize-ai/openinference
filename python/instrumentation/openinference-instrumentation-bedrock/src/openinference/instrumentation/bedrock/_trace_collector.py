@@ -227,7 +227,6 @@ class TraceCollector:
         self.trace_stack: TraceStack = TraceStack()
         self.trace_stack.push(self.initial_node)
         self.trace_nodes: dict[str, TraceNode] = {default_trace_id: self.initial_node}
-        self.trace_ids: List[str] = [self.initial_node.node_trace_id]
 
     def _handle_chunk_for_current_node(
         self, node: TraceNode, chunk_type: ChunkType, trace_data: TraceTypeDef
@@ -307,7 +306,6 @@ class TraceCollector:
         parent_node.add_span(trace_node)
         self.trace_stack.push(trace_node)
         self.trace_nodes[node_trace_id] = trace_node
-        self.trace_ids.append(node_trace_id)
 
     def _handle_existing_trace_node(
         self,
@@ -508,7 +506,7 @@ class TraceCollector:
         Returns:
             The current TraceNode after processing
         """
-        if node_trace_id not in self.trace_ids:
+        if node_trace_id not in self.trace_nodes:
             # Handle new trace node
             self._handle_new_trace_node_scenario(
                 parent_trace_node, node_trace_id, event_type, chunk_type, trace_data, event_data
@@ -537,7 +535,7 @@ class TraceCollector:
             parent_trace_node = self.trace_stack.head or self.initial_node
             if parent_trace_node:
                 self._handle_chunk_for_current_node(parent_trace_node, chunk_type, trace_data)
-        elif node_trace_id in self.trace_ids:
+        elif node_trace_id in self.trace_nodes:
             # Handle case where trace ID exists but parent node doesn't match
             if trace_node := self.trace_nodes.get(node_trace_id):
                 parent_trace_node = trace_node

@@ -1,4 +1,3 @@
-import inspect
 import logging
 from abc import ABCMeta
 from random import getrandbits
@@ -126,7 +125,7 @@ class _Iterable(_Proxy, Iterable[_T_co], Generic[_T_co]):
         super().__init__(wrapped, callback, context_manager_factory)
 
     def __iter__(self) -> Iterator[_T_co]:
-        ans = cast(Iterator[_T_co], _call(self))
+        ans = cast(Iterator[_T_co], _call(self, "__iter__"))
         return _Iterator(
             wrapped=ans,
             callback=self._self_callback,
@@ -144,7 +143,7 @@ class _Iterator(_Iterable[_T_co], Iterator[_T_co], Generic[_T_co]):
         super().__init__(wrapped, callback, context_manager_factory)
 
     def __next__(self) -> _T_co:
-        return cast(_T_co, _call(self))
+        return cast(_T_co, _call(self, "__next__"))
 
 
 class _Generator(
@@ -161,7 +160,7 @@ class _Generator(
         super().__init__(wrapped, callback, context_manager_factory)
 
     def __iter__(self) -> Generator[_YieldT_co, _SendT_contra, _ReturnT_co]:
-        ans = cast(Generator[_YieldT_co, _SendT_contra, _ReturnT_co], _call(self))
+        ans = cast(Generator[_YieldT_co, _SendT_contra, _ReturnT_co], _call(self, "__iter__"))
         return _Generator(
             wrapped=ans,
             callback=self._self_callback,
@@ -169,10 +168,10 @@ class _Generator(
         )
 
     def send(self, v: _SendT_contra) -> _YieldT_co:
-        return cast(_YieldT_co, _call(self, v))
+        return cast(_YieldT_co, _call(self, "send", v))
 
     def throw(self, *args: Any, **kwargs: Any) -> _YieldT_co:
-        return cast(_YieldT_co, _call(self, *args, **kwargs))
+        return cast(_YieldT_co, _call(self, "throw", *args, **kwargs))
 
 
 class _AsyncIterable(_Proxy, AsyncIterable[_T_co], Generic[_T_co]):
@@ -185,7 +184,7 @@ class _AsyncIterable(_Proxy, AsyncIterable[_T_co], Generic[_T_co]):
         super().__init__(wrapped, callback, context_manager_factory)
 
     def __aiter__(self) -> AsyncIterator[_T_co]:
-        ans = cast(AsyncIterator[_T_co], _call(self))
+        ans = cast(AsyncIterator[_T_co], _call(self, "__aiter__"))
         return _AsyncIterator(
             wrapped=ans,
             callback=self._self_callback,
@@ -203,7 +202,7 @@ class _AsyncIterator(_AsyncIterable[_T_co], AsyncIterator[_T_co], Generic[_T_co]
         super().__init__(wrapped, callback, context_manager_factory)
 
     def __anext__(self) -> Awaitable[_T_co]:
-        ans = cast(Awaitable[_T_co], _call(self))
+        ans = cast(Awaitable[_T_co], _call(self, "__anext__"))
         return _Awaitable(
             wrapped=ans,
             callback=self._self_callback,
@@ -225,7 +224,7 @@ class _AsyncGenerator(
         super().__init__(wrapped, callback, context_manager_factory)
 
     def asend(self, v: _SendT_contra) -> Awaitable[_YieldT_co]:
-        ans = cast(Awaitable[_YieldT_co], _call(self, v))
+        ans = cast(Awaitable[_YieldT_co], _call(self, "asend", v))
         return _Awaitable(
             wrapped=ans,
             callback=self._self_callback,
@@ -233,7 +232,7 @@ class _AsyncGenerator(
         )
 
     def athrow(self, *args: Any, **kwargs: Any) -> Awaitable[_YieldT_co]:
-        ans = cast(Awaitable[_YieldT_co], _call(self, *args, **kwargs))
+        ans = cast(Awaitable[_YieldT_co], _call(self, "athrow", *args, **kwargs))
         return _Awaitable(
             wrapped=ans,
             callback=self._self_callback,
@@ -256,7 +255,7 @@ class _NoErr(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unus
             return
         try:
             return cm.__enter__()
-        except BaseException as exc:
+        except Exception as exc:
             logger.exception(exc)
         finally:
             self._self_is_entered = True
@@ -270,7 +269,7 @@ class _NoErr(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unus
             return
         try:
             return cm.__exit__(*args, **kwargs)
-        except BaseException as exc:
+        except Exception as exc:
             logger.exception(exc)
         finally:
             self._self_is_entered = False
@@ -280,7 +279,7 @@ class _NoErr(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unus
         if (fn := self.__wrapped__) and callable(fn):
             try:
                 ans = fn(*args, **kwargs)
-            except BaseException as exc:
+            except Exception as exc:
                 logger.exception(exc)
         return ans
 
@@ -291,8 +290,7 @@ def _no_err(obj: Optional[_T_co]) -> _T_co:
     return _NoErr(obj)  # type: ignore[return-value,unused-ignore]
 
 
-def _call(self: _Proxy, *args: Any, **kwargs: Any) -> Any:
-    name = inspect.stack()[1].function
+def _call(self: _Proxy, name: str, *args: Any, **kwargs: Any) -> Any:
     fn = getattr(self.__wrapped__, name)
     callback = self._self_callback
     context_manager = _no_err(self._self_context_manager_factory())

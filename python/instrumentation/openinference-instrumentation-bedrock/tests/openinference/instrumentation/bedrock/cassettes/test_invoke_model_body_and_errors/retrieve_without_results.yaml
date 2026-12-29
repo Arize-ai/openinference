@@ -1,0 +1,16 @@
+interactions:
+- request:
+    body: '{"retrievalQuery": {"text": "What is task Decomposition?"}}'
+    headers: {}
+    method: POST
+    uri: https://bedrock-agent-runtime.ap-south-1.amazonaws.com/knowledgebases/SSGLURQ9A5/retrieve
+  response:
+    body:
+      string: '{}'
+    headers:
+      Content-Type:
+      - application/json
+    status:
+      code: 200
+      message: OK
+version: 1

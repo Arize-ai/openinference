@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 import logging
 from typing import TYPE_CHECKING, Any, Dict, List, TypeVar, cast
@@ -23,6 +24,49 @@ _AnyT = TypeVar("_AnyT")
 logger = logging.getLogger(__name__)
 
 
+class _ContentBlock:
+    """
+    One streamed content block. Deltas are kept as fragments and joined once, when the
+    final message is built, so a delta never copies the text received before it.
+    """
+
+    def __init__(self) -> None:
+        self.start: Dict[str, Any] = {}
+        self.text: List[str] = []
+        self.tool_input: List[str] = []
+        self.reasoning_text: List[str] = []
+        self.reasoning_signature: List[str] = []
+        self.redacted_content: List[bytes] = []
+        self.stopped = False
+
+    def to_dict(self) -> Dict[str, Any]:
+        block = dict(self.start)
+        if self.text:
+            block["text"] = "".join(self.text)
+        if self.tool_input:
+            tool_use = block["toolUse"] = dict(block.get("toolUse") or {})
+            tool_input: Any = "".join(self.tool_input)
+            if self.stopped:
+                try:
+                    tool_input = json.loads(tool_input)
+                except Exception as e:
+                    logger.warning(f"Failed to parse toolUse input as JSON: {e}")
+            tool_use["input"] = tool_input
+        if self.reasoning_text or self.reasoning_signature or self.redacted_content:
+            reasoning = block["reasoningContent"] = dict(block.get("reasoningContent") or {})
+            if self.reasoning_text or self.reasoning_signature:
+                reasoning_text = reasoning["reasoningText"] = dict(
+                    reasoning.get("reasoningText") or {}
+                )
+                if self.reasoning_text:
+                    reasoning_text["text"] = "".join(self.reasoning_text)
+                if self.reasoning_signature:
+                    reasoning_text["signature"] = "".join(self.reasoning_signature)
+            if self.redacted_content:
+                reasoning["redactedContent"] = b"".join(self.redacted_content)
+        return block
+
+
 class _ConverseStreamCallback:
     """
     Callback for handling streaming Bedrock responses, accumulating message content, usage,
@@ -37,7 +81,10 @@ class _ConverseStreamCallback:
         self._span = span
         self.role: str = ""
         self.request: ConverseStreamRequestTypeDef = request
-        self.message: Dict[str, Any] = {}
+        # Keyed by contentBlockIndex. The index comes from the response stream, so the
+        # blocks are kept sparse rather than in a list padded up to the index.
+        self._content_blocks: Dict[int, _ContentBlock] = {}
+        self._has_events = False
         self.stop_reason: str = ""
         self.usage: Dict[str, Any] = {}
         self.metrics: Dict[str, Any] = {}
@@ -53,53 +100,42 @@ class _ConverseStreamCallback:
         if "messageStop" in obj:
             self.stop_reason = obj["messageStop"]["stopReason"]
 
+    def _content_block(self, index: Any) -> _ContentBlock:
+        if not isinstance(index, int):
+            index = len(self._content_blocks)
+        if (block := self._content_blocks.get(index)) is None:
+            block = self._content_blocks[index] = _ContentBlock()
+        return block
+
     def _handle_content_block(self, obj: ConverseStreamOutputTypeDef) -> None:
-        """Handles content block deltas and updates message content accordingly."""
-        content: List[Dict[str, Any]] = self.message.setdefault("content", [])
+        """Accumulates content block starts and deltas."""
         if "contentBlockDelta" in obj:
             content_block_delta = obj["contentBlockDelta"]
-            index = content_block_delta["contentBlockIndex"]
-            # Ensure the content list is long enough
-            while len(content) <= index:
-                content.append({})
+            block = self._content_block(content_block_delta.get("contentBlockIndex"))
             delta = content_block_delta["delta"]
-            if "text" in delta:
-                content[index]["text"] = content[index].get("text", "") + delta["text"]
-            if "toolUse" in delta and "input" in delta["toolUse"]:
-                tool_use = content[index].setdefault("toolUse", {})
-                tool_use["input"] = tool_use.get("input", "") + delta["toolUse"]["input"]
+            # Type-checked here, inside the per-event guard, so one malformed delta is
+            # dropped instead of breaking the join at the end of the stream.
+            if isinstance(text := delta.get("text"), str):
+                block.text.append(text)
+            if "toolUse" in delta and isinstance(tool_input := delta["toolUse"].get("input"), str):
+                block.tool_input.append(tool_input)
             if "reasoningContent" in delta:
                 reasoning_delta = delta["reasoningContent"]
-                reasoning = content[index].setdefault("reasoningContent", {})
-                if "text" in reasoning_delta:
-                    reasoning_text = reasoning.setdefault("reasoningText", {})
-                    reasoning_text["text"] = (
-                        reasoning_text.get("text", "") + reasoning_delta["text"]
-                    )
-                if "signature" in reasoning_delta:
-                    reasoning_text = reasoning.setdefault("reasoningText", {})
-                    reasoning_text["signature"] = (
-                        reasoning_text.get("signature", "") + reasoning_delta["signature"]
-                    )
-                if "redactedContent" in reasoning_delta:
-                    reasoning["redactedContent"] = (
-                        reasoning.get("redactedContent", b"") + reasoning_delta["redactedContent"]
-                    )
+                if isinstance(reasoning_text := reasoning_delta.get("text"), str):
+                    block.reasoning_text.append(reasoning_text)
+                if isinstance(signature := reasoning_delta.get("signature"), str):
+                    block.reasoning_signature.append(signature)
+                if isinstance(redacted := reasoning_delta.get("redactedContent"), bytes):
+                    block.redacted_content.append(redacted)
         if "contentBlockStart" in obj:
-            content.append(dict(obj["contentBlockStart"]["start"]))
+            content_block_start = obj["contentBlockStart"]
+            block = self._content_block(content_block_start.get("contentBlockIndex"))
+            # A deep copy, so the application's own event is never written to.
+            block.start = copy.deepcopy(dict(content_block_start["start"]))
         if "contentBlockStop" in obj:
             index = obj["contentBlockStop"]["contentBlockIndex"]
-            if (
-                0 <= index < len(content)
-                and "toolUse" in content[index]
-                and isinstance(content[index]["toolUse"].get("input"), str)
-            ):
-                try:
-                    content[index]["toolUse"]["input"] = json.loads(
-                        content[index]["toolUse"]["input"]
-                    )
-                except Exception as e:
-                    logger.warning(f"Failed to parse toolUse input as JSON: {e}")
+            if (stopped_block := self._content_blocks.get(index)) is not None:
+                stopped_block.stopped = True
 
     def _handle_metadata(self, obj: ConverseStreamOutputTypeDef) -> None:
         """Extracts usage, metrics, and error information from metadata."""
@@ -115,8 +151,10 @@ class _ConverseStreamCallback:
 
     def _construct_final_message(self) -> Dict[str, Any]:
         """Constructs the final output message with all accumulated data."""
-        message = {"role": self.role}
-        message.update(self.message)
+        message: Dict[str, Any] = {"role": self.role}
+        message["content"] = [
+            self._content_blocks[index].to_dict() for index in sorted(self._content_blocks)
+        ]
         final_output: Dict[str, Any] = {"output": {"message": message}}
         if self.stop_reason:
             final_output["stopReason"] = self.stop_reason
@@ -132,6 +170,7 @@ class _ConverseStreamCallback:
         """Processes a streaming event object."""
         if isinstance(obj, dict):
             try:
+                self._has_events = True
                 event = cast("ConverseStreamOutputTypeDef", obj)
                 self._handle_content_block(event)
                 self._handle_metadata(event)
@@ -142,7 +181,7 @@ class _ConverseStreamCallback:
         elif isinstance(obj, (StopIteration, StopAsyncIteration)):
             try:
                 # Nothing to record when the stream ended before its first event.
-                if self.message:
+                if self._has_events:
                     self._span.set_attributes(
                         get_attributes_from_response_data(
                             self.request,
