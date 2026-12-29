@@ -808,40 +808,56 @@ class OpenInferenceSpanProcessor(SpanProcessor):
         if tool_key:
             oi_tools = _handle_tool_list(attrs[tool_key], tool_attrs)
 
-        # Build bodies for OpenInference
-        request_body = {
-            "messages": [{"role": m.get("role"), "content": m.get("content", "")} for m in inputs],
-            "model": attrs.get(GenAIAttributes.GEN_AI_REQUEST_MODEL),
-            "max_tokens": invocation_params.get("max_tokens"),
-            "temperature": invocation_params.get("temperature"),
-            "top_p": invocation_params.get("top_p"),
-            "tools": json.loads(attrs[tool_key]) if tool_key else None,
-        }
+        # Build bodies for OpenInference, omitting fields hidden by narrower TraceConfig
+        # flags so hidden messages, tools, or invocation parameters cannot leak through
+        # input.value / output.value.
+        hide_input_msgs = bool(
+            config.hide_input_messages
+            or config.hide_input_text
+            or config.hide_input_images
+            or config.hide_prompts
+        )
+        hide_output_msgs = bool(
+            config.hide_output_messages or config.hide_output_text or config.hide_choices
+        )
+        request_body: Dict[str, Any] = {}
+        if not hide_input_msgs:
+            request_body["messages"] = [
+                {"role": m.get("role"), "content": m.get("content", "")} for m in inputs
+            ]
+        request_body["model"] = attrs.get(GenAIAttributes.GEN_AI_REQUEST_MODEL)
+        if not config.hide_llm_invocation_parameters:
+            request_body["max_tokens"] = invocation_params.get("max_tokens")
+            request_body["temperature"] = invocation_params.get("temperature")
+            request_body["top_p"] = invocation_params.get("top_p")
+        if not (config.hide_inputs or config.hide_llm_tools):
+            request_body["tools"] = json.loads(attrs[tool_key]) if tool_key else None
+
         assistant_text = outputs[0].get("content", "") if outputs else ""
         finish_reason = output_finish_reasons[0] if output_finish_reasons else "stop"
         if finish_reason is None:
             response_finish_reasons = attrs.get(GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS)
             finish_reason = response_finish_reasons[0] if response_finish_reasons else "stop"
-        response_body = {
-            "id": attrs.get("gen_ai.response.id"),
-            "choices": [
-                {
-                    "index": 0,
-                    "finish_reason": finish_reason,
-                    "message": {
-                        "role": outputs[0].get("role", "assistant") if outputs else "assistant",
-                        "content": assistant_text,
-                        "annotations": [],
-                    },
-                }
-            ],
-            "model": attrs.get(GenAIAttributes.GEN_AI_RESPONSE_MODEL)
-            or attrs.get(GenAIAttributes.GEN_AI_REQUEST_MODEL),
-            "usage": {
-                "prompt_tokens": prompt_toks,
-                "completion_tokens": comp_toks,
-                "total_tokens": total_toks,
-            },
+        choice: Dict[str, Any] = {
+            "index": 0,
+            "finish_reason": finish_reason,
+        }
+        if not hide_output_msgs:
+            choice["message"] = {
+                "role": outputs[0].get("role", "assistant") if outputs else "assistant",
+                "content": assistant_text,
+                "annotations": [],
+            }
+        response_body: Dict[str, Any] = {"id": attrs.get("gen_ai.response.id")}
+        if not config.hide_choices:
+            response_body["choices"] = [choice]
+        response_body["model"] = attrs.get(GenAIAttributes.GEN_AI_RESPONSE_MODEL) or attrs.get(
+            GenAIAttributes.GEN_AI_REQUEST_MODEL
+        )
+        response_body["usage"] = {
+            "prompt_tokens": prompt_toks,
+            "completion_tokens": comp_toks,
+            "total_tokens": total_toks,
         }
 
         provider_val, system_val = _extract_llm_provider_and_system(attrs)
