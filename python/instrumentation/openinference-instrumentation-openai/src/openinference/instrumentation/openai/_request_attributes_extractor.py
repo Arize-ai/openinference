@@ -45,6 +45,15 @@ logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
 
+_INPUT_KEYS = frozenset(("input", "instructions", "messages", "prompt"))
+
+
+def _invocation_params_without_inputs(request_parameters: Mapping[str, Any]) -> Any:
+    if not isinstance(request_parameters, Mapping):
+        return request_parameters
+    return {k: v for k, v in request_parameters.items() if k not in _INPUT_KEYS}
+
+
 class _RequestAttributesExtractor:
     __slots__ = (
         "_openai",
@@ -92,12 +101,18 @@ class _RequestAttributesExtractor:
             if isinstance(model := request_parameters.get("model"), str) and model:
                 yield SpanAttributes.LLM_MODEL_NAME, model
             try:
-                yield SpanAttributes.LLM_INVOCATION_PARAMETERS, safe_json_dumps(request_parameters)
+                yield (
+                    SpanAttributes.LLM_INVOCATION_PARAMETERS,
+                    safe_json_dumps(_invocation_params_without_inputs(request_parameters)),
+                )
             except Exception:
                 logger.exception("Failed to serialize request options")
         else:
             try:
-                yield SpanAttributes.LLM_INVOCATION_PARAMETERS, safe_json_dumps(request_parameters)
+                yield (
+                    SpanAttributes.LLM_INVOCATION_PARAMETERS,
+                    safe_json_dumps(_invocation_params_without_inputs(request_parameters)),
+                )
             except Exception:
                 logger.exception("Failed to serialize request options")
 
