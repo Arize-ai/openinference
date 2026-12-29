@@ -1,5 +1,6 @@
 import asyncio
-from typing import Any, AsyncGenerator, Awaitable, Callable, Sequence
+import gc
+from typing import Any, AsyncGenerator, Awaitable, Callable, Optional, Sequence
 
 import pytest
 from autogen_agentchat.agents import AssistantAgent, BaseChatAgent
@@ -14,6 +15,11 @@ from autogen_ext.models.replay import ReplayChatCompletionClient
 from openai.types.chat import ChatCompletionChunk
 from opentelemetry import trace as trace_api
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+from openinference.instrumentation.autogen_agentchat._wrappers import (
+    _BaseGroupChatRunStreamWrapper,
+    _SpanStream,
+)
 
 _MESSAGES = [TextMessage(content="hello", source="user")]
 
@@ -121,22 +127,22 @@ def _current_span_id() -> int:
 
 
 @pytest.fixture(params=list(_STREAMS))
-def stream(request: pytest.FixtureRequest) -> AsyncGenerator[Any, None]:
-    return _STREAMS[request.param]()
+def open_stream(request: pytest.FixtureRequest) -> Callable[[], AsyncGenerator[Any, None]]:
+    return _STREAMS[request.param]
 
 
 @pytest.mark.parametrize("reader", list(_READERS))
 async def test_work_after_a_stream_is_not_traced_under_it(
     reader: str,
-    stream: AsyncGenerator[Any, None],
+    open_stream: Callable[[], AsyncGenerator[Any, None]],
     tracer_provider: trace_api.TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     tracer = tracer_provider.get_tracer(__name__)
-    await _READERS[reader](stream)
+    await _READERS[reader](open_stream())
     tracer.start_span("right after").end()
-    del stream
+    gc.collect()
     await asyncio.sleep(0.05)
     tracer.start_span("later").end()
 
@@ -144,15 +150,17 @@ async def test_work_after_a_stream_is_not_traced_under_it(
     assert spans["right after"].parent is None
     assert spans["later"].parent is None
     assert "Failed to detach context" not in caplog.text
+    roots = [name for name, span in spans.items() if span.parent is None]
+    assert len(roots) == 3, "the stream's own span never ended"
 
 
 async def test_reader_sees_the_span_it_opened_itself(
-    stream: AsyncGenerator[Any, None],
+    open_stream: Callable[[], AsyncGenerator[Any, None]],
     tracer_provider: trace_api.TracerProvider,
 ) -> None:
     with tracer_provider.get_tracer(__name__).start_as_current_span("request") as request_span:
         request_id = request_span.get_span_context().span_id
-        async for _ in stream:
+        async for _ in open_stream():
             assert _current_span_id() == request_id
         assert _current_span_id() == request_id
 
@@ -194,4 +202,46 @@ async def test_model_failure_is_still_recorded_on_the_agent_span(
 
     spans = {span.name: span for span in in_memory_span_exporter.get_finished_spans()}
     assert [event.name for event in spans["a.on_messages_stream"].events] == ["exception"]
+    assert _current_span_id() == trace_api.INVALID_SPAN_ID
+
+
+class _ClosableSource:
+    def __init__(self) -> None:
+        self.closed_under: Optional[int] = None
+
+    async def items(self) -> AsyncGenerator[int, None]:
+        try:
+            yield 1
+            yield 2
+        finally:
+            self.closed_under = _current_span_id()
+
+
+async def test_leaving_the_block_closes_the_source_under_the_span_and_ends_it(
+    tracer_provider: trace_api.TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    source = _ClosableSource()
+    span = tracer_provider.get_tracer(__name__).start_span("source")
+    async with _SpanStream(span, source.items) as items:
+        async for _ in items:
+            break
+        assert source.closed_under is None
+    assert source.closed_under == span.get_span_context().span_id
+    assert [s.name for s in in_memory_span_exporter.get_finished_spans()] == ["source"]
+
+
+async def test_run_stream_failing_at_the_call_still_ends_its_span(
+    tracer_provider: trace_api.TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    def run_stream(task: str) -> AsyncGenerator[Any, None]:
+        raise RuntimeError("no team")
+
+    wrapper = _BaseGroupChatRunStreamWrapper(tracer=tracer_provider.get_tracer(__name__))
+    with pytest.raises(RuntimeError, match="no team"):
+        await _read_all(wrapper(run_stream, object(), (), {"task": "go"}))  # type: ignore[arg-type]
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    assert [event.name for event in span.events] == ["exception"]
     assert _current_span_id() == trace_api.INVALID_SPAN_ID

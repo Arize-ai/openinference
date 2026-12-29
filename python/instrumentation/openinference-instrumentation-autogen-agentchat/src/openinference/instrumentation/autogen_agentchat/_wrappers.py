@@ -73,9 +73,12 @@ class _SpanStream(Generic[_Item]):
     the ``async with`` block closes AutoGen's generator and ends the span.
     """
 
-    def __init__(self, span: trace_api.Span, source: AsyncGenerator[_Item, None]) -> None:
+    def __init__(
+        self, span: trace_api.Span, open_source: Callable[[], AsyncGenerator[_Item, None]]
+    ) -> None:
         self._span = span
-        self._source = source
+        self._open_source = open_source
+        self._source: Optional[AsyncGenerator[_Item, None]] = None
         self._source_context = trace_api.set_span_in_context(span)
 
     @contextmanager
@@ -93,6 +96,8 @@ class _SpanStream(Generic[_Item]):
 
     async def __anext__(self) -> _Item:
         with self._source_is_running():
+            if self._source is None:
+                self._source = self._open_source()
             return await self._source.__anext__()
 
     async def __aenter__(self) -> "_SpanStream[_Item]":
@@ -105,8 +110,9 @@ class _SpanStream(Generic[_Item]):
         traceback: Optional[TracebackType],
     ) -> None:
         try:
-            with self._source_is_running():
-                await self._source.aclose()
+            if self._source is not None:
+                with self._source_is_running():
+                    await self._source.aclose()
         finally:
             self._span.end()
 
@@ -262,7 +268,7 @@ class _AssistantAgentOnMessagesStreamWrapper(_WithTracer):
                 attributes=attributes,
             )
             span.set_status(trace_api.StatusCode.OK)
-            async with _SpanStream(span, generator) as events:
+            async with _SpanStream(span, lambda: generator) as events:
                 try:
                     async for event in events:
                         yield event
@@ -308,7 +314,7 @@ class _BaseChatAgentOnMessagesStreamWrapper(_WithTracer):
                 attributes=attributes,
             )
             span.set_status(trace_api.StatusCode.OK)
-            async with _SpanStream(span, generator) as events:
+            async with _SpanStream(span, lambda: generator) as events:
                 try:
                     async for event in events:
                         yield event
@@ -353,7 +359,7 @@ class _BaseGroupChatRunStreamWrapper(_WithTracer):
             record_exception=False,
             set_status_on_exception=False,
         )
-        async with _SpanStream(span, wrapped(*args, **kwargs)) as stream:
+        async with _SpanStream(span, lambda: wrapped(*args, **kwargs)) as stream:
             group_chat = instance
             team_id = getattr(group_chat, "_team_id", None)
             participant_names = getattr(group_chat, "_participant_names", None)
@@ -606,7 +612,7 @@ class _BaseOpenAIChatCompletionClientCreateStreamWrapper(_WithTracer):
             record_exception=False,
             set_status_on_exception=False,
         )
-        async with _SpanStream(span, wrapped(*args, **valid_kwargs)) as stream:
+        async with _SpanStream(span, lambda: wrapped(*args, **valid_kwargs)) as stream:
             try:
                 async for res in stream:
                     if isinstance(res, CreateResult):
