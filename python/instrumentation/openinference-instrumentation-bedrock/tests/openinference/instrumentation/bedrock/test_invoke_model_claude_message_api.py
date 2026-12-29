@@ -1,9 +1,10 @@
+import asyncio
 import base64
 import io
 import json
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple, cast
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import aioboto3
 import boto3
@@ -16,7 +17,10 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import Tracer
 
 from openinference.instrumentation import REDACTED_VALUE, OITracer, TraceConfig
-from openinference.instrumentation.bedrock import _model_invocation_wrapper
+from openinference.instrumentation.bedrock import (
+    _async_model_invocation_wrapper,
+    _model_invocation_wrapper,
+)
 from openinference.instrumentation.bedrock._wrappers import _InvokeModelWithResponseStream
 from openinference.instrumentation.bedrock.utils.anthropic._attributes import (
     get_llm_input_attributes,
@@ -31,9 +35,17 @@ _CASSETTES_DIR = Path(__file__).resolve().parent / "cassettes"
 
 _SECRET = "SECRET-SYSTEM"
 _CLAUDE_MODEL_ID = "anthropic.claude-3-haiku-20240307-v1:0"
+_APP_PROFILE_ARN = (
+    "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/a1b2c3d4e5f6"
+)
 
 
-@pytest.mark.parametrize("stream", [False, True], ids=["invoke_model", "stream"])
+@pytest.mark.parametrize("model_id", [_CLAUDE_MODEL_ID, _APP_PROFILE_ARN], ids=["id", "arn"])
+@pytest.mark.parametrize(
+    "stream, is_async",
+    [(False, False), (False, True), (True, False)],
+    ids=["invoke_model", "async_invoke_model", "stream"],
+)
 @pytest.mark.parametrize(
     "system",
     [_SECRET, [{"type": "text", "text": _SECRET}]],
@@ -44,8 +56,17 @@ def test_hide_inputs_redacts_system_prompt(
     in_memory_span_exporter: InMemorySpanExporter,
     system: Any,
     stream: bool,
+    is_async: bool,
+    model_id: str,
 ) -> None:
-    _invoke_with_system(tracer_provider, TraceConfig(hide_inputs=True), system, stream)
+    _invoke_with_system(
+        tracer_provider,
+        TraceConfig(hide_inputs=True),
+        system,
+        stream,
+        model_id=model_id,
+        is_async=is_async,
+    )
 
     (span,) = in_memory_span_exporter.get_finished_spans()
     assert span.status.is_ok
@@ -57,7 +78,12 @@ def test_hide_inputs_redacts_system_prompt(
     assert not attributes
 
 
-@pytest.mark.parametrize("stream", [False, True], ids=["invoke_model", "stream"])
+@pytest.mark.parametrize("model_id", [_CLAUDE_MODEL_ID, _APP_PROFILE_ARN], ids=["id", "arn"])
+@pytest.mark.parametrize(
+    "stream, is_async",
+    [(False, False), (False, True), (True, False)],
+    ids=["invoke_model", "async_invoke_model", "stream"],
+)
 @pytest.mark.parametrize(
     "system, texts",
     [
@@ -75,8 +101,12 @@ def test_system_prompt_is_first_input_message(
     system: Any,
     texts: list[str],
     stream: bool,
+    is_async: bool,
+    model_id: str,
 ) -> None:
-    _invoke_with_system(tracer_provider, TraceConfig(), system, stream)
+    _invoke_with_system(
+        tracer_provider, TraceConfig(), system, stream, model_id=model_id, is_async=is_async
+    )
 
     (span,) = in_memory_span_exporter.get_finished_spans()
     assert span.status.is_ok
@@ -156,12 +186,14 @@ def _invoke_with_system(
     system: Any,
     stream: bool,
     usage: Optional[Dict[str, Any]] = None,
+    model_id: str = _CLAUDE_MODEL_ID,
+    is_async: bool = False,
 ) -> None:
     if usage is None:
         usage = {"input_tokens": 5, "output_tokens": 1}
     tracer = cast(Tracer, OITracer(tracer_provider.get_tracer(__name__), config=config))
     kwargs = {
-        "modelId": _CLAUDE_MODEL_ID,
+        "modelId": model_id,
         "body": json.dumps(
             {
                 "anthropic_version": "bedrock-2023-05-31",
@@ -226,6 +258,12 @@ def _invoke_with_system(
             }
         ).encode()
         client = MagicMock()
+        if is_async:
+            body = MagicMock(read=AsyncMock(return_value=payload))
+            client._unwrapped_invoke_model = AsyncMock(return_value={"body": body})
+            response = asyncio.run(_async_model_invocation_wrapper(tracer)(client)(**kwargs))
+            asyncio.run(response["body"].read())
+            return
         client._unwrapped_invoke_model.return_value = {
             "body": StreamingBody(io.BytesIO(payload), len(payload))
         }

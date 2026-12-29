@@ -437,6 +437,7 @@ def _model_invocation_wrapper(tracer: Tracer) -> Callable[[InstrumentedClient], 
                         model_id = str(kwargs.get("modelId"))
                         is_claude_message_api = (
                             _extract_invoke_model_attributes.is_claude_message_api(model_id)
+                            or "anthropic_version" in request_body
                         )
                         if is_claude_message_api:
                             anthropic_attributes.set_input_attributes(span, request_body, model_id)
@@ -507,6 +508,7 @@ def _async_model_invocation_wrapper(
                         model_id = str(kwargs.get("modelId"))
                         is_claude_message_api = (
                             _extract_invoke_model_attributes.is_claude_message_api(model_id)
+                            or "anthropic_version" in request_body
                         )
                         if is_claude_message_api:
                             anthropic_attributes.set_input_attributes(span, request_body, model_id)
