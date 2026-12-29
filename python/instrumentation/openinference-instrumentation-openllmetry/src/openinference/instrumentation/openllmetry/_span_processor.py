@@ -6,10 +6,13 @@ into OpenInference semantic conventions for Phoenix observability.
 """
 
 import json
+import threading
+import weakref
 from collections import defaultdict
-from typing import Any, Dict, List, Optional, Tuple, cast
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple, cast
 
-from opentelemetry.sdk.trace import SpanProcessor
+from opentelemetry.context import Context
+from opentelemetry.sdk.trace import Span, SpanProcessor
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
 )
@@ -23,6 +26,8 @@ import openinference.instrumentation as oi
 # Import OpenInference constants
 import openinference.semconv.trace as sc
 from openinference.instrumentation import (
+    TraceConfig,
+    get_current_trace_config,
     get_input_attributes,
     get_llm_attributes,
     get_output_attributes,
@@ -70,6 +75,75 @@ _TOOL_KEY_CANDIDATES = [
 ]
 
 _RETRIEVAL_OPERATION_NAMES = frozenset({"retrieval", "vector_db_retrieve"})
+
+# Raw OpenLLMetry / OTel GenAI attribute keys carrying content or configuration that
+# must be stripped when the active TraceConfig hides the corresponding side of the span.
+_RAW_INPUT_CONTENT: FrozenSet[str] = frozenset(
+    {
+        _GEN_AI_INPUT_MESSAGES,
+        "gen_ai.system_instructions",
+        "gen_ai.prompt",
+        "gen_ai.tool.call.arguments",
+        "gen_ai.retrieval.query.text",
+        SpanAttributes.TRACELOOP_ENTITY_INPUT,
+        "gen_ai.task.input",
+        "mcp.request.argument",
+    }
+)
+_RAW_INPUT_PREFIXES: Tuple[str, ...] = ("gen_ai.prompt.",)
+
+_RAW_OUTPUT_CONTENT: FrozenSet[str] = frozenset(
+    {
+        _GEN_AI_OUTPUT_MESSAGES,
+        "gen_ai.completion",
+        "gen_ai.tool.call.result",
+        "gen_ai.retrieval.documents",
+        SpanAttributes.TRACELOOP_ENTITY_OUTPUT,
+        "gen_ai.task.output",
+        "llm.content.completion.chunk",
+        "mcp.response.value",
+    }
+)
+_RAW_OUTPUT_PREFIXES: Tuple[str, ...] = ("gen_ai.completion.",)
+
+_RAW_RETRIEVAL_DOCUMENT_KEYS: FrozenSet[str] = frozenset(
+    {
+        "gen_ai.retrieval.documents",
+        SpanAttributes.TRACELOOP_ENTITY_OUTPUT,
+        "gen_ai.task.output",
+    }
+)
+
+_RAW_TOOL_KEYS: FrozenSet[str] = frozenset(
+    {
+        _GEN_AI_TOOL_DEFINITIONS,
+        SpanAttributes.LLM_REQUEST_FUNCTIONS,
+        "llm.request.tools",
+    }
+)
+_RAW_TOOL_PREFIXES: Tuple[str, ...] = ("llm.request.functions.", "llm.request.tools.")
+
+_RAW_INVOCATION_PARAMETER_KEYS: FrozenSet[str] = frozenset(
+    {
+        *_INVOCATION_PARAMETER_KEYS,
+        "gen_ai.request.top_k",
+        "gen_ai.request.stop_sequences",
+        "gen_ai.request.frequency_penalty",
+        "gen_ai.request.presence_penalty",
+        "gen_ai.request.seed",
+    }
+)
+
+_INPUT_EVENTS: FrozenSet[str] = frozenset(
+    {
+        "gen_ai.system.message",
+        "gen_ai.user.message",
+        "gen_ai.assistant.message",
+        "gen_ai.tool.message",
+    }
+)
+_OUTPUT_EVENTS: FrozenSet[str] = frozenset({"gen_ai.choice"})
+_OPENLLMETRY_ATTR_PREFIXES: Tuple[str, ...] = ("gen_ai.", "llm.", "traceloop.", "mcp.")
 
 _MISSING: Any = object()
 
@@ -438,6 +512,194 @@ class OpenInferenceSpanProcessor(SpanProcessor):
     SpanProcessor that converts OpenLLMetry spans to OpenInference attributes.
     """
 
+    def __init__(self, config: Optional[TraceConfig] = None) -> None:
+        """
+        Initialize the processor.
+
+        Args:
+            config: Controls which inputs, outputs, tools, and retrieval documents are
+                masked or redacted on exported spans. Defaults to a ``TraceConfig`` built
+                from the ``OPENINFERENCE_HIDE_*`` environment variables.
+        """
+        super().__init__()
+        self._config = config or TraceConfig()
+        # Configs resolved from an active using_trace_config at span start, keyed by
+        # (trace_id, span_id). Only spans started under an override get an entry.
+        self._span_configs: Dict[Tuple[int, int], TraceConfig] = {}
+        self._span_finalizers: Dict[Tuple[int, int], weakref.finalize] = {}
+        self._span_configs_lock = threading.RLock()
+
+    @staticmethod
+    def _span_key(span: Any) -> Optional[Tuple[int, int]]:
+        get_ctx = getattr(span, "get_span_context", None)
+        if not callable(get_ctx):
+            return None
+        span_context = get_ctx()
+        if span_context is None:
+            return None
+        trace_id = getattr(span_context, "trace_id", None)
+        span_id = getattr(span_context, "span_id", None)
+        if trace_id is None or span_id is None:
+            return None
+        return (int(trace_id), int(span_id))
+
+    def _discard_span_config(self, span_key: Tuple[int, int]) -> None:
+        with self._span_configs_lock:
+            self._span_configs.pop(span_key, None)
+            self._span_finalizers.pop(span_key, None)
+
+    def _pop_span_config(self, span: Any) -> TraceConfig:
+        span_key = self._span_key(span)
+        if span_key is None:
+            return self._config
+        with self._span_configs_lock:
+            finalizer = self._span_finalizers.pop(span_key, None)
+            if finalizer is not None:
+                finalizer.detach()
+            return self._span_configs.pop(span_key, self._config)
+
+    def on_start(self, span: Span, parent_context: Optional[Context] = None) -> None:
+        """Capture any active ``using_trace_config`` override for this span's lifetime."""
+        config = get_current_trace_config(self._config)
+        if config is self._config:
+            return
+        span_key = self._span_key(span)
+        if span_key is None:
+            return
+        with self._span_configs_lock:
+            previous_finalizer = self._span_finalizers.pop(span_key, None)
+            if previous_finalizer is not None:
+                previous_finalizer.detach()
+            self._span_configs[span_key] = config
+            try:
+                finalizer = weakref.finalize(span, self._discard_span_config, span_key)
+                finalizer.atexit = False
+                self._span_finalizers[span_key] = finalizer
+            except TypeError:
+                pass
+
+    def shutdown(self) -> None:
+        with self._span_configs_lock:
+            for finalizer in self._span_finalizers.values():
+                finalizer.detach()
+            self._span_finalizers.clear()
+            self._span_configs.clear()
+
+    @staticmethod
+    def _mask_attributes(config: TraceConfig, attrs: Dict[str, Any]) -> Dict[str, Any]:
+        """Apply ``TraceConfig`` to OpenInference attributes; ``None`` values are dropped."""
+        masked: Dict[str, Any] = {}
+        for key, value in attrs.items():
+            if key == sc.SpanAttributes.TOOL_PARAMETERS and config.hide_inputs:
+                # _map_generic_span places runtime tool argument values in tool.parameters.
+                continue
+            masked_value = config.mask(key, value)
+            if masked_value is not None:
+                masked[key] = masked_value
+        return masked
+
+    @staticmethod
+    def _hidden_sides(config: TraceConfig) -> Tuple[bool, bool]:
+        """Return whether ``config`` hides any input content or any output content."""
+        return (
+            bool(
+                config.hide_inputs
+                or config.hide_input_messages
+                or config.hide_input_text
+                or config.hide_input_images
+                or config.hide_prompts
+            ),
+            bool(
+                config.hide_outputs
+                or config.hide_output_messages
+                or config.hide_output_text
+                or config.hide_choices
+            ),
+        )
+
+    @staticmethod
+    def _without_hidden_content(config: TraceConfig, attrs: Dict[str, Any]) -> Dict[str, Any]:
+        """Drop raw OpenLLMetry / GenAI attributes hidden by ``config``."""
+        hide_input, hide_output = OpenInferenceSpanProcessor._hidden_sides(config)
+        hide_tools = bool(config.hide_inputs or config.hide_llm_tools)
+        hide_invocation_params = bool(config.hide_llm_invocation_parameters)
+        hide_retrieval_docs = bool(config.hide_retrieval_documents or config.hide_outputs)
+        if not (
+            hide_input or hide_output or hide_tools or hide_invocation_params or hide_retrieval_docs
+        ):
+            return attrs
+
+        hidden_exact: set[str] = set()
+        hidden_prefixes: List[str] = []
+        if hide_input:
+            hidden_exact.update(_RAW_INPUT_CONTENT)
+            hidden_prefixes.extend(_RAW_INPUT_PREFIXES)
+        if hide_output:
+            hidden_exact.update(_RAW_OUTPUT_CONTENT)
+            hidden_prefixes.extend(_RAW_OUTPUT_PREFIXES)
+        if hide_retrieval_docs:
+            hidden_exact.add("gen_ai.retrieval.documents")
+            operation_name = str(attrs.get("gen_ai.operation.name", "")).lower()
+            if operation_name in _RETRIEVAL_OPERATION_NAMES:
+                hidden_exact.update(_RAW_RETRIEVAL_DOCUMENT_KEYS)
+        if hide_tools:
+            hidden_exact.update(_RAW_TOOL_KEYS)
+            hidden_prefixes.extend(_RAW_TOOL_PREFIXES)
+        if hide_invocation_params:
+            hidden_exact.update(_RAW_INVOCATION_PARAMETER_KEYS)
+
+        prefixes = tuple(hidden_prefixes)
+        return {
+            key: value
+            for key, value in attrs.items()
+            if key not in hidden_exact and (not prefixes or not key.startswith(prefixes))
+        }
+
+    @staticmethod
+    def _strip_hidden_events(config: TraceConfig, span: Any) -> None:
+        """Drop ``gen_ai.*`` events whose content is hidden by ``config``."""
+        hide_input, hide_output = OpenInferenceSpanProcessor._hidden_sides(config)
+        hide_tools = bool(config.hide_inputs or config.hide_llm_tools)
+        if not (hide_input or hide_output or hide_tools):
+            return
+        events = getattr(span, "_events", None)
+        if not events:
+            return
+
+        def _is_hidden(event: Any) -> bool:
+            name = getattr(event, "name", "")
+            if name == "exception":
+                return False
+            keys = set(getattr(event, "attributes", None) or {})
+            if hide_input and (
+                name in _INPUT_EVENTS
+                or bool(keys & _RAW_INPUT_CONTENT)
+                or any(k.startswith(_RAW_INPUT_PREFIXES) for k in keys)
+            ):
+                return True
+            if hide_output and (
+                name in _OUTPUT_EVENTS
+                or bool(keys & _RAW_OUTPUT_CONTENT)
+                or any(k.startswith(_RAW_OUTPUT_PREFIXES) for k in keys)
+            ):
+                return True
+            if hide_tools and (
+                bool(keys & _RAW_TOOL_KEYS) or any(k.startswith(_RAW_TOOL_PREFIXES) for k in keys)
+            ):
+                return True
+            return False
+
+        filtered = [event for event in events if not _is_hidden(event)]
+        if len(filtered) != len(events):
+            span._events = filtered
+
+    @staticmethod
+    def _is_openllmetry_span(attrs: Dict[str, Any], span: Any) -> bool:
+        if any(key.startswith(_OPENLLMETRY_ATTR_PREFIXES) for key in attrs):
+            return True
+        events = getattr(span, "_events", None) or getattr(span, "events", None) or ()
+        return any(str(getattr(event, "name", "")).startswith("gen_ai.") for event in events)
+
     @staticmethod
     def _write_attributes(span: Any, new_attrs: Dict[str, Any]) -> None:
         """Write the converted attributes back onto the readable span.
@@ -470,12 +732,14 @@ class OpenInferenceSpanProcessor(SpanProcessor):
         span._status = Status(StatusCode.OK)
 
     def on_end(self, span: Any) -> None:
+        config = self._pop_span_config(span)
         attrs: Dict[str, Any] = dict(getattr(span, "_attributes", None) or {})
 
         kind = attrs.get(SpanAttributes.TRACELOOP_SPAN_KIND)
         if kind and kind.lower() != "llm":
             generic = _map_generic_span(attrs, span_name=getattr(span, "name", None))
-            self._write_attributes(span, generic)
+            self._write_attributes(span, self._mask_attributes(config, generic))
+            self._strip_hidden_events(config, span)
             self._set_ok_status_if_unset(span)
             return
 
@@ -487,6 +751,11 @@ class OpenInferenceSpanProcessor(SpanProcessor):
 
         # Skip if no LLM prompt data in either format
         if not has_json_messages and not has_legacy_attributes:
+            if self._is_openllmetry_span(attrs, span):
+                filtered = self._without_hidden_content(config, attrs)
+                if len(filtered) != len(attrs):
+                    self._write_attributes(span, filtered)
+                self._strip_hidden_events(config, span)
             if "gen_ai.operation.name" in attrs or SpanAttributes.LLM_REQUEST_TYPE in attrs:
                 self._set_ok_status_if_unset(span)
             return
@@ -534,44 +803,61 @@ class OpenInferenceSpanProcessor(SpanProcessor):
             invocation_params.setdefault("model", attrs[GenAIAttributes.GEN_AI_REQUEST_MODEL])
         # Tools
         tool_key = next((k for k in _TOOL_KEY_CANDIDATES if k in attrs), None)
+        tool_attrs: Dict[str, Any] = {}
         oi_tools: List[oi.Tool] = []
         if tool_key:
-            oi_tools = _handle_tool_list(attrs[tool_key], attrs)
+            oi_tools = _handle_tool_list(attrs[tool_key], tool_attrs)
 
-        # Build bodies for OpenInference
-        request_body = {
-            "messages": [{"role": m.get("role"), "content": m.get("content", "")} for m in inputs],
-            "model": attrs.get(GenAIAttributes.GEN_AI_REQUEST_MODEL),
-            "max_tokens": invocation_params.get("max_tokens"),
-            "temperature": invocation_params.get("temperature"),
-            "top_p": invocation_params.get("top_p"),
-            "tools": json.loads(attrs[tool_key]) if tool_key else None,
-        }
+        # Build bodies for OpenInference, omitting fields hidden by narrower TraceConfig
+        # flags so hidden messages, tools, or invocation parameters cannot leak through
+        # input.value / output.value.
+        hide_input_msgs = bool(
+            config.hide_input_messages
+            or config.hide_input_text
+            or config.hide_input_images
+            or config.hide_prompts
+        )
+        hide_output_msgs = bool(
+            config.hide_output_messages or config.hide_output_text or config.hide_choices
+        )
+        request_body: Dict[str, Any] = {}
+        if not hide_input_msgs:
+            request_body["messages"] = [
+                {"role": m.get("role"), "content": m.get("content", "")} for m in inputs
+            ]
+        request_body["model"] = attrs.get(GenAIAttributes.GEN_AI_REQUEST_MODEL)
+        if not config.hide_llm_invocation_parameters:
+            request_body["max_tokens"] = invocation_params.get("max_tokens")
+            request_body["temperature"] = invocation_params.get("temperature")
+            request_body["top_p"] = invocation_params.get("top_p")
+        if not (config.hide_inputs or config.hide_llm_tools):
+            request_body["tools"] = json.loads(attrs[tool_key]) if tool_key else None
+
         assistant_text = outputs[0].get("content", "") if outputs else ""
         finish_reason = output_finish_reasons[0] if output_finish_reasons else "stop"
         if finish_reason is None:
             response_finish_reasons = attrs.get(GenAIAttributes.GEN_AI_RESPONSE_FINISH_REASONS)
             finish_reason = response_finish_reasons[0] if response_finish_reasons else "stop"
-        response_body = {
-            "id": attrs.get("gen_ai.response.id"),
-            "choices": [
-                {
-                    "index": 0,
-                    "finish_reason": finish_reason,
-                    "message": {
-                        "role": outputs[0].get("role", "assistant") if outputs else "assistant",
-                        "content": assistant_text,
-                        "annotations": [],
-                    },
-                }
-            ],
-            "model": attrs.get(GenAIAttributes.GEN_AI_RESPONSE_MODEL)
-            or attrs.get(GenAIAttributes.GEN_AI_REQUEST_MODEL),
-            "usage": {
-                "prompt_tokens": prompt_toks,
-                "completion_tokens": comp_toks,
-                "total_tokens": total_toks,
-            },
+        choice: Dict[str, Any] = {
+            "index": 0,
+            "finish_reason": finish_reason,
+        }
+        if not hide_output_msgs:
+            choice["message"] = {
+                "role": outputs[0].get("role", "assistant") if outputs else "assistant",
+                "content": assistant_text,
+                "annotations": [],
+            }
+        response_body: Dict[str, Any] = {"id": attrs.get("gen_ai.response.id")}
+        if not config.hide_choices:
+            response_body["choices"] = [choice]
+        response_body["model"] = attrs.get(GenAIAttributes.GEN_AI_RESPONSE_MODEL) or attrs.get(
+            GenAIAttributes.GEN_AI_REQUEST_MODEL
+        )
+        response_body["usage"] = {
+            "prompt_tokens": prompt_toks,
+            "completion_tokens": comp_toks,
+            "total_tokens": total_toks,
         }
 
         provider_val, system_val = _extract_llm_provider_and_system(attrs)
@@ -585,6 +871,7 @@ class OpenInferenceSpanProcessor(SpanProcessor):
 
         # Assemble OpenInference attributes
         oi_attrs = {
+            **tool_attrs,
             sc.SpanAttributes.OPENINFERENCE_SPAN_KIND: span_val,
             sc.SpanAttributes.LLM_FINISH_REASON: finish_reason,
             **get_llm_attributes(
@@ -607,6 +894,10 @@ class OpenInferenceSpanProcessor(SpanProcessor):
                 reasoning_toks
             )
 
-        attrs.update(oi_attrs)
-        self._write_attributes(span, attrs)
+        merged = {
+            **self._without_hidden_content(config, attrs),
+            **self._mask_attributes(config, oi_attrs),
+        }
+        self._write_attributes(span, merged)
+        self._strip_hidden_events(config, span)
         self._set_ok_status_if_unset(span)
