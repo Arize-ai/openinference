@@ -5,7 +5,12 @@ import { context, trace } from "@opentelemetry/api";
 import { isAttributeValue } from "@opentelemetry/core";
 
 import type { OITracer } from "@arizeai/openinference-core";
-import { assertUnreachable, safelyJSONStringify } from "@arizeai/openinference-core";
+import {
+  assertUnreachable,
+  isObjectWithStringKeys,
+  isString,
+  safelyJSONStringify,
+} from "@arizeai/openinference-core";
 import { SemanticConventions } from "@arizeai/openinference-semantic-conventions";
 import { OpenInferenceSpanKind } from "@arizeai/openinference-semantic-conventions";
 
@@ -30,7 +35,7 @@ import type { InvocationType } from "./attributes/types";
 import type { AgentChunkSpan } from "./collector/agentChunkSpan";
 import { AgentTraceNode } from "./collector/agentTraceNode";
 import type { GuardrailTraceMetadata, StringKeyedObject } from "./types";
-import { getObjectDataFromUnknown } from "./utils/jsonUtils";
+import { getObjectDataFromUnknown, parseSanitizedJson } from "./utils/jsonUtils";
 import { isArrayOfObjectWithStringKeys } from "./utils/typeUtils";
 
 const isInvocationType = (value: unknown): value is InvocationType =>
@@ -42,6 +47,24 @@ const isInvocationType = (value: unknown): value is InvocationType =>
 function getAgentCollaboratorSpanName(data: StringKeyedObject): string {
   const collaboratorName = getStringAttributeValueFromUnknown(data.agentCollaboratorName);
   return collaboratorName ? `agent_collaborator[${collaboratorName}]` : "agent_collaborator";
+}
+
+/**
+ * Splits the `metadata` attribute, a JSON string, from the other attributes that an attribute
+ * extractor returns, so that it is merged into the span's metadata instead of being overwritten.
+ * @param attributes - The attributes returned by an attribute extractor
+ * @returns The other attributes, and the parsed metadata (empty when there is none)
+ */
+function splitMetadataAttribute(attributes: Attributes): {
+  attributes: Attributes;
+  metadata: StringKeyedObject;
+} {
+  const { [SemanticConventions.METADATA]: metadataValue, ...otherAttributes } = attributes;
+  const metadata = isString(metadataValue) ? parseSanitizedJson(metadataValue) : undefined;
+  return {
+    attributes: otherAttributes,
+    metadata: isObjectWithStringKeys(metadata) ? metadata : {},
+  };
 }
 
 /**
@@ -174,20 +197,27 @@ export class SpanCreator {
         name = spanNameAndKind.name;
         attributes[SemanticConventions.OPENINFERENCE_SPAN_KIND] = spanNameAndKind.spanKind;
 
+        // The invocation input and observation extractors return their own metadata, which is
+        // merged with the trace metadata below rather than overwritten by it
+        const invocation = splitMetadataAttribute(invocationAttributes);
+        const observation = splitMetadataAttribute(observationAttributes);
+
         // Merge attributes from all chunks
         attributes = {
           ...attributes,
           ...modelInvocationAttributes,
           ...outputAttributes,
-          ...observationAttributes,
+          ...observation.attributes,
           ...failureTraceAttributes,
-          ...invocationAttributes,
+          ...invocation.attributes,
         };
 
         metadata = {
           ...metadata,
+          ...invocation.metadata,
           ...outputMetadata,
           ...observationMetadata,
+          ...observation.metadata,
           ...failureTraceMetadata,
           ...rationaleMetadata,
           ...guardrailTraceMetadata,
