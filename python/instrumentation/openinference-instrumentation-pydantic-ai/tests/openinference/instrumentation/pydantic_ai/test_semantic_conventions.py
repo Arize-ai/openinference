@@ -258,6 +258,57 @@ def test_token_count_details_suppressed_on_agent_spans() -> None:
     assert SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING not in attributes
 
 
+@pytest.mark.parametrize("cost", [0.00125, 0, 2])
+def test_operation_cost_mapped_to_llm_cost_total(cost: float) -> None:
+    """pydantic-ai records a model request's price as operation.cost on the chat span."""
+    gen_ai_attrs: Dict[str, Any] = {
+        GEN_AI_OPERATION_NAME: GenAiOperationNameValues.CHAT.value,
+        GEN_AI_USAGE_INPUT_TOKENS: 100,
+        GEN_AI_USAGE_OUTPUT_TOKENS: 50,
+        "operation.cost": cost,
+    }
+
+    attributes = dict(get_attributes(gen_ai_attrs))
+
+    assert attributes[SpanAttributes.LLM_COST_TOTAL] == cost
+    assert isinstance(attributes[SpanAttributes.LLM_COST_TOTAL], float)
+
+
+def test_llm_cost_total_absent_without_operation_cost() -> None:
+    """pydantic-ai leaves operation.cost off when it can't price the response."""
+    gen_ai_attrs: Dict[str, Any] = {
+        GEN_AI_OPERATION_NAME: GenAiOperationNameValues.CHAT.value,
+        GEN_AI_USAGE_INPUT_TOKENS: 100,
+        GEN_AI_USAGE_OUTPUT_TOKENS: 50,
+    }
+
+    assert SpanAttributes.LLM_COST_TOTAL not in dict(get_attributes(gen_ai_attrs))
+
+
+@pytest.mark.parametrize("cost", ["0.00125", True, None, [0.1]])
+def test_non_numeric_operation_cost_ignored(cost: Any) -> None:
+    gen_ai_attrs: Dict[str, Any] = {
+        GEN_AI_OPERATION_NAME: GenAiOperationNameValues.CHAT.value,
+        "operation.cost": cost,
+    }
+
+    assert SpanAttributes.LLM_COST_TOTAL not in dict(get_attributes(gen_ai_attrs))
+
+
+def test_operation_cost_suppressed_on_agent_spans() -> None:
+    """Agent spans drop token counts, so they drop cost too: the model request spans under
+    them already carry it, and summing both would double count."""
+    gen_ai_attrs: Dict[str, Any] = {
+        GEN_AI_OPERATION_NAME: GenAiOperationNameValues.INVOKE_AGENT.value,
+        GEN_AI_AGENT_NAME: "my_agent",
+        GEN_AI_USAGE_INPUT_TOKENS: 100,
+        GEN_AI_USAGE_OUTPUT_TOKENS: 50,
+        "operation.cost": 0.00125,
+    }
+
+    assert SpanAttributes.LLM_COST_TOTAL not in dict(get_attributes(gen_ai_attrs))
+
+
 def test_instrumentation_version_5_default_dotted_keys() -> None:
     """Reflects pydantic-ai's actual default instrumentation version (5, the default since
     pydantic-ai 2.0.0; confirmed via `DEFAULT_INSTRUMENTATION_VERSION = 5` in pydantic-ai's

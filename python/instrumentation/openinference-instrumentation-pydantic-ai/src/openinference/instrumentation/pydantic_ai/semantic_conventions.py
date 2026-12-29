@@ -44,6 +44,9 @@ logger.addHandler(logging.NullHandler())
 
 _GEN_AI_TOOL_CALL_ARGUMENTS = "gen_ai.tool.call.arguments"
 _GEN_AI_TOOL_CALL_RESULT = "gen_ai.tool.call.result"
+# The total cost of one model request, in USD, set by pydantic-ai on model request spans when it can
+# price the response (via genai-prices) or the provider reports a cost. Not an OTel convention.
+_OPERATION_COST = "operation.cost"
 
 # Usage keys set by pydantic-ai's `RequestUsage.opentelemetry_attributes()`. The cache counts are
 # emitted under the OTel names and again under `gen_ai.usage.details.*`; reasoning counts only
@@ -305,7 +308,8 @@ def _extract_embedding_attributes(gen_ai_attrs: Mapping[str, Any]) -> Iterator[T
 
 def _extract_common_attributes(gen_ai_attrs: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
     """Extract attributes common to all operation types."""
-    # We want to ignore token counts on non LLM spans. Pydantic adds token counts to agents
+    # We want to ignore token counts (and cost) on non LLM spans. Pydantic adds token counts to
+    # agents, and they're already counted on the model request spans below them.
     ignore_token_counts = (
         PydanticAgentName.AGENT in gen_ai_attrs
         or gen_ai_attrs.get(GEN_AI_OPERATION_NAME) in _AGENT_OPERATION_NAMES
@@ -369,6 +373,10 @@ def _extract_common_attributes(gen_ai_attrs: Mapping[str, Any]) -> Iterator[Tupl
                 if isinstance(value := gen_ai_attrs.get(gen_ai_key), int):
                     yield oi_key, value
                     break
+        cost = gen_ai_attrs.get(_OPERATION_COST)
+        # bool is an int subclass; a True/False cost is not a cost.
+        if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+            yield SpanAttributes.LLM_COST_TOTAL, float(cost)
 
     if GenAIConversationID.CONVERSATION_ID in gen_ai_attrs:
         yield SpanAttributes.SESSION_ID, gen_ai_attrs[GenAIConversationID.CONVERSATION_ID]
