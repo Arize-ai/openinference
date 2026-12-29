@@ -186,6 +186,11 @@ export class BedrockAgentInstrumentation extends InstrumentationBase<Instrumenta
           ...args: Parameters<SendMethod>
         ) {
           const command = args[0];
+          // `send(command, cb)` and `send(command, options, cb)` return void and
+          // answer through the callback, so there is no promise to trace.
+          if (args.some((arg) => typeof arg === "function")) {
+            return original.apply(this, args);
+          }
           if (command instanceof InvokeAgentCommand) {
             return instrumentationInstance._handleInvokeAgentCommand(args, command, original, this);
           }
