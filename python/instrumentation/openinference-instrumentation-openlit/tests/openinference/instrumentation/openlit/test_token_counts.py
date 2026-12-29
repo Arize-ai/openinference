@@ -15,6 +15,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from packaging.version import Version
 
+from openinference.instrumentation import REDACTED_VALUE, using_trace_config
 from openinference.instrumentation.openlit import OpenInferenceSpanProcessor
 from openinference.semconv.trace import (
     MessageAttributes,
@@ -470,3 +471,118 @@ def test_reasoning_tokens_and_both_system_keys(
     )
     assert attributes.get(SpanAttributes.LLM_SYSTEM) == OpenInferenceLLMSystemValues.OPENAI.value
     assert _token_counts(attributes) == {PROMPT: 1200, COMPLETION: 300, **expected}
+
+
+def test_openlit_real_sdk_honors_using_trace_config(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """Drive the real OpenAI SDK through openlit under using_trace_config and verify
+    that no prompt, completion, or hidden invocation parameters survive on the span."""
+    in_memory_span_exporter.clear()
+    secret_prompt = "IBAN DE89370400440532013000"
+    secret_reply = "SECRET_OPENLIT_REPLY_99"
+    body = _chat_completion()
+    body["choices"][0]["message"]["content"] = secret_reply
+    http_client = _mock_http_client(openai, body)
+
+    with using_trace_config(
+        hide_inputs=True,
+        hide_outputs=True,
+        hide_llm_invocation_parameters=True,
+    ):
+        OpenAI(api_key="sk-test", http_client=http_client).chat.completions.create(
+            model="gpt-4o-mini",
+            temperature=0.3,
+            messages=[{"role": "user", "content": secret_prompt}],
+        )
+
+    attributes = _openlit_span_attributes(in_memory_span_exporter)
+    serialized = "\n".join(str(v) for v in attributes.values())
+    assert secret_prompt not in serialized
+    assert secret_reply not in serialized
+    assert attributes[SpanAttributes.OPENINFERENCE_SPAN_KIND] == (
+        OpenInferenceSpanKindValues.LLM.value
+    )
+    assert attributes[SpanAttributes.LLM_SYSTEM] == OpenInferenceLLMSystemValues.OPENAI.value
+    assert attributes[SpanAttributes.LLM_MODEL_NAME] == "gpt-4o-mini"
+    assert attributes[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
+    assert SpanAttributes.INPUT_MIME_TYPE not in attributes
+    assert attributes[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
+    assert SpanAttributes.OUTPUT_MIME_TYPE not in attributes
+    assert SpanAttributes.LLM_INVOCATION_PARAMETERS not in attributes
+    assert not any(
+        k.startswith(
+            (
+                SpanAttributes.LLM_INPUT_MESSAGES,
+                SpanAttributes.LLM_OUTPUT_MESSAGES,
+                SpanAttributes.LLM_TOOLS,
+            )
+        )
+        for k in attributes
+    )
+    for raw_key in (
+        "gen_ai.input.messages",
+        "gen_ai.output.messages",
+        "gen_ai.system_instructions",
+        "gen_ai.request.temperature",
+        "gen_ai.request.top_p",
+    ):
+        assert raw_key not in attributes
+
+
+def test_openlit_real_sdk_narrow_text_and_anthropic_tool_args_masking(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """Verify real OpenLIT OpenAI and Anthropic calls honor narrower text-hiding flags
+    and strip raw gen_ai.tool.args emitted on tool-call responses."""
+    in_memory_span_exporter.clear()
+    secret_prompt = "IBAN DE89370400440532013000"
+    secret_reply = "SECRET_OPENLIT_TEXT_77"
+    body = _chat_completion()
+    body["choices"][0]["message"]["content"] = secret_reply
+    http_client = _mock_http_client(openai, body)
+
+    with using_trace_config(hide_input_text=True, hide_output_text=True):
+        OpenAI(api_key="sk-test", http_client=http_client).chat.completions.create(
+            model="gpt-4o-mini",
+            temperature=0.3,
+            messages=[{"role": "user", "content": secret_prompt}],
+        )
+
+    attrs = _openlit_span_attributes(in_memory_span_exporter)
+    serialized = "\n".join(str(v) for v in attrs.values())
+    assert secret_prompt not in serialized
+    assert secret_reply not in serialized
+    assert attrs[f"{INPUT_MESSAGE_0}.{MessageAttributes.MESSAGE_ROLE}"] == "user"
+    assert attrs[f"{INPUT_MESSAGE_0}.{MessageAttributes.MESSAGE_CONTENT}"] == REDACTED_VALUE
+    assert attrs[f"{OUTPUT_MESSAGE_0}.{MessageAttributes.MESSAGE_ROLE}"] == "assistant"
+    assert attrs[f"{OUTPUT_MESSAGE_0}.{MessageAttributes.MESSAGE_CONTENT}"] == REDACTED_VALUE
+    assert "messages" not in json.loads(str(attrs[SpanAttributes.INPUT_VALUE]))
+    assert "messages" not in json.loads(str(attrs[SpanAttributes.OUTPUT_VALUE]))
+
+    in_memory_span_exporter.clear()
+    secret_tool_arg = "secret-account-42"
+    tool_body = _message()
+    tool_body["content"] = [
+        {
+            "type": "tool_use",
+            "id": "toolu_99",
+            "name": "lookup_balance",
+            "input": {"account": secret_tool_arg},
+        }
+    ]
+    tool_body["stop_reason"] = "tool_use"
+    ant_client = _mock_http_client(anthropic, tool_body)
+
+    with using_trace_config(hide_outputs=True):
+        Anthropic(api_key="sk-test", http_client=ant_client).messages.create(
+            model="claude-sonnet-4-5",
+            max_tokens=100,
+            messages=[{"role": "user", "content": "Check balance"}],
+        )
+
+    ant_attrs = _openlit_span_attributes(in_memory_span_exporter)
+    assert secret_tool_arg not in "\n".join(str(v) for v in ant_attrs.values())
+    assert "gen_ai.tool.args" not in ant_attrs
+    assert "gen_ai.output.messages" not in ant_attrs
+    assert ant_attrs.get(SpanAttributes.OUTPUT_VALUE) in (None, REDACTED_VALUE)
