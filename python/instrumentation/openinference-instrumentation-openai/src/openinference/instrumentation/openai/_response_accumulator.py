@@ -208,6 +208,7 @@ class _ChatCompletionAccumulator:
                             lambda: _ValuesAccumulator(
                                 id=_StringAccumulator(),
                                 function=_ValuesAccumulator(arguments=_StringAccumulator()),
+                                custom=_ValuesAccumulator(input=_StringAccumulator()),
                             )
                         ),
                     ),

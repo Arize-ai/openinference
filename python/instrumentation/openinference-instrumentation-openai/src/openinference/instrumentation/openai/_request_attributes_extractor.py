@@ -194,6 +194,21 @@ class _RequestAttributesExtractor:
                             f"{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}",
                             arguments,
                         )
+                elif (custom := tool_call.get("custom")) and hasattr(custom, "get"):
+                    # Custom tool calls carry free-form `input` instead of JSON arguments;
+                    # record them the way the Responses API path does.
+                    if name := custom.get("name"):
+                        yield (
+                            f"{MessageAttributes.MESSAGE_TOOL_CALLS}.{index}."
+                            f"{ToolCallAttributes.TOOL_CALL_FUNCTION_NAME}",
+                            name,
+                        )
+                    if (input_data := custom.get("input")) is not None:
+                        yield (
+                            f"{MessageAttributes.MESSAGE_TOOL_CALLS}.{index}."
+                            f"{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}",
+                            safe_json_dumps({"input": input_data}),
+                        )
 
     def _get_attributes_from_message_content(
         self,
