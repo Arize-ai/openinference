@@ -143,6 +143,35 @@ describe("V1 query() wrapper", () => {
     expect(attrs[SemanticConventions.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE]).toBe(120);
   });
 
+  it.each([false, true])(
+    "should set ERROR when a success result has is_error (stop early: %s)",
+    async (stopEarly) => {
+      const mockModule = createMockModule([
+        {
+          type: "result",
+          subtype: "success",
+          is_error: true,
+          result: "API Error: 529 overloaded",
+          usage: { input_tokens: 50, output_tokens: 0 },
+          total_cost_usd: 0,
+          session_id: "sess-failed",
+        },
+      ]);
+      instrumentation.manuallyInstrument(mockModule);
+
+      for await (const _msg of mockModule.query({ prompt: "test" })) {
+        if (stopEarly) break;
+      }
+
+      const spans = exporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      expect(spans[0].status).toEqual({
+        code: SpanStatusCode.ERROR,
+        message: "Result error: the run failed",
+      });
+    },
+  );
+
   it("should handle error result messages", async () => {
     const mockModule = createMockModule([
       {
