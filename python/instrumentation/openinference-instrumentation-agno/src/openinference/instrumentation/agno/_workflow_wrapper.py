@@ -29,6 +29,13 @@ from openinference.semconv.trace import (
 )
 
 
+def _sanitize_component_name(instance: Any, default: str) -> str:
+    """Return a span-safe component name, falling back to `default` when missing or None."""
+    name = getattr(instance, "name", None)
+    raw = name if isinstance(name, str) and name else default
+    return raw.replace(" ", "_").replace("-", "_")
+
+
 def _get_input_from_args(arguments: Mapping[str, Any]) -> str:
     """Extract input message from workflow/step arguments."""
     step_input = arguments.get("step_input")
@@ -198,7 +205,7 @@ class _WorkflowWrapper:
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return wrapped(*args, **kwargs)
 
-        workflow_name = getattr(instance, "name", "Workflow").replace(" ", "_").replace("-", "_")
+        workflow_name = _sanitize_component_name(instance, "Workflow")
         # Use the actual method name for consistency
         method_name = getattr(wrapped, "__name__", "run")
         span_name = f"{workflow_name}.{method_name}"
@@ -369,7 +376,7 @@ class _WorkflowWrapper:
         if arguments.get("background"):
             return wrapped(*args, **kwargs)
 
-        workflow_name = getattr(instance, "name", "Workflow").replace(" ", "_").replace("-", "_")
+        workflow_name = _sanitize_component_name(instance, "Workflow")
         # Use the actual method name for consistency
         method_name = getattr(wrapped, "__name__", "arun")
         span_name = f"{workflow_name}.{method_name}"
@@ -597,7 +604,7 @@ class _WorkflowExecuteWrapper:
         if self._already_spanned():
             return await wrapped(*args, **kwargs)
 
-        workflow_name = getattr(instance, "name", "Workflow").replace(" ", "_").replace("-", "_")
+        workflow_name = _sanitize_component_name(instance, "Workflow")
         method_name = getattr(wrapped, "__name__", "_aexecute")
         span_name = f"{workflow_name}.{method_name}"
 
@@ -680,7 +687,7 @@ class _WorkflowExecuteWrapper:
                 yield item
             return
 
-        workflow_name = getattr(instance, "name", "Workflow").replace(" ", "_").replace("-", "_")
+        workflow_name = _sanitize_component_name(instance, "Workflow")
         method_name = getattr(wrapped, "__name__", "_aexecute_stream")
         span_name = f"{workflow_name}.{method_name}"
 
@@ -754,7 +761,7 @@ class _StepWrapper:
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return wrapped(*args, **kwargs)
 
-        step_name = getattr(instance, "name", "Step").replace(" ", "_").replace("-", "_")
+        step_name = _sanitize_component_name(instance, "Step")
         # Detect if this is execute_stream or execute by checking the wrapped method name
         method_name = getattr(wrapped, "__name__", "execute")
         span_name = f"{step_name}.{method_name}"
@@ -893,7 +900,7 @@ class _StepWrapper:
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return wrapped(*args, **kwargs)
 
-        step_name = getattr(instance, "name", "Step").replace(" ", "_").replace("-", "_")
+        step_name = _sanitize_component_name(instance, "Step")
         # Detect if this is aexecute_stream or aexecute by checking the wrapped method name
         method_name = getattr(wrapped, "__name__", "aexecute")
         span_name = f"{step_name}.{method_name}"
@@ -1056,7 +1063,7 @@ class _ParallelWrapper:
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return wrapped(*args, **kwargs)
 
-        parallel_name = getattr(instance, "name", "Parallel").replace(" ", "_").replace("-", "_")
+        parallel_name = _sanitize_component_name(instance, "Parallel")
         span_name = f"{parallel_name}.execute"
 
         # Generate unique node ID for this parallel container
@@ -1196,7 +1203,7 @@ class _ParallelWrapper:
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return wrapped(*args, **kwargs)
 
-        parallel_name = getattr(instance, "name", "Parallel").replace(" ", "_").replace("-", "_")
+        parallel_name = _sanitize_component_name(instance, "Parallel")
         span_name = f"{parallel_name}.aexecute"
 
         # Generate unique node ID for this parallel container
