@@ -1,3 +1,5 @@
+import json
+import logging
 from collections.abc import Generator
 from enum import Enum
 from inspect import signature
@@ -11,7 +13,9 @@ from opentelemetry.util.types import AttributeValue
 
 import openinference.instrumentation as oi
 from openinference.instrumentation import (
+    TraceConfig,
     get_attributes_from_context,
+    get_current_trace_config,
     infer_llm_provider_from_host,
     infer_llm_system_from_model_name,
     safe_json_dumps,
@@ -30,6 +34,9 @@ from openinference.semconv.trace import (
 
 if TYPE_CHECKING:
     from smolagents.tools import Tool  # type: ignore[import-untyped]
+
+logger = logging.getLogger(__name__)
+logger.addHandler(logging.NullHandler())
 
 
 def _flatten(mapping: Optional[Mapping[str, Any]]) -> Iterator[Tuple[str, AttributeValue]]:
@@ -51,10 +58,50 @@ def _flatten(mapping: Optional[Mapping[str, Any]]) -> Iterator[Tuple[str, Attrib
             yield key, value
 
 
+def _to_str(value: Any) -> str:
+    """
+    Like `str`, except that an in-memory smolagents `AgentType` (e.g. an `AgentImage`
+    holding a PIL image) is not stringified, because its `to_string()` saves the media to
+    a new temp file that is never deleted.
+    """
+    from smolagents.agent_types import AgentText, AgentType  # type: ignore[import-untyped]
+
+    if isinstance(value, AgentType) and not isinstance(value, AgentText):
+        if (path := getattr(value, "_path", None)) is not None:
+            return str(path)
+        return f"<{type(value).__name__}>"
+    return str(value)
+
+
+def _stringify_keys(obj: Any) -> Any:
+    if isinstance(obj, Mapping):
+        return {
+            key if isinstance(key, (str, int, float, bool)) or key is None else _to_str(key): (
+                _stringify_keys(value)
+            )
+            for key, value in obj.items()
+        }
+    if isinstance(obj, (list, tuple)):
+        return [_stringify_keys(item) for item in obj]
+    return obj
+
+
+def _safe_json_dumps(obj: Any) -> str:
+    """
+    `safe_json_dumps` with `_to_str` as the fallback serializer, so in-memory smolagents
+    media is never saved to a temp file.
+    """
+    try:
+        return json.dumps(obj, default=_to_str, ensure_ascii=False)
+    except TypeError:
+        # json.dumps never routes mapping keys through `default`.
+        return json.dumps(_stringify_keys(obj), default=_to_str, ensure_ascii=False)
+
+
 def _get_input_value(method: Callable[..., Any], *args: Any, **kwargs: Any) -> str:
     arguments = _bind_arguments(method, *args, **kwargs)
     arguments = _strip_method_args(arguments)
-    return safe_json_dumps(arguments)
+    return _safe_json_dumps(arguments)
 
 
 def _bind_arguments(method: Callable[..., Any], *args: Any, **kwargs: Any) -> Dict[str, Any]:
@@ -69,12 +116,17 @@ def _strip_method_args(arguments: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _smolagent_run_attributes(
-    agent: Any, arguments: dict[str, Any]
+    agent: Any, arguments: dict[str, Any], config: TraceConfig
 ) -> Iterator[Tuple[str, AttributeValue]]:
-    if task := agent.task:
-        yield "smolagents.task", task
-    if additional_args := arguments.get("additional_args"):
-        yield "smolagents.additional_args", safe_json_dumps(additional_args)
+    # TraceConfig masks by attribute key and has no rule for these copies of the run's
+    # inputs, so leave them out when inputs are hidden.
+    if not config.hide_inputs:
+        # Read the task from this call's arguments: `agent.task` still holds the previous
+        # run's task until the wrapped `run()` stores the new one.
+        if task := arguments.get("task"):
+            yield "smolagents.task", _to_str(task)
+        if additional_args := arguments.get("additional_args"):
+            yield "smolagents.additional_args", _safe_json_dumps(additional_args)
     yield "smolagents.max_steps", agent.max_steps
     yield "smolagents.tools_names", list(agent.tools.keys())
     for managed_agent_index, managed_agent in enumerate(agent.managed_agents.values()):
@@ -104,9 +156,18 @@ def _smolagent_run_attributes(
             )
 
 
+def _is_run_result(value: Any) -> bool:
+    try:
+        from smolagents.agents import RunResult  # type: ignore[import-untyped]
+    except ImportError:  # smolagents < 1.20 has no RunResult
+        return False
+    return isinstance(value, RunResult)
+
+
 class _RunWrapper:
-    def __init__(self, tracer: trace_api.Tracer) -> None:
+    def __init__(self, tracer: trace_api.Tracer, config: TraceConfig) -> None:
         self._tracer = tracer
+        self._config = config
 
     def __call__(
         self,
@@ -135,7 +196,11 @@ class _RunWrapper:
                             *args,
                             **kwargs,
                         ),
-                        **dict(_smolagent_run_attributes(agent, arguments)),
+                        **dict(
+                            _smolagent_run_attributes(
+                                agent, arguments, get_current_trace_config(self._config)
+                            )
+                        ),
                         **dict(get_attributes_from_context()),
                     }
                 )
@@ -145,15 +210,19 @@ class _RunWrapper:
         # Set the tracing context for downstream spans
         context = trace_api.set_span_in_context(span)
         token = context_api.attach(context)
-        agent_output = []
+        agent_output: Any = []
 
         try:
             agent_output = wrapped(*args, **kwargs)
-        except Exception as e:
-            span.record_exception(e)
-            span.set_status(trace_api.StatusCode.ERROR)
-            span.end()
-            context_api.detach(token)
+        except BaseException as e:
+            try:
+                span.record_exception(e)
+                span.set_status(trace_api.StatusCode.ERROR)
+            except Exception:
+                logger.exception("Failed to record the error on the agent run span")
+            finally:
+                span.end()
+                context_api.detach(token)
             raise
 
         is_generator = isinstance(agent_output, Generator)
@@ -162,17 +231,14 @@ class _RunWrapper:
         if is_generator:
             from smolagents import FinalAnswerStep
 
-            output_chunks: list[str] = []
             final_answer_step: Optional[FinalAnswerStep] = None
 
             def wrapped_generator() -> Generator[Any, None, None]:
                 nonlocal final_answer_step
                 try:
-                    # Collect chunks for final output
                     for chunk in agent_output:
                         if isinstance(chunk, FinalAnswerStep):
                             final_answer_step = chunk
-                        output_chunks.append(str(chunk))
                         yield chunk
                 except Exception as e:
                     span.record_exception(e)
@@ -182,7 +248,7 @@ class _RunWrapper:
                     span.set_status(trace_api.StatusCode.OK)
                 finally:
                     if final_answer_step is not None:
-                        span.set_attribute(OUTPUT_VALUE, str(final_answer_step.output))
+                        span.set_attribute(OUTPUT_VALUE, _to_str(final_answer_step.output))
                     else:
                         # Set output value from the last observation
                         steps = getattr(agent.monitor, "steps", [])
@@ -196,8 +262,8 @@ class _RunWrapper:
                             observation = getattr(history[-1], "observations", None)
                             if observation:
                                 span.set_attribute(OUTPUT_VALUE, observation)
-                        elif output_chunks:
-                            span.set_attribute(OUTPUT_VALUE, "".join(output_chunks))
+                        # Never fall back to the streamed events: step records carry the
+                        # model input messages, which would leak hidden inputs as output.
 
                     # Record token usage metadata
                     span.set_attribute(
@@ -220,8 +286,10 @@ class _RunWrapper:
         # Handle non-streaming (normal) run
         else:
             try:
-                # Set output value from the agent output
-                span.set_attribute(OUTPUT_VALUE, str(agent_output))
+                # A RunResult's repr holds every step's model input messages; record
+                # only the final answer.
+                output = agent_output.output if _is_run_result(agent_output) else agent_output
+                span.set_attribute(OUTPUT_VALUE, _to_str(output))
                 # Record token usage metadata
                 span.set_attribute(LLM_TOKEN_COUNT_PROMPT, agent.monitor.total_input_token_count)
                 span.set_attribute(
@@ -701,7 +769,7 @@ def _output_value_and_mime_type_for_tool_span(
         yield OUTPUT_VALUE, response
         yield OUTPUT_MIME_TYPE, TEXT
     else:
-        yield OUTPUT_VALUE, safe_json_dumps(response)
+        yield OUTPUT_VALUE, _safe_json_dumps(response)
         yield OUTPUT_MIME_TYPE, JSON
 
 

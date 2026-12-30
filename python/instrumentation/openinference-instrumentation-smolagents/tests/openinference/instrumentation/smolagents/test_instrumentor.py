@@ -695,6 +695,7 @@ class TestAgents:
         assert agent_attrs.pop(LLM_TOKEN_COUNT_PROMPT) == 1102
         assert agent_attrs.pop(LLM_TOKEN_COUNT_COMPLETION) == 44
         assert agent_attrs.pop(LLM_TOKEN_COUNT_TOTAL) == 1146
+        assert agent_attrs.pop("smolagents.task") == "Describe what you see in this image briefly."
         assert agent_attrs.pop("smolagents.max_steps") == 3
         assert "final_answer" in str(agent_attrs.pop("smolagents.tools_names"))
         assert not agent_attrs
@@ -928,7 +929,7 @@ final_answer("Test result from CodeAgent")
         assert main_span_non_stream.status.status_code == trace_api.StatusCode.OK
         assert main_span_stream.status.status_code == trace_api.StatusCode.OK
 
-    def test_streamed_run_fallback_on_error_before_final_answer(
+    def test_streamed_run_error_before_final_answer_records_no_output(
         self, in_memory_span_exporter: InMemorySpanExporter
     ) -> None:
         class FakeModel:
@@ -964,7 +965,10 @@ final_answer("Test result from CodeAgent")
         spans = in_memory_span_exporter.get_finished_spans()
         (run_span,) = [s for s in spans if s.name == "CodeAgent.run"]
         attributes = dict(run_span.attributes or {})
-        assert attributes.get(SpanAttributes.OUTPUT_VALUE) == "".join(str(e) for e in events)
+        # The streamed step records hold the model input messages, so they must not
+        # become the run's output.
+        assert SpanAttributes.OUTPUT_VALUE not in attributes
+        assert run_span.status.status_code == trace_api.StatusCode.ERROR
 
     def test_multiagents(self) -> None:
         class FakeModelMultiagentsManagerAgent:
