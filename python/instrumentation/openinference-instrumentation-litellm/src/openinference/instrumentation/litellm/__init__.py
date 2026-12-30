@@ -1208,7 +1208,6 @@ def _set_streaming_output_attributes(
 def _finalize_sync_streaming_span(span: trace_api.Span, stream: Any) -> Any:
     output_messages: Dict[int, Dict[str, Any]] = {}
     usage_stats = None
-    response_model: Optional[str] = None
     aggregated_output: Optional[str] = None
     try:
         for token in stream:
@@ -1243,8 +1242,6 @@ def _finalize_sync_streaming_span(span: trace_api.Span, stream: Any) -> Any:
                             entry["reasoning_items"] = reasoning_items
                         if tool_calls := getattr(delta, "tool_calls", None):
                             _accumulate_tool_calls(tool_calls, entry.setdefault("tool_calls", {}))
-            if isinstance(token_model := getattr(token, "model", None), str) and token_model:
-                response_model = token_model
             usage_attrs = getattr(token, "usage", None)
             if usage_attrs:
                 usage_stats = usage_attrs
@@ -1265,14 +1262,12 @@ def _finalize_sync_streaming_span(span: trace_api.Span, stream: Any) -> Any:
                 _set_streaming_output_attributes(span, output_messages, usage_stats)
             except Exception:
                 logger.exception("Failed to record partial streaming span output")
-        span.set_attributes(get_llm_response_model_name_attributes(response_model))
         span.end()
 
 
 async def _finalize_streaming_span(span: trace_api.Span, stream: Any) -> Any:
     output_messages: Dict[int, Dict[str, Any]] = {}
     usage_stats = None
-    response_model: Optional[str] = None
     aggregated_output: Optional[str] = None
     try:
         async for token in stream:
@@ -1307,8 +1302,6 @@ async def _finalize_streaming_span(span: trace_api.Span, stream: Any) -> Any:
                             entry["reasoning_items"] = reasoning_items
                         if tool_calls := getattr(delta, "tool_calls", None):
                             _accumulate_tool_calls(tool_calls, entry.setdefault("tool_calls", {}))
-            if isinstance(token_model := getattr(token, "model", None), str) and token_model:
-                response_model = token_model
             usage_attrs = getattr(token, "usage", None)
             if usage_attrs:
                 usage_stats = usage_attrs
@@ -1328,7 +1321,6 @@ async def _finalize_streaming_span(span: trace_api.Span, stream: Any) -> Any:
                 _set_streaming_output_attributes(span, output_messages, usage_stats)
             except Exception:
                 logger.exception("Failed to record partial streaming span output")
-        span.set_attributes(get_llm_response_model_name_attributes(response_model))
         span.end()
 
 
