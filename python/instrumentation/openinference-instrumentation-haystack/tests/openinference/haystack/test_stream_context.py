@@ -10,6 +10,8 @@ from opentelemetry import trace as trace_api
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from openinference.instrumentation import suppress_tracing
+
 AsyncPipeline: type[Any] = Pipeline
 try:
     from haystack.core.pipeline.async_pipeline import AsyncPipeline as _AsyncPipeline
@@ -67,6 +69,18 @@ def caller_span(tracer_provider: TracerProvider, setup_haystack_instrumentation:
 
 
 class TestRunAsyncGeneratorContext:
+    async def test_tracing_suppressed_between_items_applies_to_the_next_component(
+        self, caller_span: trace_api.Span, in_memory_span_exporter: InMemorySpanExporter
+    ) -> None:
+        stream = _stream(_pipeline())
+        await stream.__anext__()
+        with suppress_tracing():
+            async for _ in stream:
+                pass
+        names = [span.name for span in in_memory_span_exporter.get_finished_spans()]
+        assert "Shout.run" in names or "Shout.run_async" in names
+        assert not [name for name in names if name.startswith("Exclaim")]
+
     async def test_caller_context_is_untouched_between_items(
         self, caller_span: trace_api.Span
     ) -> None:

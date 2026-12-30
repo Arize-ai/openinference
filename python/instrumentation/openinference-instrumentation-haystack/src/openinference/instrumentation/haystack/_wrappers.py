@@ -290,19 +290,20 @@ class _AsyncPipelineRunAsyncGeneratorWrapper:
                 **dict(_get_input_attributes(arguments)),
             },
         )
-        span_context = trace_api.set_span_in_context(span)
+
+        def span_is_current() -> Any:
+            return trace_api.use_span(span, record_exception=False, set_status_on_exception=False)
+
         generator = wrapped(*args, **kwargs)
         try:
             # Generator object yields from AsyncPipeline.
             output = None
             while True:
-                token = context_api.attach(span_context)
-                try:
-                    item = await generator.__anext__()
-                except StopAsyncIteration:
-                    break
-                finally:
-                    context_api.detach(token)
+                with span_is_current():
+                    try:
+                        item = await generator.__anext__()
+                    except StopAsyncIteration:
+                        break
                 output = item
                 yield item
             # TODO: Yet to decide what needs to be set as output for this span.
@@ -320,11 +321,10 @@ class _AsyncPipelineRunAsyncGeneratorWrapper:
             )
             raise
         finally:
-            token = context_api.attach(span_context)
             try:
-                await generator.aclose()
+                with span_is_current():
+                    await generator.aclose()
             finally:
-                context_api.detach(token)
                 span.end()
 
 
