@@ -1,13 +1,18 @@
+import copy
 import json
 from pathlib import Path
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, List, cast
 
 import aioboto3
 import boto3
 import pytest
 from aioresponses import aioresponses
+from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from openinference.instrumentation.bedrock._converse_stream_callback import (
+    _ConverseStreamCallback,
+)
 from openinference.semconv.trace import (
     OpenInferenceLLMProviderValues,
     OpenInferenceMimeTypeValues,
@@ -447,6 +452,52 @@ def test_converse_tool_use_message(
     assert "top_song" in tools_schema
 
     assert attributes == {}
+
+
+def test_converse_stream_does_not_mutate_tool_use_events(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """Events are shared with the application, so accumulating them must not modify them."""
+    span = tracer_provider.get_tracer(__name__).start_span("bedrock.converse_stream")
+    request: Dict[str, Any] = {"modelId": _MODEL_ID, "messages": _TOOL_MESSAGES}
+    callback = _ConverseStreamCallback(span, cast(Any, request))
+    events: List[Dict[str, Any]] = [
+        {"messageStart": {"role": "assistant"}},
+        {
+            "contentBlockStart": {
+                "contentBlockIndex": 0,
+                "start": {"toolUse": {"toolUseId": "tool-1", "name": "top_song"}},
+            }
+        },
+        {
+            "contentBlockDelta": {
+                "contentBlockIndex": 0,
+                "delta": {"toolUse": {"input": '{"sign": '}},
+            }
+        },
+        {
+            "contentBlockDelta": {
+                "contentBlockIndex": 0,
+                "delta": {"toolUse": {"input": '"WZPZ"}'}},
+            }
+        },
+        {"contentBlockStop": {"contentBlockIndex": 0}},
+        {"messageStop": {"stopReason": "tool_use"}},
+    ]
+    expected_events = copy.deepcopy(events)
+
+    for event in events:
+        assert callback(event) is event
+    callback(StopIteration())
+
+    assert events == expected_events
+    (finished_span,) = in_memory_span_exporter.get_finished_spans()
+    attributes = dict(finished_span.attributes or {})
+    tool_call = f"{om}.0.message.tool_calls.0.tool_call"
+    assert attributes[f"{tool_call}.id"] == "tool-1"
+    assert attributes[f"{tool_call}.function.name"] == "top_song"
+    assert json.loads(str(attributes[f"{tool_call}.function.arguments"])) == {"sign": "WZPZ"}
 
 
 OPENINFERENCE_SPAN_KIND = SpanAttributes.OPENINFERENCE_SPAN_KIND
