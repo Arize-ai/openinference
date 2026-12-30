@@ -74,6 +74,13 @@ def get_message_objects(message_list: Sequence[MessageUnionTypeDef]) -> List[Mes
             _content: ContentBlockOutputTypeDef = message_content  # type: ignore[assignment]
             if "text" in _content:
                 contents.append(TextMessageContent(text=_content["text"], type="text"))
+            if "citationsContent" in _content:
+                # With citations enabled, the generated text is nested in this block.
+                for generated_content in _content["citationsContent"].get("content") or ():
+                    if "text" in generated_content:
+                        contents.append(
+                            TextMessageContent(text=generated_content["text"], type="text")
+                        )
             if "image" in _content:
                 _image: ImageBlockOutputTypeDef = _content["image"]
                 image_source = _image["source"]
