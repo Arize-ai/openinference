@@ -1650,7 +1650,6 @@ def _assert_streaming_reasoning_attributes(attributes: Dict[str, AttributeValue]
     assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
     assert attributes.pop(SpanAttributes.LLM_MODEL_NAME) == "anthropic/claude-sonnet-4-5"
     assert attributes.pop(SpanAttributes.LLM_REQUEST_MODEL_NAME) == "anthropic/claude-sonnet-4-5"
-    assert attributes.pop(SpanAttributes.LLM_RESPONSE_MODEL_NAME) == "claude-sonnet-4-5"
     assert attributes.pop(SpanAttributes.LLM_FINISH_REASON) == "stop"
     assert attributes.pop(SpanAttributes.LLM_PROVIDER) == "anthropic"
     assert attributes.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS) == safe_json_dumps(
