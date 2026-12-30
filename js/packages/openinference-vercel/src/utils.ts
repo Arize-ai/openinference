@@ -4,12 +4,15 @@ import { isAttributeValue } from "@opentelemetry/core";
 import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
 
 import {
+  generateTraceConfig,
   getDecisionAttributes,
   getInputAttributes,
   getOutputAttributes,
   isObjectWithStringKeys,
+  isUndefined,
   safelyJSONParse,
   safelyJSONStringify,
+  type TraceConfig,
   withSafety,
 } from "@arizeai/openinference-core";
 import { convertGenAISpanAttributesToOpenInferenceSpanAttributes } from "@arizeai/openinference-genai";
@@ -25,8 +28,9 @@ import {
   GenAIOperationNameToSpanKindMap,
   VercelSDKFunctionNameToSpanKindMap,
 } from "./constants.js";
+import { applyTraceConfigMaskingToAttributes } from "./masking.js";
 import type { OpenInferenceIOConventionKey, SpanFilter } from "./types.js";
-import { isArrayOfObjects, isStringArray } from "./typeUtils.js";
+import { isArrayOfObjects, isLikelyAISDKSpan, isStringArray } from "./typeUtils.js";
 import { VercelAISemanticConventions } from "./VercelAISemanticConventions.js";
 
 const onErrorCallback = (attributeType: string) => (error: unknown) => {
@@ -1599,21 +1603,39 @@ const deleteGenAIModelAttributes = (span: ReadableSpan): void => {
 };
 
 /**
- * Adds OpenInference attributes to a span based on the span's existing attributes.
+ * Adds OpenInference attributes to a span based on the span's existing attributes,
+ * honoring `traceConfig` / `OPENINFERENCE_HIDE_*` masking and stripping hidden
+ * raw `ai.*` / `gen_ai.*` source attributes.
  * @param span - The span to add OpenInference attributes to.
+ * @param traceConfig - Optional resolved TraceConfig; falls back to environment variables.
  */
-export const addOpenInferenceAttributesToSpan = (span: ReadableSpan): void => {
-  const newAttributes = {
-    ...safelyGetOpenInferenceAttributes(span.attributes),
-  };
+export const addOpenInferenceAttributesToSpan = (
+  span: ReadableSpan,
+  traceConfig?: TraceConfig,
+): void => {
+  const effectiveConfig = traceConfig ?? generateTraceConfig();
+  const isAISpan = isLikelyAISDKSpan(span);
+  const attributes = safelyGetOpenInferenceAttributes(span.attributes) ?? {};
+  const spanKind = attributes[SemanticConventions.OPENINFERENCE_SPAN_KIND];
 
-  // newer versions of opentelemetry will not allow you to reassign
-  // the attributes object, so you must edit it by keyname instead
-  Object.entries(newAttributes).forEach(([key, value]) => {
-    span.attributes[key] = value;
-  });
+  // Mask existing AI attributes alongside the conversion, keeping the converter's
+  // precedence. Unrelated spans retain their original attributes.
+  if (isAISpan) {
+    for (const [key, value] of Object.entries(span.attributes)) {
+      attributes[key] ??= value;
+    }
+  }
+  const masked = applyTraceConfigMaskingToAttributes({ attributes, config: effectiveConfig });
 
-  if (isDecisionSpan(span.attributes, newAttributes[SemanticConventions.OPENINFERENCE_SPAN_KIND])) {
+  // The SDK keeps the attributes object read-only, so update it by key.
+  if (isAISpan) {
+    for (const key of Object.keys(span.attributes)) {
+      if (isUndefined(masked[key])) delete span.attributes[key];
+    }
+  }
+  Object.assign(span.attributes, masked);
+
+  if (isDecisionSpan(span.attributes, spanKind)) {
     deleteGenAIModelAttributes(span);
   }
 

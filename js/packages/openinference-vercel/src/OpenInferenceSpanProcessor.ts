@@ -2,6 +2,12 @@ import type { Context } from "@opentelemetry/api";
 import type { BufferConfig, ReadableSpan, Span, SpanExporter } from "@opentelemetry/sdk-trace-base";
 import { BatchSpanProcessor, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 
+import {
+  generateTraceConfig,
+  type TraceConfig,
+  type TraceConfigOptions,
+} from "@arizeai/openinference-core";
+
 import { propagateContextAttributesToSpan } from "./contextPropagation.js";
 import { promoteReparentedRoot, reparentOrphanedSpan } from "./reparenting.js";
 import { TraceAggregateManager } from "./TraceAggregateManager.js";
@@ -38,6 +44,7 @@ export class OpenInferenceSimpleSpanProcessor extends SimpleSpanProcessor {
   private readonly spanFilter?: SpanFilter;
   private readonly reparentOrphanedSpans: boolean;
   private readonly propagateContextAttributes: boolean;
+  private readonly traceConfig: TraceConfig;
   private readonly aggregateManager: TraceAggregateManager;
 
   constructor({
@@ -45,6 +52,7 @@ export class OpenInferenceSimpleSpanProcessor extends SimpleSpanProcessor {
     spanFilter,
     reparentOrphanedSpans = false,
     propagateContextAttributes = true,
+    traceConfig,
   }: {
     /**
      * The exporter to pass spans to.
@@ -97,6 +105,11 @@ export class OpenInferenceSimpleSpanProcessor extends SimpleSpanProcessor {
      * @default true
      */
     readonly propagateContextAttributes?: boolean;
+    /**
+     * Optional OpenInference trace configuration for masking or redacting sensitive
+     * attributes. Defaults are resolved from `OPENINFERENCE_*` environment variables.
+     */
+    readonly traceConfig?: TraceConfigOptions;
 
     config?: BufferConfig;
   }) {
@@ -104,12 +117,16 @@ export class OpenInferenceSimpleSpanProcessor extends SimpleSpanProcessor {
     this.spanFilter = spanFilter;
     this.reparentOrphanedSpans = reparentOrphanedSpans;
     this.propagateContextAttributes = propagateContextAttributes;
-    this.aggregateManager = new TraceAggregateManager();
+    this.traceConfig = generateTraceConfig(traceConfig);
+    this.aggregateManager = new TraceAggregateManager({
+      spanFilter,
+      traceConfig: this.traceConfig,
+    });
   }
 
   onStart(span: Span, parentContext: Context): void {
     if (this.propagateContextAttributes) {
-      propagateContextAttributesToSpan(span, parentContext);
+      propagateContextAttributesToSpan(span, parentContext, this.traceConfig);
     }
     if (this.reparentOrphanedSpans) {
       reparentOrphanedSpan(span, parentContext);
@@ -179,6 +196,7 @@ export class OpenInferenceBatchSpanProcessor extends BatchSpanProcessor {
   private readonly spanFilter?: SpanFilter;
   private readonly reparentOrphanedSpans: boolean;
   private readonly propagateContextAttributes: boolean;
+  private readonly traceConfig: TraceConfig;
   private readonly aggregateManager: TraceAggregateManager;
 
   constructor({
@@ -186,6 +204,7 @@ export class OpenInferenceBatchSpanProcessor extends BatchSpanProcessor {
     spanFilter,
     reparentOrphanedSpans = false,
     propagateContextAttributes = true,
+    traceConfig,
     config,
   }: {
     /**
@@ -240,6 +259,11 @@ export class OpenInferenceBatchSpanProcessor extends BatchSpanProcessor {
      */
     readonly propagateContextAttributes?: boolean;
     /**
+     * Optional OpenInference trace configuration for masking or redacting sensitive
+     * attributes. Defaults are resolved from `OPENINFERENCE_*` environment variables.
+     */
+    readonly traceConfig?: TraceConfigOptions;
+    /**
      * The configuration options for processor.
      */
     config?: BufferConfig;
@@ -248,12 +272,16 @@ export class OpenInferenceBatchSpanProcessor extends BatchSpanProcessor {
     this.spanFilter = spanFilter;
     this.reparentOrphanedSpans = reparentOrphanedSpans;
     this.propagateContextAttributes = propagateContextAttributes;
-    this.aggregateManager = new TraceAggregateManager();
+    this.traceConfig = generateTraceConfig(traceConfig);
+    this.aggregateManager = new TraceAggregateManager({
+      spanFilter,
+      traceConfig: this.traceConfig,
+    });
   }
 
   onStart(span: Span, parentContext: Context): void {
     if (this.propagateContextAttributes) {
-      propagateContextAttributesToSpan(span, parentContext);
+      propagateContextAttributesToSpan(span, parentContext, this.traceConfig);
     }
     if (this.reparentOrphanedSpans) {
       reparentOrphanedSpan(span, parentContext);

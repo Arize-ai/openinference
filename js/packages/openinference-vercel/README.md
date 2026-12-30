@@ -100,7 +100,6 @@ registerTelemetry(
     reranking: true,
     experimental_decision: true,
     runtimeContext: true,
-    headers: true,
     toolChoice: true,
     schema: true,
   }),
@@ -152,7 +151,6 @@ export function register() {
       reranking: true,
       experimental_decision: true,
       runtimeContext: true,
-      headers: true,
       toolChoice: true,
       schema: true,
     }),
@@ -289,3 +287,19 @@ Because the values are written directly onto the span, they survive both
 Spans that carry the GenAI `gen_ai.conversation.id` attribute (for example every span
 Vercel eve emits) also get `session.id` from it, with no context setup needed. A
 `session.id` propagated from the context takes precedence.
+
+## Data masking (`traceConfig` / `OPENINFERENCE_HIDE_*`)
+
+Both `OpenInferenceSimpleSpanProcessor` and `OpenInferenceBatchSpanProcessor` honor
+`OPENINFERENCE_HIDE_*` environment variables (and the optional `traceConfig` constructor
+option) when converting Vercel AI SDK spans and propagating context attributes. Hidden
+OpenInference attributes are redacted or omitted, and the corresponding raw `ai.*` and
+`gen_ai.*` source attributes are stripped from exported AI spans.
+
+```typescript
+new OpenInferenceSimpleSpanProcessor({
+  exporter,
+  spanFilter: isOpenInferenceSpan,
+  traceConfig: { hideInputs: true, hideOutputs: true },
+});
+```
