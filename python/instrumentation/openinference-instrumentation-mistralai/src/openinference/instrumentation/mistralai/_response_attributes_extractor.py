@@ -166,6 +166,12 @@ def _get_attributes_from_completion_usage(
         yield SpanAttributes.LLM_TOKEN_COUNT_PROMPT, prompt_tokens
     if (completion_tokens := _get_attribute_or_value(usage, "completion_tokens")) is not None:
         yield SpanAttributes.LLM_TOKEN_COUNT_COMPLETION, completion_tokens
+    # Prompt tokens served from Mistral's prompt cache, and audio input tokens.
+    if (details := _get_attribute_or_value(usage, "prompt_tokens_details")) is not None:
+        if (cached_tokens := _get_attribute_or_value(details, "cached_tokens")) is not None:
+            yield SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ, cached_tokens
+        if (audio_tokens := _get_attribute_or_value(details, "audio_tokens")) is not None:
+            yield SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_AUDIO, audio_tokens
 
 
 def _get_attribute_or_value(
