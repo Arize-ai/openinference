@@ -60,6 +60,7 @@ from openinference.semconv.trace import (
     OpenInferenceLLMSystemValues,
     OpenInferenceMimeTypeValues,
     OpenInferenceSpanKindValues,
+    PromptAttributes,
     RerankerAttributes,
     SpanAttributes,
     ToolAttributes,
@@ -645,13 +646,17 @@ def _json_dumps(obj: Any) -> str:
 
 
 @stop_on_exception
-def _prompts(inputs: Optional[Mapping[str, Any]]) -> Iterator[Tuple[str, List[str]]]:
+def _prompts(inputs: Optional[Mapping[str, Any]]) -> Iterator[Tuple[str, str]]:
     """Yields prompts if present."""
     if not inputs:
         return
     assert hasattr(inputs, "get"), f"expected Mapping, found {type(inputs)}"
     if prompts := inputs.get("prompts"):
-        yield LLM_PROMPTS, prompts
+        if isinstance(prompts, str):
+            yield f"{LLM_PROMPTS}.0.{PROMPT_TEXT}", prompts
+        elif isinstance(prompts, Sequence) and not isinstance(prompts, (bytes, bytearray)):
+            for index, prompt in enumerate(prompt for prompt in prompts if isinstance(prompt, str)):
+                yield f"{LLM_PROMPTS}.{index}.{PROMPT_TEXT}", prompt
 
 
 @stop_on_exception
@@ -1674,6 +1679,7 @@ METADATA = SpanAttributes.METADATA
 OPENINFERENCE_SPAN_KIND = SpanAttributes.OPENINFERENCE_SPAN_KIND
 OUTPUT_MIME_TYPE = SpanAttributes.OUTPUT_MIME_TYPE
 OUTPUT_VALUE = SpanAttributes.OUTPUT_VALUE
+PROMPT_TEXT = PromptAttributes.PROMPT_TEXT
 RERANKER_INPUT_DOCUMENTS = RerankerAttributes.RERANKER_INPUT_DOCUMENTS
 RERANKER_MODEL_NAME = RerankerAttributes.RERANKER_MODEL_NAME
 RERANKER_OUTPUT_DOCUMENTS = RerankerAttributes.RERANKER_OUTPUT_DOCUMENTS
