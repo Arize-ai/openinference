@@ -60,6 +60,14 @@ _GEN_AI_INPUT_MESSAGES = "gen_ai.input.messages"
 _GEN_AI_OUTPUT_MESSAGES = "gen_ai.output.messages"
 _GEN_AI_TOOL_DEFINITIONS = "gen_ai.tool.definitions"
 
+# Usage keys written by v0.55.0+; older releases write the SpanAttributes
+# LLM_USAGE_* names. Spelled out because opentelemetry-semantic-conventions-ai
+# < 0.5 has no constants for them.
+_GEN_AI_USAGE_TOTAL_TOKENS = "gen_ai.usage.total_tokens"
+_GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS = "gen_ai.usage.cache_read.input_tokens"
+_GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS = "gen_ai.usage.cache_creation.input_tokens"
+_GEN_AI_USAGE_REASONING_TOKENS = "gen_ai.usage.reasoning_tokens"
+
 _VALID_LLM_PROVIDERS = frozenset(v.value for v in sc.OpenInferenceLLMProviderValues)
 _VALID_LLM_SYSTEMS = frozenset(v.value for v in sc.OpenInferenceLLMSystemValues)
 
@@ -93,6 +101,13 @@ def _safe_int(value: Any) -> Optional[int]:
         return int(value) if value is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def _first_int(attrs: Dict[str, Any], *keys: str) -> Optional[int]:
+    for key in keys:
+        if (value := _safe_int(attrs.get(key))) is not None:
+            return value
+    return None
 
 
 def _safe_float(value: Any) -> Optional[float]:
@@ -509,15 +524,28 @@ class OpenInferenceSpanProcessor(SpanProcessor):
         # Token usage
         prompt_toks = _safe_int(attrs.get(GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS)) or 0
         comp_toks = _safe_int(attrs.get(GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS)) or 0
-        total_toks = _safe_int(attrs.get(SpanAttributes.LLM_USAGE_TOTAL_TOKENS)) or (
-            prompt_toks + comp_toks
+        total_toks = _first_int(
+            attrs, _GEN_AI_USAGE_TOTAL_TOKENS, SpanAttributes.LLM_USAGE_TOTAL_TOKENS
+        ) or (prompt_toks + comp_toks)
+        cache_read = (
+            _first_int(
+                attrs,
+                _GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS,
+                SpanAttributes.LLM_USAGE_CACHE_READ_INPUT_TOKENS,
+            )
+            or 0
         )
-        cache_read = _safe_int(attrs.get(SpanAttributes.LLM_USAGE_CACHE_READ_INPUT_TOKENS)) or 0
         prompt_details = oi.PromptDetails(cache_read=cache_read)
-        cache_write = _safe_int(attrs.get(SpanAttributes.LLM_USAGE_CACHE_CREATION_INPUT_TOKENS))
+        cache_write = _first_int(
+            attrs,
+            _GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS,
+            SpanAttributes.LLM_USAGE_CACHE_CREATION_INPUT_TOKENS,
+        )
         if cache_write is not None:
             prompt_details["cache_write"] = cache_write
-        reasoning_toks = _safe_int(attrs.get(SpanAttributes.LLM_USAGE_REASONING_TOKENS))
+        reasoning_toks = _first_int(
+            attrs, _GEN_AI_USAGE_REASONING_TOKENS, SpanAttributes.LLM_USAGE_REASONING_TOKENS
+        )
         token_count = oi.TokenCount(
             prompt=prompt_toks,
             completion=comp_toks,

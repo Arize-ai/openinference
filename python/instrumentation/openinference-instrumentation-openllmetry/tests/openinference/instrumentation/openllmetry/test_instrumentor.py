@@ -480,6 +480,77 @@ def test_span_processor_records_reasoning_and_cache_write_tokens() -> None:
     assert attributes[SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE] == 8
 
 
+def test_span_processor_records_token_details_from_genai_usage_keys() -> None:
+    in_memory_span_exporter = InMemorySpanExporter()
+    tracer_provider = TracerProvider()
+    tracer_provider.add_span_processor(OpenInferenceSpanProcessor())
+    tracer_provider.add_span_processor(SimpleSpanProcessor(in_memory_span_exporter))
+
+    tracer = tracer_provider.get_tracer(__name__)
+
+    # Usage keys written by OpenLLMetry v0.55.0+ (OpenAI reasoning and cache
+    # read, Anthropic cache creation).
+    with tracer.start_as_current_span("chat") as recording_span:
+        recording_span.set_attribute(
+            "gen_ai.input.messages",
+            json.dumps([{"role": "user", "parts": [{"type": "text", "content": "Hello"}]}]),
+        )
+        recording_span.set_attribute(
+            "gen_ai.output.messages",
+            json.dumps(
+                [
+                    {
+                        "role": "assistant",
+                        "parts": [{"type": "text", "content": "Hi"}],
+                        "finish_reason": "stop",
+                    }
+                ]
+            ),
+        )
+        recording_span.set_attribute("gen_ai.request.model", "o4-mini")
+        recording_span.set_attribute("gen_ai.usage.input_tokens", 1200)
+        recording_span.set_attribute("gen_ai.usage.output_tokens", 300)
+        # Not input + output, so the assertion shows which key was read.
+        recording_span.set_attribute("gen_ai.usage.total_tokens", 1520)
+        recording_span.set_attribute("gen_ai.usage.reasoning_tokens", 256)
+        recording_span.set_attribute("gen_ai.usage.cache_read.input_tokens", 1024)
+        recording_span.set_attribute("gen_ai.usage.cache_creation.input_tokens", 64)
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(cast(Mapping[str, Any], spans[0].attributes))
+    assert attributes[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 1200
+    assert attributes[SpanAttributes.LLM_TOKEN_COUNT_COMPLETION] == 300
+    assert attributes[SpanAttributes.LLM_TOKEN_COUNT_TOTAL] == 1520
+    assert attributes[SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING] == 256
+    assert attributes[SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] == 1024
+    assert attributes[SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE] == 64
+
+
+def test_span_processor_prefers_genai_usage_keys_over_legacy_keys() -> None:
+    in_memory_span_exporter = InMemorySpanExporter()
+    tracer_provider = TracerProvider()
+    tracer_provider.add_span_processor(OpenInferenceSpanProcessor())
+    tracer_provider.add_span_processor(SimpleSpanProcessor(in_memory_span_exporter))
+
+    tracer = tracer_provider.get_tracer(__name__)
+
+    with tracer.start_as_current_span("chat") as recording_span:
+        recording_span.set_attribute("llm.request.type", "chat")
+        recording_span.set_attribute("gen_ai.prompt.0.role", "user")
+        recording_span.set_attribute("gen_ai.prompt.0.content", "Hello")
+        recording_span.set_attribute("gen_ai.usage.reasoning_tokens", 256)
+        recording_span.set_attribute("llm.usage.reasoning_tokens", 1)
+        recording_span.set_attribute("gen_ai.usage.cache_read.input_tokens", 1024)
+        recording_span.set_attribute("gen_ai.usage.cache_read_input_tokens", 1)
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(cast(Mapping[str, Any], spans[0].attributes))
+    assert attributes[SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING] == 256
+    assert attributes[SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] == 1024
+
+
 def test_langgraph_operation_without_kind_has_ok_status() -> None:
     in_memory_span_exporter = InMemorySpanExporter()
     tracer_provider = TracerProvider()
