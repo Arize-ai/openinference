@@ -6,7 +6,7 @@ import warnings
 from contextlib import contextmanager
 from datetime import datetime
 from secrets import randbits
-from types import ModuleType
+from types import ModuleType, UnionType
 from typing import (  # type: ignore[attr-defined]
     TYPE_CHECKING,
     Any,
@@ -65,6 +65,7 @@ from .config import (
     mask_without_externalization,
 )
 from .context_attributes import get_attributes_from_context
+from .logging import logger
 
 if TYPE_CHECKING:
     from ._types import OpenInferenceSpanKind
@@ -1013,7 +1014,13 @@ def _infer_tool_parameters(
         json_schema["description"] = tool_description
     properties = {}
     required_properties = []
-    signature = inspect.signature(callable)
+    try:
+        # Resolves string annotations, which every annotation is under
+        # `from __future__ import annotations`.
+        signature = inspect.signature(callable, eval_str=True)
+    except Exception:
+        # A name that exists only for type checkers cannot be evaluated.
+        signature = inspect.signature(callable)
     for param_name, param in signature.parameters.items():
         property_data = {}
         default_value = param.default
@@ -1023,7 +1030,11 @@ def _infer_tool_parameters(
         if not has_default:
             required_properties.append(param_name)
         annotation = param.annotation
-        property_data.update(_get_jsonschema_type(annotation))
+        try:
+            property_data.update(_get_jsonschema_type(annotation))
+        except Exception as error:
+            # A pydantic model can refuse to produce a schema; the tool must still run.
+            logger.warning(f"Failed to infer the JSON schema of parameter {param_name!r}: {error}")
         metadata = getattr(annotation, "__metadata__", None)
         description: Optional[str] = None
         if metadata and isinstance(first_metadata := metadata[0], str):
@@ -1059,7 +1070,7 @@ def _get_jsonschema_type(annotation_type: type) -> Dict[str, Any]:
         }
     annotation_type_origin = get_origin(annotation_type)
     annotation_type_args = get_args(annotation_type)
-    is_union_type = annotation_type_origin is Union
+    is_union_type = annotation_type_origin is Union or annotation_type_origin is UnionType
     if is_union_type:
         jsonschema_types = []
         for type_ in annotation_type_args:
