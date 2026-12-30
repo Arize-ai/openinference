@@ -173,6 +173,14 @@ def _get_attributes_from_message_param(
             role.value if isinstance(role, Enum) else role,
         )
 
+    # A tool result names the call it answers; without it, parallel results cannot be told
+    # apart. Split it like the assistant's tool call id so that the two still match.
+    if (tool_call_id := message.get("tool_call_id")) and isinstance(tool_call_id, str):
+        yield (
+            MessageAttributes.MESSAGE_TOOL_CALL_ID,
+            _split_litellm_tool_call_id(tool_call_id)[0],
+        )
+
     reasoning_blocks = _get_reasoning_content_blocks(message)
     content_index = 0
     for block in reasoning_blocks:
