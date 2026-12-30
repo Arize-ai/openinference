@@ -1091,6 +1091,17 @@ def _is_bridged_from_responses(kwargs: Mapping[str, Any]) -> bool:
     return getattr(logging_obj, "call_type", None) in _RESPONSES_CALL_TYPES
 
 
+def _replayed_responses_stream_types() -> Tuple[Type[Any], ...]:
+    # LiteLLM replays a finished Responses result as a stream with these iterators: a
+    # cache hit (CachedResponsesAPIStreamingIterator) and a model without native
+    # streaming such as o1-pro (MockResponsesAPIStreamingIterator). Each supports both
+    # for and async for. Older LiteLLM releases do not have them.
+    from litellm.responses import streaming_iterator
+
+    names = ("CachedResponsesAPIStreamingIterator", "MockResponsesAPIStreamingIterator")
+    return tuple(t for name in names if (t := getattr(streaming_iterator, name, None)))
+
+
 def _sync_responses_stream_types() -> Tuple[Type[Any], ...]:
     from litellm.responses.streaming_iterator import SyncResponsesAPIStreamingIterator
 
@@ -1099,8 +1110,18 @@ def _sync_responses_stream_types() -> Tuple[Type[Any], ...]:
             LiteLLMCompletionStreamingIterator,
         )
     except ImportError:  # litellm < 1.67 has no Responses-to-completion bridge
-        return (SyncResponsesAPIStreamingIterator,)
-    return (SyncResponsesAPIStreamingIterator, LiteLLMCompletionStreamingIterator)
+        return (SyncResponsesAPIStreamingIterator, *_replayed_responses_stream_types())
+    return (
+        SyncResponsesAPIStreamingIterator,
+        LiteLLMCompletionStreamingIterator,
+        *_replayed_responses_stream_types(),
+    )
+
+
+def _async_responses_stream_types() -> Tuple[Type[Any], ...]:
+    from litellm.responses.streaming_iterator import ResponsesAPIStreamingIterator
+
+    return (ResponsesAPIStreamingIterator, *_replayed_responses_stream_types())
 
 
 @contextmanager
@@ -1319,7 +1340,6 @@ async def _finalize_streaming_span(span: trace_api.Span, stream: Any) -> Any:
 
 
 async def _finalize_aresponses_streaming_span(span: trace_api.Span, stream: Any) -> Any:
-    from litellm.responses.streaming_iterator import ResponsesAPIStreamingIterator
     from litellm.types.llms.openai import ResponsesAPIStreamEvents
 
     terminal_events = (
@@ -1327,7 +1347,7 @@ async def _finalize_aresponses_streaming_span(span: trace_api.Span, stream: Any)
         ResponsesAPIStreamEvents.RESPONSE_INCOMPLETE,
         ResponsesAPIStreamEvents.RESPONSE_FAILED,
     )
-    if isinstance(stream, ResponsesAPIStreamingIterator):
+    if isinstance(stream, _async_responses_stream_types()):
         try:
             async for token in stream:
                 if token.type in terminal_events and span.is_recording():
@@ -1585,9 +1605,7 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
             except BaseException as e:
                 _end_span_with_error(span, e)
                 raise
-            from litellm.responses.streaming_iterator import ResponsesAPIStreamingIterator
-
-            if isinstance(result, ResponsesAPIStreamingIterator):
+            if isinstance(result, _async_responses_stream_types()):
                 return _TracedAsyncStream(
                     result, _finalize_aresponses_streaming_span(span, result), span
                 )
