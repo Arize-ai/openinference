@@ -1,9 +1,19 @@
 from collections.abc import Generator
 from contextlib import suppress
-from contextvars import copy_context
 from enum import Enum
 from inspect import signature
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, Mapping, Optional, Tuple, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    Mapping,
+    Optional,
+    Tuple,
+    Union,
+)
 from urllib.parse import urlparse
 
 from opentelemetry import context as context_api
@@ -106,6 +116,29 @@ def _smolagent_run_attributes(
             )
 
 
+def _iterate_under_span(items: Iterable[Any], span: trace_api.Span) -> Generator[Any, None, None]:
+    """
+    Make `span` current while an item is produced, but not while the caller handles it.
+    """
+
+    def span_is_current() -> Any:
+        return trace_api.use_span(span, record_exception=False, set_status_on_exception=False)
+
+    iterator = iter(items)
+    try:
+        while True:
+            with span_is_current():
+                try:
+                    item = next(iterator)
+                except StopIteration:
+                    return
+            yield item
+    finally:
+        if close := getattr(iterator, "close", None):
+            with span_is_current():
+                close()
+
+
 class _RunWrapper:
     def __init__(self, tracer: trace_api.Tracer) -> None:
         self._tracer = tracer
@@ -165,8 +198,7 @@ class _RunWrapper:
             from smolagents import FinalAnswerStep
 
             context_api.detach(token)
-            run_context = copy_context()
-            run_context.run(context_api.attach, context)
+            stream = _iterate_under_span(agent_output, span)
             output_chunks: list[str] = []
             final_answer_step: Optional[FinalAnswerStep] = None
 
@@ -174,11 +206,7 @@ class _RunWrapper:
                 nonlocal final_answer_step
                 try:
                     # Collect chunks for final output
-                    while True:
-                        try:
-                            chunk = run_context.run(lambda: next(agent_output))
-                        except StopIteration:
-                            break
+                    for chunk in stream:
                         if isinstance(chunk, FinalAnswerStep):
                             final_answer_step = chunk
                         output_chunks.append(str(chunk))
@@ -191,7 +219,7 @@ class _RunWrapper:
                     span.set_status(trace_api.StatusCode.OK)
                 finally:
                     with suppress(RuntimeError):
-                        run_context.run(agent_output.close)
+                        stream.close()
 
                     if final_answer_step is not None:
                         span.set_attribute(OUTPUT_VALUE, str(final_answer_step.output))
@@ -334,24 +362,29 @@ class _StepWrapper:
 
         agent = instance
         span_name = f"Step {agent.step_number}"
-        with self._tracer.start_as_current_span(
+        span = self._tracer.start_span(
             span_name,
             attributes={
                 OPENINFERENCE_SPAN_KIND: CHAIN,
                 INPUT_VALUE: _get_input_value(wrapped, *args, **kwargs),
                 **dict(get_attributes_from_context()),
             },
-        ) as span:
+        )
+        try:
+            yield from _iterate_under_span(wrapped(*args, **kwargs), span)
+        except Exception as error:
+            span.record_exception(error)
+            span.set_status(
+                trace_api.Status(trace_api.StatusCode.ERROR, f"{type(error).__name__}: {error}")
+            )
+            raise
+        finally:
             try:
-                yield from wrapped(*args, **kwargs)
-            except Exception as execution_error:
-                span.record_exception(execution_error)
-                span.set_status(trace_api.StatusCode.ERROR)
-                raise
-            finally:
                 step_log = args[0] if args else None
                 if step_log is not None:
                     _finalize_step_span(span, step_log)
+            finally:
+                span.end()
 
 
 def _image_content_to_url(element: dict[str, Any]) -> Optional[str]:

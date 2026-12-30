@@ -1,6 +1,7 @@
 import gc
 import logging
 import threading
+from contextvars import ContextVar, copy_context
 from typing import Any, Callable, Generator, Optional, Sequence
 
 import pytest
@@ -10,6 +11,8 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from smolagents import Tool
 from smolagents.agents import CodeAgent  # type: ignore[import-untyped]
 from smolagents.models import ChatMessage  # type: ignore[import-untyped]
+
+from openinference.instrumentation import suppress_tracing
 
 _STEP_ONE = """
 Thought: First look around.
@@ -159,6 +162,49 @@ class TestStreamContext:
         _assert_caller_context(caller_span)
         assert "Failed to detach context" not in caplog.text
         assert _span(in_memory_span_exporter.get_finished_spans(), "CodeAgent.run").end_time
+
+    def test_each_item_can_be_read_in_a_different_context(
+        self, caplog: pytest.LogCaptureFixture, in_memory_span_exporter: InMemorySpanExporter
+    ) -> None:
+        stream = _agent().run("task", stream=True)
+        with caplog.at_level(logging.ERROR, logger="opentelemetry.context"):
+            while copy_context().run(next, stream, None) is not None:
+                pass
+        assert "Failed to detach context" not in caplog.text
+        spans = in_memory_span_exporter.get_finished_spans()
+        run_span = _span(spans, "CodeAgent.run")
+        for name in ("Step 1", "Step 2"):
+            step_span = _span(spans, name)
+            assert step_span.parent is not None
+            assert step_span.parent.span_id == run_span.context.span_id
+
+    def test_tracing_suppressed_while_reading_applies_to_the_steps(
+        self, in_memory_span_exporter: InMemorySpanExporter
+    ) -> None:
+        stream = _agent().run("task", stream=True)
+        with suppress_tracing():
+            list(stream)
+        names = [span.name for span in in_memory_span_exporter.get_finished_spans()]
+        assert names == ["CodeAgent.run"]
+
+    def test_context_variables_set_by_the_reader_reach_the_model(self) -> None:
+        tenant: ContextVar[str] = ContextVar("tenant", default="unset")
+        seen: list[str] = []
+        agent = _agent()
+        generate = agent.model.generate
+
+        def generate_for_tenant(*args: Any, **kwargs: Any) -> Any:
+            seen.append(tenant.get())
+            return generate(*args, **kwargs)
+
+        agent.model.generate = generate_for_tenant
+        stream = agent.run("task", stream=True)
+        token = tenant.set("acme")
+        try:
+            list(stream)
+        finally:
+            tenant.reset(token)
+        assert seen == ["acme", "acme"]
 
     def test_consumer_spans_are_not_children_of_agent_spans(
         self,
