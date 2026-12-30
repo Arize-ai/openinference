@@ -41,6 +41,8 @@ from openinference.instrumentation import (
     get_llm_attributes,
     get_llm_invocation_parameter_attributes,
     get_llm_provider_attributes,
+    get_llm_request_model_name_attributes,
+    get_llm_response_model_name_attributes,
     get_llm_tool_attributes,
     get_output_attributes,
     safe_json_dumps,
@@ -416,6 +418,7 @@ def _instrument_func_type_completion(span: trace_api.Span, kwargs: Dict[str, Any
     model = kwargs.get("model")
     if model:
         span.set_attribute(SpanAttributes.LLM_MODEL_NAME, model)
+        span.set_attributes(get_llm_request_model_name_attributes(model))
         provider = _get_oi_provider_from_litellm_model_name(model)
         span.set_attributes(get_llm_provider_attributes(provider))
 
@@ -760,6 +763,9 @@ def _finalize_span(span: trace_api.Span, result: Any) -> None:
     from litellm.types.utils import Choices, EmbeddingResponse, ImageResponse, ModelResponse
 
     if isinstance(result, ModelResponse):
+        # The model that actually produced the answer; may differ from the requested one
+        # (router fallbacks, caching groups, provider aliases).
+        span.set_attributes(get_llm_response_model_name_attributes(getattr(result, "model", None)))
         _set_output_message_value(span, result)
         for idx, choice in enumerate(result.choices):
             if not isinstance(choice, Choices):
@@ -1202,6 +1208,7 @@ def _set_streaming_output_attributes(
 def _finalize_sync_streaming_span(span: trace_api.Span, stream: Any) -> Any:
     output_messages: Dict[int, Dict[str, Any]] = {}
     usage_stats = None
+    response_model: Optional[str] = None
     aggregated_output: Optional[str] = None
     try:
         for token in stream:
@@ -1236,6 +1243,8 @@ def _finalize_sync_streaming_span(span: trace_api.Span, stream: Any) -> Any:
                             entry["reasoning_items"] = reasoning_items
                         if tool_calls := getattr(delta, "tool_calls", None):
                             _accumulate_tool_calls(tool_calls, entry.setdefault("tool_calls", {}))
+            if isinstance(token_model := getattr(token, "model", None), str) and token_model:
+                response_model = token_model
             usage_attrs = getattr(token, "usage", None)
             if usage_attrs:
                 usage_stats = usage_attrs
@@ -1256,12 +1265,14 @@ def _finalize_sync_streaming_span(span: trace_api.Span, stream: Any) -> Any:
                 _set_streaming_output_attributes(span, output_messages, usage_stats)
             except Exception:
                 logger.exception("Failed to record partial streaming span output")
+        span.set_attributes(get_llm_response_model_name_attributes(response_model))
         span.end()
 
 
 async def _finalize_streaming_span(span: trace_api.Span, stream: Any) -> Any:
     output_messages: Dict[int, Dict[str, Any]] = {}
     usage_stats = None
+    response_model: Optional[str] = None
     aggregated_output: Optional[str] = None
     try:
         async for token in stream:
@@ -1296,6 +1307,8 @@ async def _finalize_streaming_span(span: trace_api.Span, stream: Any) -> Any:
                             entry["reasoning_items"] = reasoning_items
                         if tool_calls := getattr(delta, "tool_calls", None):
                             _accumulate_tool_calls(tool_calls, entry.setdefault("tool_calls", {}))
+            if isinstance(token_model := getattr(token, "model", None), str) and token_model:
+                response_model = token_model
             usage_attrs = getattr(token, "usage", None)
             if usage_attrs:
                 usage_stats = usage_attrs
@@ -1315,6 +1328,7 @@ async def _finalize_streaming_span(span: trace_api.Span, stream: Any) -> Any:
                 _set_streaming_output_attributes(span, output_messages, usage_stats)
             except Exception:
                 logger.exception("Failed to record partial streaming span output")
+        span.set_attributes(get_llm_response_model_name_attributes(response_model))
         span.end()
 
 
