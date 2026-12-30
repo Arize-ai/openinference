@@ -41,6 +41,8 @@ from openinference.instrumentation import (
     get_llm_attributes,
     get_llm_invocation_parameter_attributes,
     get_llm_provider_attributes,
+    get_llm_request_model_name_attributes,
+    get_llm_response_model_name_attributes,
     get_llm_tool_attributes,
     get_output_attributes,
     safe_json_dumps,
@@ -416,6 +418,7 @@ def _instrument_func_type_completion(span: trace_api.Span, kwargs: Dict[str, Any
     model = kwargs.get("model")
     if model:
         span.set_attribute(SpanAttributes.LLM_MODEL_NAME, model)
+        span.set_attributes(get_llm_request_model_name_attributes(model))
         provider = _get_oi_provider_from_litellm_model_name(model)
         span.set_attributes(get_llm_provider_attributes(provider))
 
@@ -760,6 +763,9 @@ def _finalize_span(span: trace_api.Span, result: Any) -> None:
     from litellm.types.utils import Choices, EmbeddingResponse, ImageResponse, ModelResponse
 
     if isinstance(result, ModelResponse):
+        # The model that actually produced the answer; may differ from the requested one
+        # (router fallbacks, caching groups, provider aliases).
+        span.set_attributes(get_llm_response_model_name_attributes(getattr(result, "model", None)))
         _set_output_message_value(span, result)
         for idx, choice in enumerate(result.choices):
             if not isinstance(choice, Choices):
