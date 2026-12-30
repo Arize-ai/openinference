@@ -1029,9 +1029,10 @@ describe("OpenAIInstrumentation", () => {
 
     it("leaves the status unset when the stream is aborted", async () => {
       // Like the SDK, the stream waits on the server and then ends quietly once aborted
-      const controller = mockStream(
-        [contentChunk("This is ")],
-        (signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve())),
+      const controller = mockStream([contentChunk("This is ")], (signal) =>
+        signal.aborted
+          ? Promise.resolve()
+          : new Promise((resolve) => signal.addEventListener("abort", () => resolve())),
       );
       for await (const _chunk of await createStream()) {
         controller.abort();

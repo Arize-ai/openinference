@@ -4,7 +4,7 @@
     "outDir": "dist",
     "rootDir": ".",
     "types": ["node", "vitest/globals"],
-    "lib": ["ES2020", "DOM"]
+    "lib": ["ES2021", "DOM"]
   },
   "files": [],
   "include": ["src/**/*.ts", "test/**/*.ts"],

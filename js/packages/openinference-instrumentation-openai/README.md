@@ -73,6 +73,10 @@ Browser code is visible to the people who use the app, so you may want to keep p
 | Responses (`responses.create`, incl. streaming)               | `LLM`       | `OpenAI Responses`        |
 | Decisions (`decisions.create`, requires `openai` >= 7.30.0)   | `DECISION`  | `OpenAI Decisions`        |
 
+### Streaming lifecycle
+
+Streaming responses (`chat.completions.create`, `responses.create`, and `images.*` with `stream: true`) are observed lazily as the caller reads them rather than eagerly consuming a background `tee()` copy, preserving backpressure and early-exit cancellation. Spans end immediately when the stream finishes, errors, returns early (`break`, `iterator.return()`, `toReadableStream().cancel()`), or is aborted via `stream.controller.abort()`. Streams or `tee()` branches dropped without being drained, closed, or aborted are finalized via `FinalizationRegistry` when garbage-collected; because JavaScript GC timing is non-deterministic (and may not run before process exit), close or abort abandoned streams explicitly when deterministic span export is required.
+
 ### Decisions API
 
 Calls to the [Decisions API](https://developers.openai.com/api/docs/guides/decisions) are recorded as
