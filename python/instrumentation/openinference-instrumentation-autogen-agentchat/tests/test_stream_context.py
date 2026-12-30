@@ -13,6 +13,7 @@ from autogen_core.models import UserMessage
 from autogen_ext.models.openai import OpenAIChatCompletionClient
 from autogen_ext.models.replay import ReplayChatCompletionClient
 from openai.types.chat import ChatCompletionChunk
+from opentelemetry import context as context_api
 from opentelemetry import trace as trace_api
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
@@ -245,3 +246,20 @@ async def test_run_stream_failing_at_the_call_still_ends_its_span(
     (span,) = in_memory_span_exporter.get_finished_spans()
     assert [event.name for event in span.events] == ["exception"]
     assert _current_span_id() == trace_api.INVALID_SPAN_ID
+
+
+async def test_context_set_by_the_reader_between_items_reaches_the_source(
+    tracer_provider: trace_api.TracerProvider,
+) -> None:
+    async def source() -> AsyncGenerator[Any, None]:
+        yield context_api.get_value("tenant")
+        yield context_api.get_value("tenant")
+
+    span = tracer_provider.get_tracer("test").start_span("stream")
+    async with _SpanStream(span, source) as items:
+        assert await items.__anext__() is None
+        token = context_api.attach(context_api.set_value("tenant", "acme"))
+        try:
+            assert await items.__anext__() == "acme"
+        finally:
+            context_api.detach(token)

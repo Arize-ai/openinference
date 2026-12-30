@@ -79,16 +79,16 @@ class _SpanStream(Generic[_Item]):
         self._span = span
         self._open_source = open_source
         self._source: Optional[AsyncGenerator[_Item, None]] = None
-        self._source_context = trace_api.set_span_in_context(span)
+        self._source_span = span
 
     @contextmanager
     def _source_is_running(self) -> Iterator[None]:
-        token = context_api.attach(self._source_context)
+        token = context_api.attach(trace_api.set_span_in_context(self._source_span))
         try:
             yield
         finally:
             # AutoGen can leave a span of its own open between items.
-            self._source_context = context_api.get_current()
+            self._source_span = trace_api.get_current_span()
             context_api.detach(token)
 
     def __aiter__(self) -> "_SpanStream[_Item]":
