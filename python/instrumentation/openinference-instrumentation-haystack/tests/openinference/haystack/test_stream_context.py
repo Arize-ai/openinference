@@ -182,10 +182,12 @@ class TestRunAsyncGeneratorContext:
     ) -> None:
         pipeline = AsyncPipeline()
         pipeline.add_component("explode", Explode())
-        with pytest.raises(Exception, match="boom"):
+        with pytest.raises(Exception, match="boom") as raised:
             async for _ in pipeline.run_async_generator({"explode": {"text": "hi"}}):
                 pass
         assert trace_api.get_current_span() is caller_span
         (span,) = _spans(in_memory_span_exporter, _GENERATOR_SPAN)
         assert span.status.status_code == trace_api.StatusCode.ERROR
+        assert span.status.description == str(raised.value)
+        assert [event.name for event in span.events] == ["exception"]
         assert span.end_time is not None

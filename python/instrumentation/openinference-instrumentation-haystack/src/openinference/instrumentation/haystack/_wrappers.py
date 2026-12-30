@@ -314,11 +314,7 @@ class _AsyncPipelineRunAsyncGeneratorWrapper:
 
         except Exception as exception:
             span.record_exception(exception)
-            span.set_status(
-                trace_api.Status(
-                    trace_api.StatusCode.ERROR, f"{type(exception).__name__}: {exception}"
-                )
-            )
+            span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
             raise
         finally:
             try:
