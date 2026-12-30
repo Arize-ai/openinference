@@ -1,12 +1,19 @@
+import json
+from io import BytesIO
 from pathlib import Path
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Iterator
+from unittest.mock import patch
 
 import aioboto3
 import boto3
 import pytest
 from aioresponses import aioresponses
+from botocore.awsrequest import AWSResponse
 from opentelemetry.sdk import trace as trace_sdk
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
+
+from openinference.instrumentation.bedrock._attribute_extractor import AttributeExtractor
 
 _CASSETTES_DIR = Path(__file__).parent / "cassettes"
 _CLIENT_KWARGS = {
@@ -319,3 +326,122 @@ async def test_async_retrieve_and_generate_stream(
                 events.append(event)
     assert len(events) > 0
     validate_rag_span_attributes(in_memory_span_exporter)
+
+
+_RAG_URL = "https://bedrock-agent-runtime.ap-south-1.amazonaws.com/retrieveAndGenerate"
+_RETRIEVE_URL = (
+    "https://bedrock-agent-runtime.ap-south-1.amazonaws.com/knowledgebases/SSGLURQ9A5/retrieve"
+)
+# Only ``sessionId`` and ``output`` are required members of the RetrieveAndGenerate response.
+_RAG_BODIES_WITHOUT_DOCUMENTS = [
+    pytest.param({}, id="citations-missing"),
+    pytest.param({"citations": None}, id="citations-null"),
+    pytest.param({"citations": [{}]}, id="references-missing"),
+    pytest.param({"citations": [{"retrievedReferences": None}]}, id="references-null"),
+]
+
+
+class _RawBody(BytesIO):
+    """The subset of urllib3's response that botocore reads the body from."""
+
+    def stream(self, **_: Any) -> Iterator[bytes]:
+        yield self.read()
+
+
+def _sync_client_returning(body: Dict[str, Any]) -> Any:
+    """Create a client that parses ``body`` as if Bedrock had sent it, without any network."""
+
+    def _respond(request: Any, **_: Any) -> AWSResponse:
+        headers = {"Content-Type": "application/json"}
+        return AWSResponse(request.url, 200, headers, _RawBody(json.dumps(body).encode()))
+
+    client = boto3.client("bedrock-agent-runtime", **_CLIENT_KWARGS)
+    client.meta.events.register("before-send.bedrock-agent-runtime.*", _respond)
+    return client
+
+
+def _assert_rag_span_without_documents(in_memory_span_exporter: InMemorySpanExporter) -> None:
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    assert span.status.status_code is StatusCode.OK
+    attributes = dict(span.attributes or {})
+    assert attributes["output.value"] == "The answer."
+    assert not any(key.startswith("retrieval.documents") for key in attributes)
+
+
+@pytest.mark.parametrize("extra", _RAG_BODIES_WITHOUT_DOCUMENTS)
+def test_retrieve_and_generate_without_documents(
+    extra: Dict[str, Any], in_memory_span_exporter: InMemorySpanExporter
+) -> None:
+    client = _sync_client_returning(
+        {"sessionId": "session-1", "output": {"text": "The answer."}, **extra}
+    )
+    response = client.retrieve_and_generate(**_RETRIEVE_AND_GENERATE_KB_ATTRIBUTES)
+    assert response["output"]["text"] == "The answer."
+    _assert_rag_span_without_documents(in_memory_span_exporter)
+
+
+@pytest.mark.parametrize("extra", _RAG_BODIES_WITHOUT_DOCUMENTS)
+async def test_async_retrieve_and_generate_without_documents(
+    extra: Dict[str, Any], in_memory_span_exporter: InMemorySpanExporter
+) -> None:
+    body = {"sessionId": "session-1", "output": {"text": "The answer."}, **extra}
+    with aioresponses() as m:
+        m.post(_RAG_URL, body=json.dumps(body), headers={"Content-Type": "application/json"})
+        session = aioboto3.session.Session(region_name=_CLIENT_KWARGS["region_name"])
+        async with session.client("bedrock-agent-runtime", **_CLIENT_KWARGS) as client:
+            response = await client.retrieve_and_generate(**_RETRIEVE_AND_GENERATE_KB_ATTRIBUTES)
+    assert response["output"]["text"] == "The answer."
+    _assert_rag_span_without_documents(in_memory_span_exporter)
+
+
+@pytest.mark.parametrize(
+    "operation, request_kwargs, extractor",
+    [
+        pytest.param(
+            "retrieve",
+            _RETRIEVE_ATTRIBUTES,
+            "extract_bedrock_retrieve_input_attributes",
+            id="retrieve-request",
+        ),
+        pytest.param(
+            "retrieve",
+            _RETRIEVE_ATTRIBUTES,
+            "extract_bedrock_retrieve_response_attributes",
+            id="retrieve-response",
+        ),
+        pytest.param(
+            "retrieve_and_generate",
+            _RETRIEVE_AND_GENERATE_KB_ATTRIBUTES,
+            "extract_bedrock_rag_input_attributes",
+            id="retrieve-and-generate-request",
+        ),
+        pytest.param(
+            "retrieve_and_generate",
+            _RETRIEVE_AND_GENERATE_KB_ATTRIBUTES,
+            "extract_bedrock_rag_response_attributes",
+            id="retrieve-and-generate-response",
+        ),
+    ],
+)
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+async def test_rag_attribute_extraction_errors_do_not_reach_the_caller(
+    is_async: bool,
+    operation: str,
+    request_kwargs: Dict[str, Any],
+    extractor: str,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    body = {"sessionId": "session-1", "output": {"text": "The answer."}, "retrievalResults": []}
+    with patch.object(AttributeExtractor, extractor, side_effect=RuntimeError("boom")):
+        if is_async:
+            with aioresponses() as m:
+                url = _RETRIEVE_URL if operation == "retrieve" else _RAG_URL
+                m.post(url, body=json.dumps(body), headers={"Content-Type": "application/json"})
+                session = aioboto3.session.Session(region_name=_CLIENT_KWARGS["region_name"])
+                async with session.client("bedrock-agent-runtime", **_CLIENT_KWARGS) as client:
+                    response = await getattr(client, operation)(**request_kwargs)
+        else:
+            response = getattr(_sync_client_returning(body), operation)(**request_kwargs)
+    assert response["ResponseMetadata"]["HTTPStatusCode"] == 200
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    assert span.status.status_code is StatusCode.OK

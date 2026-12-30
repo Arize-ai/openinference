@@ -1528,8 +1528,8 @@ class AttributeExtractor:
 
         Args:
             response: Response from the retrieve_and_generate operation, typed as
-                      RetrieveAndGenerateResponseTypeDef (citations and output are required;
-                      output.text is required).
+                      RetrieveAndGenerateResponseTypeDef (output and output.text are required;
+                      citations may be absent).
 
         Returns:
             Dict[str, Any]: A dictionary of OpenTelemetry attributes containing:
@@ -1545,9 +1545,8 @@ class AttributeExtractor:
         """
         index = 0
         attributes: Dict[str, Any] = {}
-        for citation in response["citations"]:
-            documents = citation["retrievedReferences"] if "retrievedReferences" in citation else []
-            for document in documents:
+        for citation in response.get("citations") or []:
+            for document in citation.get("retrievedReferences") or []:
                 attributes |= cls.get_document_attributes(index, document)
                 index += 1
         return {
