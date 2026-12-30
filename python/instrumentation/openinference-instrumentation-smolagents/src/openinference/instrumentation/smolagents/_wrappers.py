@@ -1,5 +1,5 @@
+import logging
 from collections.abc import Generator
-from contextlib import suppress
 from enum import Enum
 from inspect import signature
 from typing import (
@@ -42,6 +42,10 @@ from openinference.semconv.trace import (
 
 if TYPE_CHECKING:
     from smolagents.tools import Tool  # type: ignore[import-untyped]
+
+
+logger = logging.getLogger(__name__)
+logger.addHandler(logging.NullHandler())
 
 
 def _flatten(mapping: Optional[Mapping[str, Any]]) -> Iterator[Tuple[str, AttributeValue]]:
@@ -218,8 +222,12 @@ class _RunWrapper:
                 else:
                     span.set_status(trace_api.StatusCode.OK)
                 finally:
-                    with suppress(RuntimeError):
+                    try:
                         stream.close()
+                    except Exception as e:
+                        # smolagents yields from a `finally`, so an early close always raises this.
+                        if str(e) != "generator ignored GeneratorExit":
+                            logger.exception("Failed to close the smolagents stream")
 
                     if final_answer_step is not None:
                         span.set_attribute(OUTPUT_VALUE, str(final_answer_step.output))

@@ -5,14 +5,16 @@ from contextvars import ContextVar, copy_context
 from typing import Any, Callable, Generator, Optional, Sequence
 
 import pytest
+from openai.types.chat import ChatCompletion
 from opentelemetry import trace as trace_api
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from smolagents import Tool
 from smolagents.agents import CodeAgent  # type: ignore[import-untyped]
-from smolagents.models import ChatMessage  # type: ignore[import-untyped]
+from smolagents.models import ChatMessage, OpenAIServerModel  # type: ignore[import-untyped]
 
-from openinference.instrumentation import suppress_tracing
+from openinference.instrumentation import suppress_tracing, using_session
+from openinference.semconv.trace import SpanAttributes
 
 _STEP_ONE = """
 Thought: First look around.
@@ -48,12 +50,13 @@ class _ScriptedModel:
     __call__ = generate
 
 
-def _agent(replies: Optional[list[str]] = None) -> CodeAgent:
+def _agent(replies: Optional[list[str]] = None, **kwargs: Any) -> CodeAgent:
     return CodeAgent(
         tools=[],
         model=_ScriptedModel(replies or [_STEP_ONE, _FINAL]),
         max_steps=3,
         verbosity_level=-1,
+        **kwargs,
     )
 
 
@@ -86,6 +89,7 @@ class TestStreamContext:
         self,
         close: bool,
         caller_span: trace_api.Span,
+        caplog: pytest.LogCaptureFixture,
         in_memory_span_exporter: InMemorySpanExporter,
     ) -> None:
         stream = _agent().run("task", stream=True)
@@ -95,6 +99,7 @@ class TestStreamContext:
         else:
             del stream
             gc.collect()
+        assert not caplog.records
         _assert_caller_context(caller_span)
         spans = in_memory_span_exporter.get_finished_spans()
         run_span = _span(spans, "CodeAgent.run")
@@ -109,6 +114,25 @@ class TestStreamContext:
         stream = _agent().run("task", stream=True)
         next(stream)
         stream.close()
+
+    def test_step_callback_failing_on_close_still_ends_the_run_span(
+        self,
+        caller_span: trace_api.Span,
+        caplog: pytest.LogCaptureFixture,
+        in_memory_span_exporter: InMemorySpanExporter,
+    ) -> None:
+        def fail(*args: Any, **kwargs: Any) -> None:
+            raise ValueError("callback failed")
+
+        stream = _agent(step_callbacks=[fail]).run("task", stream=True)
+        next(stream)
+        stream.close()
+        _assert_caller_context(caller_span)
+        assert _span(in_memory_span_exporter.get_finished_spans(), "CodeAgent.run").end_time
+        (record,) = caplog.records
+        assert record.getMessage() == "Failed to close the smolagents stream"
+        assert record.exc_info is not None
+        assert str(record.exc_info[1]) == "callback failed"
 
     def test_exception_in_consumer_loop_restores_context(
         self, caller_span: trace_api.Span, in_memory_span_exporter: InMemorySpanExporter
@@ -186,6 +210,46 @@ class TestStreamContext:
             list(stream)
         names = [span.name for span in in_memory_span_exporter.get_finished_spans()]
         assert names == ["CodeAgent.run"]
+
+    def test_session_set_while_reading_applies_to_the_steps(
+        self, in_memory_span_exporter: InMemorySpanExporter
+    ) -> None:
+        stream = _agent().run("task", stream=True)
+        with using_session("s-1"):
+            list(stream)
+        spans = in_memory_span_exporter.get_finished_spans()
+        for name in ("Step 1", "FinalAnswerTool", "Step 2"):
+            attributes = _span(spans, name).attributes
+            assert attributes is not None
+            assert attributes.get(SpanAttributes.SESSION_ID) == "s-1"
+
+    def test_llm_span_nests_under_its_step(
+        self, in_memory_span_exporter: InMemorySpanExporter
+    ) -> None:
+        model = OpenAIServerModel(model_id="gpt-4o", api_key="test")
+        completion = ChatCompletion.model_validate(
+            {
+                "id": "c",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "gpt-4o",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": _FINAL},
+                    }
+                ],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            }
+        )
+        model.client.chat.completions.create = lambda **kwargs: completion
+        agent = CodeAgent(tools=[], model=model, max_steps=1, verbosity_level=-1)
+        list(agent.run("task", stream=True))
+        spans = in_memory_span_exporter.get_finished_spans()
+        (llm_span,) = [span for span in spans if span.name.endswith(".generate")]
+        assert llm_span.parent is not None
+        assert llm_span.parent.span_id == _span(spans, "Step 1").context.span_id
 
     def test_context_variables_set_by_the_reader_reach_the_model(self) -> None:
         tenant: ContextVar[str] = ContextVar("tenant", default="unset")
