@@ -33,6 +33,9 @@ from openinference.instrumentation.strands_agents.semantic_conventions import (
     GEN_AI_SYSTEM_INSTRUCTIONS,
     GEN_AI_TOOL_CALL_ARGUMENTS,
     GEN_AI_TOOL_CALL_RESULT,
+    GEN_AI_TOOL_DEFINITIONS,
+    GEN_AI_TOOL_DESCRIPTION,
+    GEN_AI_TOOL_JSON_SCHEMA,
     GEN_AI_TOOL_NAME,
     GEN_AI_USAGE_CACHE_CREATION_TOKENS,
     GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS,
@@ -73,6 +76,17 @@ _RAW_INPUT_CONTENT = frozenset(
 )
 _RAW_OUTPUT_CONTENT = frozenset(
     {GEN_AI_OUTPUT_MESSAGES, GEN_AI_TOOL_CALL_RESULT, GenAIAttributes.COMPLETION}
+)
+# Raw Strands attributes that describe tools advertised to or executed by the agent.
+# Kept out of `metadata` and dropped whenever TraceConfig hides tools or inputs.
+_RAW_TOOL_DEFINITIONS = frozenset(
+    {
+        GenAIAttributes.AGENT_TOOLS,
+        "agent.tools",
+        GEN_AI_TOOL_DEFINITIONS,
+        GEN_AI_TOOL_DESCRIPTION,
+        GEN_AI_TOOL_JSON_SCHEMA,
+    }
 )
 
 # Legacy Strands events and the side of the span whose content they carry.
@@ -214,6 +228,8 @@ class StrandsAgentsToOpenInferenceProcessor(SpanProcessor):
             hidden |= _RAW_INPUT_CONTENT
         if hide_output:
             hidden |= _RAW_OUTPUT_CONTENT
+        if config.hide_inputs or config.hide_llm_tools:
+            hidden |= _RAW_TOOL_DEFINITIONS
         return {key: value for key, value in attrs.items() if key not in hidden}
 
     def _strip_hidden_events(self, config: TraceConfig, span: ReadableSpan) -> None:
@@ -222,7 +238,8 @@ class StrandsAgentsToOpenInferenceProcessor(SpanProcessor):
         Used when the conversion fails, because the events are then exported as they are.
         """
         hide_input, hide_output = self._hidden_sides(config)
-        if not (hide_input or hide_output) or not getattr(span, "_events", None):
+        hide_tools = bool(config.hide_inputs or config.hide_llm_tools)
+        if not (hide_input or hide_output or hide_tools) or not getattr(span, "_events", None):
             return
 
         def is_hidden(event: Any) -> bool:
@@ -231,6 +248,7 @@ class StrandsAgentsToOpenInferenceProcessor(SpanProcessor):
             return bool(
                 (hide_input and (name in _INPUT_EVENTS or keys & _RAW_INPUT_CONTENT))
                 or (hide_output and (name in _OUTPUT_EVENTS or keys & _RAW_OUTPUT_CONTENT))
+                or (hide_tools and keys & _RAW_TOOL_DEFINITIONS)
             )
 
         span._events = [event for event in span._events if not is_hidden(event)]
@@ -1199,14 +1217,13 @@ class StrandsAgentsToOpenInferenceProcessor(SpanProcessor):
             final_attrs: Transformed OpenInference attributes being built
         """
         metadata = {}
-        # Skip keys that have already been processed into OpenInference format:
+        # Skip keys that have already been processed into OpenInference format or carry
+        # raw content/tool definitions that TraceConfig may hide:
         # - gen_ai.prompt/completion → llm.input_messages/llm.output_messages
         # - gen_ai.agent.tools/agent.tools → llm.tools.{idx}.*
-        # Including these in metadata would be redundant and bloat span data.
-        # Prompt and message content is skipped as well so it is not exported a third time.
+        # Including these in metadata would duplicate them and bypass TraceConfig masking.
         skip_keys = {
-            GenAIAttributes.AGENT_TOOLS,
-            "agent.tools",
+            *_RAW_TOOL_DEFINITIONS,
             *_RAW_INPUT_CONTENT,
             *_RAW_OUTPUT_CONTENT,
         }

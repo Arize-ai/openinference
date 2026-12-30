@@ -6,13 +6,17 @@ change in what Strands records shows up when the `-latest` target installs a new
 
 import inspect
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, List, Optional
 
 import pytest
 from opentelemetry.sdk import trace as trace_sdk
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from strands import Agent
+from strands import tool as strands_tool
+from strands.models.model import Model
+from strands.telemetry import tracer as strands_tracer
 from strands.telemetry.tracer import Tracer
 
 from openinference.instrumentation import TraceConfig, using_trace_config
@@ -492,3 +496,215 @@ def test_zero_argument_tool_span_keeps_its_input(
     call = f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.message.tool_calls.0.tool_call"
     assert attributes[f"{call}.function.arguments"] == "{}"
     assert attributes[SpanAttributes.OUTPUT_VALUE] == "12:00"
+
+
+TOOL_DEFINITION_KEYS = {
+    "gen_ai.agent.tools",
+    "agent.tools",
+    "gen_ai.tool.definitions",
+    "gen_ai.tool.description",
+    "gen_ai.tool.json_schema",
+}
+
+CALLED_TOOL_DOC = "SECRET_WEATHER_DOC: internal weather lookup"
+UNCALLED_TOOL_DOC = "SECRET_VAULT_DOC: internal vault reader"
+
+
+@strands_tool
+def lookup_weather(city: str) -> str:
+    """SECRET_WEATHER_DOC: internal weather lookup"""
+    return f"Sunny in {city}"
+
+
+@strands_tool
+def uncalled_vault(secret_key: str) -> str:
+    """SECRET_VAULT_DOC: internal vault reader"""
+    return f"value:{secret_key}"
+
+
+class _TwoTurnStubModel(Model):
+    """Stub Strands Model that invokes `lookup_weather` on turn 1 and replies on turn 2."""
+
+    def __init__(self) -> None:
+        self._calls = 0
+        self._config: Dict[str, Any] = {"model_id": "stub-model"}
+
+    def update_config(self, **model_config: Any) -> None:
+        self._config.update(model_config)
+
+    def get_config(self) -> Dict[str, Any]:
+        return self._config
+
+    async def stream(self, *args: Any, **kwargs: Any) -> AsyncGenerator[Any, None]:
+        self._calls += 1
+        if self._calls == 1:
+            yield {"messageStart": {"role": "assistant"}}
+            yield {
+                "contentBlockStart": {
+                    "start": {"toolUse": {"toolUseId": "call_1", "name": "lookup_weather"}}
+                }
+            }
+            yield {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"city": "Paris"}'}}}}
+            yield {"contentBlockStop": {}}
+            yield {"messageStop": {"stopReason": "tool_use"}}
+            yield {
+                "metadata": {
+                    "usage": {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15},
+                    "metrics": {"latencyMs": 1},
+                }
+            }
+        else:
+            yield {"messageStart": {"role": "assistant"}}
+            yield {"contentBlockDelta": {"delta": {"text": "It is sunny in Paris."}}}
+            yield {"contentBlockStop": {}}
+            yield {"messageStop": {"stopReason": "end_turn"}}
+            yield {
+                "metadata": {
+                    "usage": {"inputTokens": 20, "outputTokens": 5, "totalTokens": 25},
+                    "metrics": {"latencyMs": 1},
+                }
+            }
+
+    async def structured_output(self, *args: Any, **kwargs: Any) -> AsyncGenerator[Any, None]:
+        raise NotImplementedError
+        yield {}
+
+
+def _run_two_tool_agent(
+    monkeypatch: pytest.MonkeyPatch,
+    tracer_provider: trace_sdk.TracerProvider,
+    exporter: InMemorySpanExporter,
+    opt_in: str,
+    config: Optional[TraceConfig] = None,
+    use_context_hide_llm_tools: bool = False,
+) -> tuple[Tracer, List[ReadableSpan]]:
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", opt_in)
+    tracer = Tracer()
+    if "gen_ai_latest_experimental" in opt_in and not getattr(
+        tracer, "use_latest_genai_conventions", False
+    ):
+        pytest.skip("this Strands version has no latest GenAI conventions")
+    if "gen_ai_tool_definitions" in opt_in and not getattr(
+        tracer, "_include_tool_definitions", False
+    ):
+        pytest.skip("this Strands version has no gen_ai_tool_definitions opt-in")
+    tracer.tracer = tracer_provider.get_tracer("strands-test")
+    monkeypatch.setattr(strands_tracer, "_tracer_instance", tracer)
+    tracer_provider.add_span_processor(StrandsAgentsToOpenInferenceProcessor(config=config))
+    tracer_provider.add_span_processor(SimpleSpanProcessor(exporter))
+    agent = Agent(
+        model=_TwoTurnStubModel(),
+        tools=[lookup_weather, uncalled_vault],
+        callback_handler=None,
+    )
+    if use_context_hide_llm_tools:
+        with using_trace_config(hide_llm_tools=True):
+            agent("What is the weather in Paris?")
+    else:
+        agent("What is the weather in Paris?")
+    return tracer, list(exporter.get_finished_spans())
+
+
+@pytest.mark.parametrize(
+    "opt_in",
+    [
+        "",
+        "gen_ai_tool_definitions",
+        "gen_ai_latest_experimental,gen_ai_tool_definitions",
+    ],
+    ids=["default", "tool_definitions", "latest_and_tool_definitions"],
+)
+@pytest.mark.parametrize(
+    "config,use_context",
+    [
+        (TraceConfig(hide_llm_tools=True), False),
+        (TraceConfig(hide_inputs=True), False),
+        (None, True),
+    ],
+    ids=["hide_llm_tools", "hide_inputs", "using_trace_config_hide_llm_tools"],
+)
+def test_hide_llm_tools_and_hide_inputs_mask_raw_tool_attributes_and_metadata(
+    opt_in: str,
+    config: Optional[TraceConfig],
+    use_context: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    tracer_provider: trace_sdk.TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    _, spans = _run_two_tool_agent(
+        monkeypatch,
+        tracer_provider,
+        in_memory_span_exporter,
+        opt_in=opt_in,
+        config=config,
+        use_context_hide_llm_tools=use_context,
+    )
+    assert spans
+
+    for span in spans:
+        attributes = dict(span.attributes or {})
+        assert not [k for k in attributes if k.startswith(SpanAttributes.LLM_TOOLS)]
+        assert not TOOL_DEFINITION_KEYS & set(attributes)
+        metadata = json.loads(str(attributes.get(SpanAttributes.METADATA, "{}")))
+        assert not TOOL_DEFINITION_KEYS & set(metadata)
+        serialized = json.dumps(attributes, default=str)
+        assert "uncalled_vault" not in serialized
+        assert CALLED_TOOL_DOC not in serialized
+        assert UNCALLED_TOOL_DOC not in serialized
+
+    tool_spans = [
+        s
+        for s in spans
+        if (s.attributes or {}).get(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "TOOL"
+    ]
+    assert len(tool_spans) == 1
+    tool_attrs = dict(tool_spans[0].attributes or {})
+    assert tool_attrs[SpanAttributes.TOOL_NAME] == "lookup_weather"
+    assert tool_attrs[SpanAttributes.OUTPUT_VALUE] == "Sunny in Paris"
+
+
+@pytest.mark.parametrize(
+    "opt_in",
+    ["", "gen_ai_tool_definitions"],
+    ids=["default", "tool_definitions"],
+)
+def test_unmasked_agent_keeps_tool_attributes_off_metadata(
+    opt_in: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tracer_provider: trace_sdk.TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    _, spans = _run_two_tool_agent(
+        monkeypatch,
+        tracer_provider,
+        in_memory_span_exporter,
+        opt_in=opt_in,
+        config=TraceConfig(hide_llm_tools=False, hide_inputs=False),
+    )
+
+    agent_spans = [
+        s
+        for s in spans
+        if (s.attributes or {}).get(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "AGENT"
+    ]
+    assert len(agent_spans) == 1
+    agent_attrs = dict(agent_spans[0].attributes or {})
+    assert "gen_ai.agent.tools" in agent_attrs
+    assert [k for k in agent_attrs if k.startswith(SpanAttributes.LLM_TOOLS)]
+    if "gen_ai_tool_definitions" in opt_in:
+        assert "gen_ai.tool.definitions" in agent_attrs
+        assert UNCALLED_TOOL_DOC in str(agent_attrs["gen_ai.tool.definitions"])
+
+    tool_spans = [
+        s
+        for s in spans
+        if (s.attributes or {}).get(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "TOOL"
+    ]
+    assert len(tool_spans) == 1
+    tool_attrs = dict(tool_spans[0].attributes or {})
+    assert tool_attrs["gen_ai.tool.description"] == CALLED_TOOL_DOC
+    assert "gen_ai.tool.json_schema" in tool_attrs
+
+    for span in spans:
+        metadata = json.loads(str((span.attributes or {}).get(SpanAttributes.METADATA, "{}")))
+        assert not TOOL_DEFINITION_KEYS & set(metadata)
