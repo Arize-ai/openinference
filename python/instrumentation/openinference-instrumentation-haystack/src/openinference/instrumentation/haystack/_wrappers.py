@@ -644,6 +644,31 @@ def _get_llm_token_count_attributes(response: Mapping[str, Any]) -> Iterator[Tup
                 yield LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING, reasoning_tokens
 
 
+def _get_llm_finish_reason_attributes(response: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
+    """
+    Extracts the finish reason from the response metadata of the first reply.
+    """
+    from haystack.dataclasses.chat_message import ChatMessage
+
+    finish_reason = None
+    if (
+        isinstance(response_meta := response.get("meta"), Sequence)
+        and response_meta
+        and isinstance(response_meta[0], dict)
+        and isinstance(meta_finish_reason := response_meta[0].get("finish_reason"), str)
+        and meta_finish_reason
+    ):
+        finish_reason = meta_finish_reason
+    elif (
+        isinstance(replies := response.get("replies"), Sequence)
+        and replies
+        and isinstance(reply := replies[0], ChatMessage)
+    ):
+        finish_reason = reply.meta.get("finish_reason")
+    if isinstance(finish_reason, str) and finish_reason:
+        yield LLM_FINISH_REASON, finish_reason
+
+
 def _get_llm_prompt_template_attributes_from_prompt_builder(
     component: "Component", run_bound_args: BoundArguments
 ) -> Iterator[Tuple[str, str]]:
@@ -959,6 +984,7 @@ def _set_component_runner_response_attributes(
                 **dict(_get_llm_model_provider_system_attributes(response, instance)),
                 **dict(_get_llm_output_message_attributes(response)),
                 **dict(_get_llm_token_count_attributes(response)),
+                **dict(_get_llm_finish_reason_attributes(response)),
             }
         )
     elif component_type is ComponentType.EMBEDDER:
@@ -1027,6 +1053,7 @@ EMBEDDING_TEXT = EmbeddingAttributes.EMBEDDING_TEXT
 EMBEDDING_VECTOR = EmbeddingAttributes.EMBEDDING_VECTOR
 INPUT_MIME_TYPE = SpanAttributes.INPUT_MIME_TYPE
 INPUT_VALUE = SpanAttributes.INPUT_VALUE
+LLM_FINISH_REASON = SpanAttributes.LLM_FINISH_REASON
 LLM_INPUT_MESSAGES = SpanAttributes.LLM_INPUT_MESSAGES
 LLM_INVOCATION_PARAMETERS = SpanAttributes.LLM_INVOCATION_PARAMETERS
 LLM_MODEL_NAME = SpanAttributes.LLM_MODEL_NAME
