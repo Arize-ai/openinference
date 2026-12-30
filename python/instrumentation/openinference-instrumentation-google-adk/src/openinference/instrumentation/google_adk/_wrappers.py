@@ -650,6 +650,8 @@ def _get_attributes_from_llm_response(
     yield SpanAttributes.OUTPUT_MIME_TYPE, OpenInferenceMimeTypeValues.JSON.value
     if obj.usage_metadata:
         yield from _get_attributes_from_usage_metadata(obj.usage_metadata)
+    if (finish_reason := obj.finish_reason) is not None:
+        yield SpanAttributes.LLM_FINISH_REASON, str(getattr(finish_reason, "value", finish_reason))
     if obj.content:
         yield from _get_attributes_from_content(
             obj.content, span_attribute=SpanAttributes.LLM_OUTPUT_MESSAGES, message_index=0

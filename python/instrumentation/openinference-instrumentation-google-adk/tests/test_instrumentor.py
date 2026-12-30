@@ -845,6 +845,7 @@ async def test_google_adk_instrumentor(
     assert call_llm_attributes0.pop("llm.token_count.total", None) == 113
     assert call_llm_attributes0.pop("llm.tools.0.tool.json_schema", None)
     assert call_llm_attributes0.pop("llm.provider", None) == "google"
+    assert call_llm_attributes0.pop(SpanAttributes.LLM_FINISH_REASON) == "STOP"
     assert not call_llm_attributes0
 
     tool_span = spans_by_name["execute_tool get_weather"][0]
@@ -937,6 +938,7 @@ async def test_google_adk_instrumentor(
     assert call_llm_attributes1.pop("llm.tools.0.tool.json_schema", None)
     assert call_llm_attributes1.pop("llm.provider", None) == "google"
     _pop_input_message_tool_call_ids(call_llm_attributes1)
+    assert call_llm_attributes1.pop(SpanAttributes.LLM_FINISH_REASON) == "STOP"
     assert not call_llm_attributes1
 
 
@@ -1071,6 +1073,7 @@ async def test_google_adk_instrumentor_multi_tool_call(
     assert call_llm_attributes0.pop("llm.tools.0.tool.json_schema", None)
     assert call_llm_attributes0.pop("llm.provider", None) == "google"
     # Output tokens include reasoning tokens.
+    assert call_llm_attributes0.pop(SpanAttributes.LLM_FINISH_REASON) == "STOP"
     assert not call_llm_attributes0
 
     tool_span = spans_by_name["execute_tool get_weather"][0]
@@ -1167,6 +1170,7 @@ async def test_google_adk_instrumentor_multi_tool_call(
     assert call_llm_attributes1.pop("llm.tools.0.tool.json_schema", None)
     assert call_llm_attributes1.pop("llm.provider", None) == "google"
     _pop_input_message_tool_call_ids(call_llm_attributes1)
+    assert call_llm_attributes1.pop(SpanAttributes.LLM_FINISH_REASON) == "STOP"
     assert not call_llm_attributes1
 
     tool_span1 = spans_by_name["execute_tool get_weather"][1]
@@ -1282,6 +1286,7 @@ async def test_google_adk_instrumentor_multi_tool_call(
     assert call_llm_attributes2.pop("llm.tools.0.tool.json_schema", None)
     assert call_llm_attributes2.pop("llm.provider", None) == "google"
     _pop_input_message_tool_call_ids(call_llm_attributes2)
+    assert call_llm_attributes2.pop(SpanAttributes.LLM_FINISH_REASON) == "STOP"
     assert not call_llm_attributes2
 
 
@@ -1519,6 +1524,7 @@ async def test_google_adk_instrumentor_multi_agent(
     assert call_llm_attributes0.pop("llm.token_count.total", None) == 334
     assert call_llm_attributes0.pop("llm.tools.0.tool.json_schema", None)
     assert call_llm_attributes0.pop("llm.provider", None) == "google"
+    assert call_llm_attributes0.pop(SpanAttributes.LLM_FINISH_REASON) == "STOP"
     assert not call_llm_attributes0
 
     # 4. execute_tool transfer_to_agent
@@ -1659,6 +1665,7 @@ async def test_google_adk_instrumentor_multi_agent(
     assert call_llm_attributes1.pop("llm.tools.1.tool.json_schema", None)
     assert call_llm_attributes1.pop("llm.provider", None) == "google"
     _pop_input_message_tool_call_ids(call_llm_attributes1)
+    assert call_llm_attributes1.pop(SpanAttributes.LLM_FINISH_REASON) == "STOP"
     assert not call_llm_attributes1
 
     # 7. execute_tool get_weather
@@ -1804,6 +1811,7 @@ async def test_google_adk_instrumentor_multi_agent(
     assert call_llm_attributes2.pop("llm.tools.1.tool.json_schema", None)
     assert call_llm_attributes2.pop("llm.provider", None) == "google"
     _pop_input_message_tool_call_ids(call_llm_attributes2)
+    assert call_llm_attributes2.pop(SpanAttributes.LLM_FINISH_REASON) == "STOP"
     assert not call_llm_attributes2
 
 
@@ -2007,6 +2015,7 @@ async def test_google_adk_instrumentor_image_artifacts(
     assert call_llm_attributes.pop("llm.provider", None) == "google"
     call_llm_attributes.pop("llm.tools.1.tool.json_schema", None)
     _pop_input_message_tool_call_ids(call_llm_attributes)
+    assert call_llm_attributes.pop(SpanAttributes.LLM_FINISH_REASON) == "STOP"
     assert not call_llm_attributes
 
     tool_span = spans_by_name["execute_tool load_remote_image"][0]

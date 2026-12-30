@@ -436,3 +436,36 @@ def test_a_collected_request_never_matches_a_later_one(
 
     successor = _request(_tool())
     assert not wrapper._request_attributes_written(span, successor)
+
+
+def test_finish_reason_is_recorded_from_the_llm_response() -> None:
+    response = LlmResponse(
+        content=types.Content(role="model", parts=[types.Part(text="done")]),
+        finish_reason=types.FinishReason.MAX_TOKENS,
+    )
+
+    attributes = dict(_wrappers._get_attributes_from_llm_response(response))
+
+    assert attributes.pop(SpanAttributes.LLM_FINISH_REASON) == "MAX_TOKENS"
+    assert isinstance(attributes.pop(SpanAttributes.OUTPUT_VALUE), str)
+    assert attributes.pop(SpanAttributes.OUTPUT_MIME_TYPE) == "application/json"
+    assert attributes.pop(f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.message.role") == "model"
+    assert (
+        attributes.pop(
+            f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.message.contents.0.message_content.type"
+        )
+        == "text"
+    )
+    assert (
+        attributes.pop(
+            f"{SpanAttributes.LLM_OUTPUT_MESSAGES}.0.message.contents.0.message_content.text"
+        )
+        == "done"
+    )
+    assert not attributes
+
+
+def test_finish_reason_is_absent_when_the_response_has_none() -> None:
+    attributes = dict(_wrappers._get_attributes_from_llm_response(_chunk("partial")))
+
+    assert SpanAttributes.LLM_FINISH_REASON not in attributes
