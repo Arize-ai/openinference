@@ -3,20 +3,25 @@ from __future__ import annotations
 import json
 import logging
 from abc import ABC
+from contextlib import contextmanager
 from enum import Enum
 from inspect import signature
+from types import TracebackType
 from typing import (
     TYPE_CHECKING,
     Any,
     AsyncGenerator,
     Callable,
     Dict,
+    Generic,
     Iterator,
     Literal,
     Mapping,
     Optional,
     Sequence,
     Tuple,
+    Type,
+    TypeVar,
     Union,
 )
 
@@ -27,8 +32,6 @@ from autogen_core.models import (
 from autogen_core.tools import Tool
 from opentelemetry import context as context_api
 from opentelemetry import trace as trace_api
-from opentelemetry.context import _RUNTIME_CONTEXT
-from opentelemetry.trace.propagation import _SPAN_KEY
 from opentelemetry.util.types import AttributeValue
 
 from autogen_agentchat.agents import AssistantAgent, BaseChatAgent
@@ -58,6 +61,60 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
+
+_Item = TypeVar("_Item")
+
+
+class _SpanStream(Generic[_Item]):
+    """An AutoGen stream that runs under its span, while the code reading it does not.
+
+    The span is made current each time AutoGen is asked for an item and removed again before
+    the item is returned, so a reader that abandons the stream keeps its own context. Leaving
+    the ``async with`` block closes AutoGen's generator and ends the span.
+    """
+
+    def __init__(
+        self, span: trace_api.Span, open_source: Callable[[], AsyncGenerator[_Item, None]]
+    ) -> None:
+        self._span = span
+        self._open_source = open_source
+        self._source: Optional[AsyncGenerator[_Item, None]] = None
+        self._source_span = span
+
+    @contextmanager
+    def _source_is_running(self) -> Iterator[None]:
+        token = context_api.attach(trace_api.set_span_in_context(self._source_span))
+        try:
+            yield
+        finally:
+            # AutoGen can leave a span of its own open between items.
+            self._source_span = trace_api.get_current_span()
+            context_api.detach(token)
+
+    def __aiter__(self) -> "_SpanStream[_Item]":
+        return self
+
+    async def __anext__(self) -> _Item:
+        with self._source_is_running():
+            if self._source is None:
+                self._source = self._open_source()
+            return await self._source.__anext__()
+
+    async def __aenter__(self) -> "_SpanStream[_Item]":
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc_value: Optional[BaseException],
+        traceback: Optional[TracebackType],
+    ) -> None:
+        try:
+            if self._source is not None:
+                with self._source_is_running():
+                    await self._source.aclose()
+        finally:
+            self._span.end()
 
 
 class _WithTracer(ABC):
@@ -211,23 +268,16 @@ class _AssistantAgentOnMessagesStreamWrapper(_WithTracer):
                 attributes=attributes,
             )
             span.set_status(trace_api.StatusCode.OK)
-            token = context_api.attach(context_api.set_value(_SPAN_KEY, span))
-            try:
-                async for event in generator:
-                    yield event
-            except GeneratorExit:
-                raise
-            except BaseException as exception:
-                span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
-                span.record_exception(exception)
-                raise
-            finally:
-                span.end()
+            async with _SpanStream(span, lambda: generator) as events:
                 try:
-                    _RUNTIME_CONTEXT.detach(token)
-                except Exception:
-                    # If the context is already detached, we can ignore the error.
-                    pass
+                    async for event in events:
+                        yield event
+                except GeneratorExit:
+                    raise
+                except BaseException as exception:
+                    span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
+                    span.record_exception(exception)
+                    raise
 
         return wrapped_generator()
 
@@ -264,23 +314,16 @@ class _BaseChatAgentOnMessagesStreamWrapper(_WithTracer):
                 attributes=attributes,
             )
             span.set_status(trace_api.StatusCode.OK)
-            token = context_api.attach(context_api.set_value(_SPAN_KEY, span))
-            try:
-                async for event in generator:
-                    yield event
-            except GeneratorExit:
-                raise
-            except BaseException as exception:
-                span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
-                span.record_exception(exception)
-                raise
-            finally:
-                span.end()
+            async with _SpanStream(span, lambda: generator) as events:
                 try:
-                    _RUNTIME_CONTEXT.detach(token)
-                except Exception:
-                    # If the context is already detached, we can ignore the error.
-                    pass
+                    async for event in events:
+                        yield event
+                except GeneratorExit:
+                    raise
+                except BaseException as exception:
+                    span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
+                    span.record_exception(exception)
+                    raise
 
         return wrapped_generator()
 
@@ -299,7 +342,7 @@ class _BaseGroupChatRunStreamWrapper(_WithTracer):
             return
 
         span_name = f"{instance.__class__.__name__}.run_stream"
-        with self._tracer.start_as_current_span(
+        span = self._tracer.start_span(
             span_name,
             attributes=dict(
                 _flatten(
@@ -315,7 +358,8 @@ class _BaseGroupChatRunStreamWrapper(_WithTracer):
             ),
             record_exception=False,
             set_status_on_exception=False,
-        ) as span:
+        )
+        async with _SpanStream(span, lambda: wrapped(*args, **kwargs)) as stream:
             group_chat = instance
             team_id = getattr(group_chat, "_team_id", None)
             participant_names = getattr(group_chat, "_participant_names", None)
@@ -329,7 +373,7 @@ class _BaseGroupChatRunStreamWrapper(_WithTracer):
                 span.set_attribute("participant_descriptions", participant_descriptions)
 
             try:
-                async for res in wrapped(*args, **kwargs):
+                async for res in stream:
                     if isinstance(res, TaskResult):
                         span.set_attributes(dict(get_output_attributes(res)))
                     yield res
@@ -552,7 +596,7 @@ class _BaseOpenAIChatCompletionClientCreateStreamWrapper(_WithTracer):
                 valid_kwargs[param_name] = param_value
 
         span_name = f"{instance.__class__.__name__}.create_stream"
-        with self._tracer.start_as_current_span(
+        span = self._tracer.start_span(
             span_name,
             attributes=dict(
                 _flatten(
@@ -567,9 +611,10 @@ class _BaseOpenAIChatCompletionClientCreateStreamWrapper(_WithTracer):
             ),
             record_exception=False,
             set_status_on_exception=False,
-        ) as span:
+        )
+        async with _SpanStream(span, lambda: wrapped(*args, **valid_kwargs)) as stream:
             try:
-                async for res in wrapped(*args, **valid_kwargs):
+                async for res in stream:
                     if isinstance(res, CreateResult):
                         # Extract output attributes and process tool calls in response
                         output_attributes = dict(get_output_attributes(res))
