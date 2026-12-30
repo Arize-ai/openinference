@@ -1,8 +1,8 @@
 import type { AttributeValue } from "@opentelemetry/api";
 import { describe, expect, test } from "vitest";
 
+import { mask } from "../../src";
 import { DefaultTraceConfig, REDACTED_VALUE } from "../../src/trace/trace-config/constants";
-import { mask } from "../../src/trace/trace-config/maskingRules";
 import type { TraceConfig, TraceConfigKey } from "../../src/trace/trace-config/types";
 import { assertUnreachable } from "../../src/utils";
 

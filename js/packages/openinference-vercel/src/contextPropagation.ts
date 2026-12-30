@@ -48,7 +48,7 @@ export const propagateContextAttributesToSpan = withSafety({
     const attributes = getAttributesFromContext(parentContext);
     if (Object.keys(attributes).length > 0) {
       const effectiveConfig = traceConfig ?? generateTraceConfig();
-      const { masked } = applyTraceConfigMaskingToAttributes(attributes, effectiveConfig);
+      const masked = applyTraceConfigMaskingToAttributes({ attributes, config: effectiveConfig });
       if (Object.keys(masked).length > 0) {
         span.setAttributes(masked);
       }

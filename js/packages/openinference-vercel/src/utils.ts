@@ -9,6 +9,7 @@ import {
   getInputAttributes,
   getOutputAttributes,
   isObjectWithStringKeys,
+  isUndefined,
   safelyJSONParse,
   safelyJSONStringify,
   type TraceConfig,
@@ -27,12 +28,7 @@ import {
   GenAIOperationNameToSpanKindMap,
   VercelSDKFunctionNameToSpanKindMap,
 } from "./constants.js";
-import {
-  applyTraceConfigMaskingToAttributes,
-  isOversizedBase64ImageAttribute,
-  maskOpenInferenceAttribute,
-  stripHiddenSourceAttributes,
-} from "./masking.js";
+import { applyTraceConfigMaskingToAttributes } from "./masking.js";
 import type { OpenInferenceIOConventionKey, SpanFilter } from "./types.js";
 import { isArrayOfObjects, isLikelyAISDKSpan, isStringArray } from "./typeUtils.js";
 import { VercelAISemanticConventions } from "./VercelAISemanticConventions.js";
@@ -1619,54 +1615,27 @@ export const addOpenInferenceAttributesToSpan = (
 ): void => {
   const effectiveConfig = traceConfig ?? generateTraceConfig();
   const isAISpan = isLikelyAISDKSpan(span);
-  const rawNewAttributes = {
-    ...safelyGetOpenInferenceAttributes(span.attributes),
-  };
-  const hasConvertedAttributes = Object.keys(rawNewAttributes).some(
-    (key) => key !== SemanticConventions.OPENINFERENCE_SPAN_KIND,
-  );
-  const { masked, hadOversizedInputBase64Image, hadOversizedOutputBase64Image } =
-    applyTraceConfigMaskingToAttributes(rawNewAttributes, effectiveConfig);
-  const oversizedFlags = {
-    hadOversizedInputBase64Image,
-    hadOversizedOutputBase64Image,
-  };
+  const attributes = safelyGetOpenInferenceAttributes(span.attributes) ?? {};
+  const spanKind = attributes[SemanticConventions.OPENINFERENCE_SPAN_KIND];
 
-  // newer versions of opentelemetry will not allow you to reassign
-  // the attributes object, so you must edit it by keyname instead
-  Object.entries(masked).forEach(([key, value]) => {
-    span.attributes[key] = value;
-  });
-
+  // Mask existing AI attributes alongside the conversion, keeping the converter's
+  // precedence. Unrelated spans retain their original attributes.
   if (isAISpan) {
-    Object.entries(span.attributes).forEach(([key, value]) => {
-      const oversizedKind = isOversizedBase64ImageAttribute(effectiveConfig, key, value);
-      if (oversizedKind === "input") {
-        oversizedFlags.hadOversizedInputBase64Image = true;
-      } else if (oversizedKind === "output") {
-        oversizedFlags.hadOversizedOutputBase64Image = true;
-      }
-
-      const maskedValue = maskOpenInferenceAttribute({
-        config: effectiveConfig,
-        key,
-        value,
-      });
-      if (maskedValue === undefined) {
-        delete span.attributes[key];
-      } else if (maskedValue !== value) {
-        span.attributes[key] = maskedValue;
-      }
-    });
+    for (const [key, value] of Object.entries(span.attributes)) {
+      attributes[key] ??= value;
+    }
   }
+  const masked = applyTraceConfigMaskingToAttributes({ attributes, config: effectiveConfig });
 
-  if (isAISpan || hasConvertedAttributes) {
-    stripHiddenSourceAttributes(span, effectiveConfig, oversizedFlags);
+  // The SDK keeps the attributes object read-only, so update it by key.
+  if (isAISpan) {
+    for (const key of Object.keys(span.attributes)) {
+      if (isUndefined(masked[key])) delete span.attributes[key];
+    }
   }
+  Object.assign(span.attributes, masked);
 
-  if (
-    isDecisionSpan(span.attributes, rawNewAttributes[SemanticConventions.OPENINFERENCE_SPAN_KIND])
-  ) {
+  if (isDecisionSpan(span.attributes, spanKind)) {
     deleteGenAIModelAttributes(span);
   }
 

@@ -1,262 +1,225 @@
-import { SpanStatusCode } from "@opentelemetry/api";
+import { type SpanContext, type SpanStatus, SpanStatusCode } from "@opentelemetry/api";
 import type { ReadableSpan, Span } from "@opentelemetry/sdk-trace-base";
+import { ATTR_GEN_AI_RESPONSE_FINISH_REASONS } from "@opentelemetry/semantic-conventions/incubating";
 
-import type { TraceConfig } from "@arizeai/openinference-core";
+import {
+  isArray,
+  isDefined,
+  isString,
+  isUndefined,
+  type TraceConfig,
+} from "@arizeai/openinference-core";
 
 import type { SpanFilter } from "./types.js";
 import { getParentSpanId, isLikelyAISDKSpan } from "./typeUtils.js";
 import { addOpenInferenceAttributesToSpan, shouldExportSpan } from "./utils.js";
+import { VercelAISemanticConventions } from "./VercelAISemanticConventions.js";
 
+/** Bound retained error state when local roots never end. */
 const DEFAULT_MAX_TRACKED_ROOTS = 10_000;
+
+/** Limit concurrent lookups per root, including the root and abandoned retries. */
 const MAX_SPANS_PER_ROOT = 10_000;
 
+/** State shared only by spans under the same local root, even after reparenting. */
 type RootAggregate = {
-  rootSpanId: string;
-  activeSpans: number;
-  hadError: boolean;
-  firstErrorMessage?: string;
+  /** Records any AI failure and the first message that passes the export filter. */
+  error?: SpanStatus;
+  /** Lookups to release if the root ends or is evicted before its children. */
   spanKeys: Set<string>;
 };
 
-export type TraceAggregateManagerOptions = {
+/** Controls how processors collect failures and bound unfinished traces. */
+type TraceAggregateManagerOptions = {
+  /** Filtered AI failures still affect status, but their messages must stay private. */
   spanFilter?: SpanFilter;
+  /** Evict the oldest unfinished root when admitting another would exceed this limit. */
   maxTrackedRoots?: number;
+  /** Resolved masking policy, falling back to environment settings when omitted. */
   traceConfig?: TraceConfig;
 };
 
-const makeSpanKey = (traceId: string, spanId: string): string => `${traceId}:${spanId}`;
+/**
+ * Scope a span ID to its trace so independent traces cannot share an aggregate.
+ * @param params.traceId - Trace containing the span.
+ * @param params.spanId - Local span ID or its parent's ID.
+ */
+const makeSpanKey = ({ traceId, spanId }: Pick<SpanContext, "traceId" | "spanId">): string =>
+  `${traceId}:${spanId}`;
 
-const spanHasErrorSignal = (span: ReadableSpan): { error: boolean; message?: string } => {
+/**
+ * Prefer explicit failures over SDK finish reasons and exception events.
+ * @param span - Completed AI SDK span.
+ * @returns An error status, or `undefined` if the span has no failure signal.
+ */
+const getSpanError = (span: ReadableSpan): SpanStatus | undefined => {
   if (span.status.code === SpanStatusCode.ERROR) {
-    return { error: true, message: span.status.message };
+    return span.status;
   }
 
-  const attributes = span.attributes as Record<string, unknown>;
-  const finishReason = attributes["ai.response.finishReason"];
-  if (finishReason === "error") {
-    return { error: true, message: "ai.response.finishReason=error" };
+  const finishReasonKey = VercelAISemanticConventions.RESPONSE_FINISH_REASON;
+  if (span.attributes[finishReasonKey] === "error") {
+    return { code: SpanStatusCode.ERROR, message: `${finishReasonKey}=error` };
   }
 
-  const genAIFinishReasons = attributes["gen_ai.response.finish_reasons"];
-  if (Array.isArray(genAIFinishReasons) && genAIFinishReasons.includes("error")) {
+  const finishReasons = span.attributes[ATTR_GEN_AI_RESPONSE_FINISH_REASONS];
+  if (isArray(finishReasons) && finishReasons.some((reason) => reason === "error")) {
     return {
-      error: true,
-      message: "gen_ai.response.finish_reasons includes error",
+      code: SpanStatusCode.ERROR,
+      message: `${ATTR_GEN_AI_RESPONSE_FINISH_REASONS} includes error`,
     };
   }
 
-  const hasExceptionEvent = span.events?.some((event) => event.name === "exception");
-  if (hasExceptionEvent) {
-    return { error: true, message: "exception" };
+  if (span.events.some((event) => event.name === "exception")) {
+    return { code: SpanStatusCode.ERROR, message: "exception" };
   }
-
-  return { error: false };
+  return undefined;
 };
 
-const maybeSetRootStatus = ({
-  span,
-  aggregate,
-}: {
-  span: ReadableSpan;
-  aggregate: RootAggregate;
-}): void => {
-  // Called only for root spans; only set status when it's currently UNSET.
-  if (!isLikelyAISDKSpan(span)) return;
-  if (span.status.code !== SpanStatusCode.UNSET) return;
-
-  // ReadableSpan is typed as readonly; runtime Span objects are mutable.
-  Reflect.set(
-    span,
-    "status",
-    aggregate.hadError
-      ? { code: SpanStatusCode.ERROR, message: aggregate.firstErrorMessage }
-      : { code: SpanStatusCode.OK },
-  );
-};
-
-const maybeSetSpanOkStatus = (span: ReadableSpan): void => {
-  // Set OK status on AI SDK spans that completed without error
-  if (!isLikelyAISDKSpan(span)) return;
-  if (span.status.code !== SpanStatusCode.UNSET) return;
-
-  // ReadableSpan is typed as readonly; runtime Span objects are mutable.
-  Reflect.set(span, "status", { code: SpanStatusCode.OK });
-};
-
-const maybeRenameRootSpan = ({
-  span,
-  isRootSpan,
-}: {
-  span: ReadableSpan;
-  isRootSpan: boolean;
-}): void => {
-  if (!isRootSpan) return;
-  if (!isLikelyAISDKSpan(span)) return;
-
-  const attributes = span.attributes as Record<string, unknown>;
-  const operationName = attributes["operation.name"];
-  if (typeof operationName !== "string" || operationName.length === 0) return;
-  if (span.name === operationName) return;
-  // Preserve a framework wrapper's own ai.* span name (e.g. "ai.eve.turn") when its
-  // operation.name is something unrelated (e.g. "eve") — renaming would clobber the meaningful
-  // name with a worse one. This is narrow: it only skips when the span name is itself ai.* and
-  // the operation.name is not. Native AI SDK spans (operation.name "ai.generateText <fnId>")
-  // and gen_ai spans keep their existing rename behavior.
+/**
+ * Use the SDK operation label unless it would replace a framework's `ai.*`
+ * wrapper name with a generic label such as `eve`.
+ * @param span - Completed local AI root.
+ */
+const maybeRenameRootSpan = (span: ReadableSpan): void => {
+  const operationName = span.attributes[VercelAISemanticConventions.OPERATION_NAME];
+  if (!isString(operationName) || operationName.length === 0 || span.name === operationName) return;
   if (span.name.startsWith("ai.") && !operationName.startsWith("ai.")) return;
 
-  // NOTE: Span.updateName() refuses to update after end(); by the time span processors
-  // run, spans are already ended. Assign directly.
+  // Span.updateName() ignores changes after end().
   Reflect.set(span, "name", operationName);
 };
 
 /**
- * Manages per-local-root aggregate state for error propagation and span tracking.
- *
- * Tracking strategy:
- * - State is keyed by local root span (`traceId:rootSpanId`) so re-rooted sibling
- *   AI spans in the same trace never inherit each other's errors.
- * - Error state is collected only from AI SDK spans, and error text is retained
- *   only when the failing span passes `spanFilter`.
- * - A root's aggregate (and all descendant lookup entries) is released as soon as
- *   that root ends — even if abandoned retry child spans never ended — and the
- *   number of tracked roots is capped to prevent unbounded memory growth.
+ * Propagates AI failures within each local root. Re-rooted siblings can share
+ * a trace ID without inheriting one another's errors. Ending a child frees its
+ * tracking slot, and ending the root also releases any abandoned retries.
  */
 export class TraceAggregateManager {
+  /** Insertion order identifies the oldest root for eviction. */
   private readonly rootAggregates = new Map<string, RootAggregate>();
+  /** Resolve a new child's local root through its still-tracked parent. */
   private readonly spanToRootKey = new Map<string, string>();
+  /** Only exported spans may contribute error text. */
   private readonly spanFilter?: SpanFilter;
+  /** Upper bound on retained local roots across all traces. */
   private readonly maxTrackedRoots: number;
+  /** Mask the completed span before the filter sees it. */
   private readonly traceConfig?: TraceConfig;
 
+  /**
+   * Start with independent tracking state for one span processor.
+   * @param options - Export filter, root limit, and resolved trace configuration.
+   */
   constructor(options?: TraceAggregateManagerOptions) {
     this.spanFilter = options?.spanFilter;
     this.maxTrackedRoots = options?.maxTrackedRoots ?? DEFAULT_MAX_TRACKED_ROOTS;
     this.traceConfig = options?.traceConfig;
   }
 
-  /**
-   * Number of currently tracked local roots.
-   */
+  /** Number of unfinished local roots still eligible for error propagation. */
   get size(): number {
     return this.rootAggregates.size;
   }
 
-  /**
-   * Number of currently tracked span-to-root lookup entries.
-   */
+  /** Number of outstanding lookups, including roots and abandoned children. */
   get trackedSpanCount(): number {
     return this.spanToRootKey.size;
   }
 
   /**
-   * Track a span starting under its local root.
+   * Register a local root or attach a child while its parent is tracked and
+   * the root has capacity. Untracked children are still converted at export.
+   * @param span - Newly started span after optional reparenting.
    */
   onStart(span: Span): void {
-    const { traceId, spanId } = span.spanContext();
-    const spanKey = makeSpanKey(traceId, spanId);
+    const spanContext = span.spanContext();
+    const spanKey = makeSpanKey(spanContext);
     const parentSpanId = getParentSpanId(span);
 
-    if (parentSpanId == null) {
-      while (this.rootAggregates.size >= this.maxTrackedRoots) {
+    if (isUndefined(parentSpanId)) {
+      if (this.rootAggregates.size >= this.maxTrackedRoots) {
         const oldestKey = this.rootAggregates.keys().next().value;
-        if (oldestKey === undefined) break;
-        this.deleteRoot(oldestKey);
+        if (isDefined(oldestKey)) this.deleteRoot(oldestKey);
       }
-      this.rootAggregates.set(spanKey, {
-        rootSpanId: spanId,
-        activeSpans: 1,
-        hadError: false,
-        spanKeys: new Set([spanKey]),
-      });
+      this.rootAggregates.set(spanKey, { spanKeys: new Set([spanKey]) });
       this.spanToRootKey.set(spanKey, spanKey);
       return;
     }
 
-    const rootKey = this.spanToRootKey.get(makeSpanKey(traceId, parentSpanId));
-    if (rootKey == null) {
-      return;
-    }
+    const parentKey = makeSpanKey({ traceId: spanContext.traceId, spanId: parentSpanId });
+    const rootKey = this.spanToRootKey.get(parentKey);
+    if (isUndefined(rootKey)) return;
     const aggregate = this.rootAggregates.get(rootKey);
-    if (aggregate == null) {
-      return;
-    }
+    if (isUndefined(aggregate) || aggregate.spanKeys.size >= MAX_SPANS_PER_ROOT) return;
 
-    aggregate.activeSpans += 1;
-    if (aggregate.spanKeys.size < MAX_SPANS_PER_ROOT) {
-      aggregate.spanKeys.add(spanKey);
-      this.spanToRootKey.set(spanKey, rootKey);
-    }
+    aggregate.spanKeys.add(spanKey);
+    this.spanToRootKey.set(spanKey, rootKey);
   }
 
   /**
-   * Process a span ending: convert/mask attributes, update error state, rename
-   * root span, set status, and release aggregate state when the root ends.
+   * Release lookups on completion while retaining a child's failure on the root.
+   * Explicit statuses take precedence over the aggregate and the default OK.
+   * @param span - Ended span to convert and mask before export.
    */
   onEnd(span: ReadableSpan): void {
+    // Masking may remove the last attribute that identifies an AI span.
+    const isAISpan = isLikelyAISDKSpan(span);
     addOpenInferenceAttributesToSpan(span, this.traceConfig);
 
-    const { traceId, spanId } = span.spanContext();
-    const spanKey = makeSpanKey(traceId, spanId);
-    const isRootSpan = getParentSpanId(span) == null;
-    const isAISpan = isLikelyAISDKSpan(span);
-    const rootKey = isRootSpan ? spanKey : this.spanToRootKey.get(spanKey);
-    const aggregate = rootKey != null ? this.rootAggregates.get(rootKey) : undefined;
-
-    if (aggregate == null || rootKey == null) {
-      maybeRenameRootSpan({ span, isRootSpan });
-      if (!isRootSpan && isAISpan) {
-        maybeSetSpanOkStatus(span);
-      }
-      return;
-    }
-
-    // Only collect error signals from AI SDK spans, and retain error text only
-    // from spans that pass spanFilter so filtered-out spans never leak messages.
-    if (isAISpan) {
-      const { error, message } = spanHasErrorSignal(span);
-      if (error) {
-        aggregate.hadError = true;
-        if (
-          aggregate.firstErrorMessage == null &&
-          message != null &&
-          shouldExportSpan({ span, spanFilter: this.spanFilter })
-        ) {
-          aggregate.firstErrorMessage = message;
-        }
-      }
-    }
-
-    maybeRenameRootSpan({ span, isRootSpan });
-
-    if (isAISpan) {
+    const spanKey = makeSpanKey(span.spanContext());
+    const isRootSpan = isUndefined(getParentSpanId(span));
+    const rootKey = this.spanToRootKey.get(spanKey);
+    const aggregate = isDefined(rootKey) ? this.rootAggregates.get(rootKey) : undefined;
+    if (isDefined(rootKey) && isDefined(aggregate)) {
       if (isRootSpan) {
-        maybeSetRootStatus({ span, aggregate });
+        this.deleteRoot(rootKey);
       } else {
-        maybeSetSpanOkStatus(span);
+        aggregate.spanKeys.delete(spanKey);
+        this.spanToRootKey.delete(spanKey);
       }
     }
 
-    aggregate.activeSpans = Math.max(0, aggregate.activeSpans - 1);
-    if (isRootSpan || aggregate.activeSpans === 0) {
-      this.deleteRoot(rootKey);
+    if (!isAISpan) return;
+    if (isDefined(aggregate) && isUndefined(aggregate.error?.message)) {
+      const error = getSpanError(span);
+      if (isDefined(error)) {
+        const canShareMessage =
+          isDefined(error.message) && shouldExportSpan({ span, spanFilter: this.spanFilter });
+        aggregate.error = {
+          code: SpanStatusCode.ERROR,
+          message: canShareMessage ? error.message : undefined,
+        };
+      }
+    }
+
+    if (isRootSpan) {
+      maybeRenameRootSpan(span);
+      if (isUndefined(aggregate)) return;
+    }
+    if (span.status.code === SpanStatusCode.UNSET) {
+      // The SDK ignores setStatus() after end(). Only the root inherits child errors.
+      const error = isRootSpan ? aggregate?.error : undefined;
+      Reflect.set(span, "status", error ?? { code: SpanStatusCode.OK });
     }
   }
 
-  /**
-   * Clear all tracked aggregates. Called during shutdown/forceFlush to prevent leaks.
-   */
+  /** Discard unfinished traces when the processor flushes or shuts down. */
   clear(): void {
     this.rootAggregates.clear();
     this.spanToRootKey.clear();
   }
 
+  /**
+   * Release a finished or evicted root and all of its outstanding lookups.
+   * @param rootKey - Trace-qualified span key identifying the local root.
+   */
   private deleteRoot(rootKey: string): void {
     const aggregate = this.rootAggregates.get(rootKey);
-    if (aggregate != null) {
-      for (const spanKey of aggregate.spanKeys) {
-        this.spanToRootKey.delete(spanKey);
-      }
-      this.rootAggregates.delete(rootKey);
+    if (isUndefined(aggregate)) return;
+    for (const spanKey of aggregate.spanKeys) {
+      this.spanToRootKey.delete(spanKey);
     }
+    this.rootAggregates.delete(rootKey);
   }
 }

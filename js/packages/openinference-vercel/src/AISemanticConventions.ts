@@ -37,6 +37,8 @@ const AIUsagePostfixes = {
 
 const AIResponsePostfixes = {
   text: "text",
+  reasoning: "reasoning",
+  files: "files",
   toolCalls: "toolCalls",
   object: "object",
   finishReason: "finishReason",
@@ -63,6 +65,8 @@ const AIToolCallPostfixes = {
 } as const;
 
 // Core settings and identification
+/** Legacy operation label used to name AI SDK root spans. */
+const OPERATION_NAME = "operation.name" as const;
 const OPERATION_ID = `${AI_PREFIX}.operationId` as const;
 const SETTINGS = `${AI_PREFIX}.${AIPrefixes.settings}` as const;
 const MODEL_ID = `${AI_PREFIX}.${AIPrefixes.model}.id` as const;
@@ -89,6 +93,11 @@ const TOKEN_COUNT_TOKENS = `${AI_PREFIX}.${AIPrefixes.usage}.${AIUsagePostfixes.
 
 // Response attributes
 const RESPONSE_TEXT = `${AI_PREFIX}.${AIPrefixes.response}.${AIResponsePostfixes.text}` as const;
+/** Reasoning text recorded separately from the final answer. */
+const RESPONSE_REASONING =
+  `${AI_PREFIX}.${AIPrefixes.response}.${AIResponsePostfixes.reasoning}` as const;
+/** Generated files serialized with their base64 payloads. */
+const RESPONSE_FILES = `${AI_PREFIX}.${AIPrefixes.response}.${AIResponsePostfixes.files}` as const;
 const RESPONSE_TOOL_CALLS =
   `${AI_PREFIX}.${AIPrefixes.response}.${AIResponsePostfixes.toolCalls}` as const;
 const RESPONSE_OBJECT =
@@ -109,6 +118,10 @@ const RESPONSE_PROVIDER_METADATA =
   `${AI_PREFIX}.${AIPrefixes.response}.${AIResponsePostfixes.providerMetadata}` as const;
 
 // Prompt/Input attributes
+/** Text sent to a speech model, also recorded outside the input messages. */
+const REQUEST_TEXT = `${AI_PREFIX}.request.text` as const;
+/** JSON schema supplied as input to structured generation. */
+const SCHEMA = `${AI_PREFIX}.schema` as const;
 const PROMPT = `${AI_PREFIX}.${AIPrefixes.prompt}` as const;
 const PROMPT_MESSAGES = `${PROMPT}.${AIPromptPostfixes.messages}` as const;
 const PROMPT_TOOLS = `${PROMPT}.${AIPromptPostfixes.tools}` as const;
@@ -143,6 +156,7 @@ const DECISION_ANSWERS = `${AI_PREFIX}.${AIPrefixes.decision}.answers` as const;
  */
 export const AISemanticConventions = {
   // Core identification
+  OPERATION_NAME,
   OPERATION_ID,
   MODEL_ID,
   MODEL_PROVIDER,
@@ -162,6 +176,8 @@ export const AISemanticConventions = {
 
   // Response
   RESPONSE_TEXT,
+  RESPONSE_REASONING,
+  RESPONSE_FILES,
   RESPONSE_TOOL_CALLS,
   RESPONSE_OBJECT,
   RESPONSE_FINISH_REASON,
@@ -174,6 +190,8 @@ export const AISemanticConventions = {
   RESPONSE_PROVIDER_METADATA,
 
   // Prompt
+  REQUEST_TEXT,
+  SCHEMA,
   PROMPT,
   PROMPT_MESSAGES,
   PROMPT_TOOLS,

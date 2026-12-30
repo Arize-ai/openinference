@@ -272,12 +272,20 @@ const maskingRules: MaskingRule[] = [
 ];
 
 /**
- * A function that masks (redacts or removes) sensitive information from span attributes based on the trace config.
- * @param params - The masking parameters
- * @param params.config - The TraceConfig to use to determine if the value should be masked
- * @param params.key - The key of the attribute to mask
- * @param params.value - The value of the attribute to mask
- * @returns The redacted value or undefined if the value should be masked, otherwise the original value
+ * Applies the first matching {@link OISpan} masking rule to an OpenInference attribute.
+ * Use this when processing attributes on spans created outside OpenInference.
+ *
+ * @param params.config - Resolved tracing options from {@link generateTraceConfig}.
+ * @param params.key - OpenInference attribute name, such as `input.value`.
+ * @param params.value - Original attribute value.
+ * @returns `undefined` to omit the attribute, {@link REDACTED_VALUE} to hide its
+ * contents, or the original value when no rule applies.
+ * @example
+ * ```ts
+ * const config = generateTraceConfig({ hideInputs: true });
+ * const value = mask({ config, key: SemanticConventions.INPUT_VALUE, value: "private" });
+ * // value is REDACTED_VALUE
+ * ```
  */
 export function mask({ config, key, value }: MaskingRuleArgs): AttributeValue | undefined {
   for (const rule of maskingRules) {

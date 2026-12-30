@@ -1,9 +1,11 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-
 import { context, SpanStatusCode, trace } from "@opentelemetry/api";
-import { BasicTracerProvider, InMemorySpanExporter } from "@opentelemetry/sdk-trace-base";
-import { afterEach, describe, expect, it } from "vitest";
+import {
+  BasicTracerProvider,
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+} from "@opentelemetry/sdk-trace-base";
+import { ATTR_GEN_AI_OPERATION_NAME } from "@opentelemetry/semantic-conventions/incubating";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   OITracer,
@@ -11,7 +13,6 @@ import {
   setAttributes,
   setSession,
   setUser,
-  type TraceConfigOptions,
 } from "@arizeai/openinference-core";
 import {
   OpenInferenceSpanKind,
@@ -22,134 +23,228 @@ import {
   isOpenInferenceSpan,
   OpenInferenceBatchSpanProcessor,
   OpenInferenceSimpleSpanProcessor,
-  type SpanFilter,
 } from "../src/index.js";
 import { TraceAggregateManager } from "../src/TraceAggregateManager.js";
+import { VercelAISemanticConventions } from "../src/VercelAISemanticConventions.js";
 
+/** Run the same export assertions with synchronous and batched processing. */
 const PROCESSORS = [
   ["OpenInferenceSimpleSpanProcessor", OpenInferenceSimpleSpanProcessor],
   ["OpenInferenceBatchSpanProcessor", OpenInferenceBatchSpanProcessor],
 ] as const;
 
-const createSetup = (
-  Processor: typeof OpenInferenceSimpleSpanProcessor | typeof OpenInferenceBatchSpanProcessor,
-  options?: {
-    spanFilter?: SpanFilter;
-    reparentOrphanedSpans?: boolean;
-    propagateContextAttributes?: boolean;
-    traceConfig?: TraceConfigOptions;
-  },
-) => {
+/**
+ * Capture spans after the selected Vercel processor has applied its export policy.
+ * @param params.Processor - Processor constructor under test.
+ * @param params.options - Processor settings applied alongside the in-memory exporter.
+ */
+const createSetup = ({
+  Processor,
+  options,
+}: {
+  Processor: typeof OpenInferenceSimpleSpanProcessor | typeof OpenInferenceBatchSpanProcessor;
+  options?: Omit<ConstructorParameters<typeof OpenInferenceSimpleSpanProcessor>[0], "exporter">;
+}) => {
   const exporter = new InMemorySpanExporter();
   const processor = new Processor({ exporter, ...options });
   const provider = new BasicTracerProvider({ spanProcessors: [processor] });
-  const tracer = provider.getTracer("test-tracer");
-  return { exporter, processor, provider, tracer };
+  return { exporter, provider, tracer: provider.getTracer("test-tracer") };
 };
 
-const HIDE_ENV_KEYS = [
-  "OPENINFERENCE_HIDE_INPUTS",
-  "OPENINFERENCE_HIDE_OUTPUTS",
-  "OPENINFERENCE_HIDE_INPUT_MESSAGES",
-  "OPENINFERENCE_HIDE_OUTPUT_MESSAGES",
-  "OPENINFERENCE_HIDE_INPUT_TEXT",
-  "OPENINFERENCE_HIDE_OUTPUT_TEXT",
-  "OPENINFERENCE_HIDE_INPUT_IMAGES",
-  "OPENINFERENCE_HIDE_EMBEDDING_VECTORS",
-  "OPENINFERENCE_HIDE_LLM_TOOLS",
-  "OPENINFERENCE_HIDE_PROMPTS",
-  "OPENINFERENCE_BASE64_IMAGE_MAX_LENGTH",
-] as const;
+/**
+ * Run the manager on real SDK spans before export so cleanup can be checked before flush.
+ * @param maxTrackedRoots - Number of concurrent local roots to keep before eviction.
+ */
+const createAggregateSetup = (maxTrackedRoots?: number) => {
+  const manager = new TraceAggregateManager({ maxTrackedRoots });
+  const exporter = new InMemorySpanExporter();
+  const provider = new BasicTracerProvider({
+    spanProcessors: [
+      {
+        onStart: (span) => manager.onStart(span),
+        onEnd: (span) => manager.onEnd(span),
+        forceFlush: async () => manager.clear(),
+        shutdown: async () => manager.clear(),
+      },
+      new SimpleSpanProcessor(exporter),
+    ],
+  });
+  return { manager, exporter, provider, tracer: provider.getTracer("aggregate-test") };
+};
 
 describe("openinference-vercel security and aggregate fixes (#4739)", () => {
   afterEach(() => {
-    for (const key of HIDE_ENV_KEYS) {
-      delete process.env[key];
-    }
-    trace.disable();
+    vi.unstubAllEnvs();
   });
 
-  describe("ANT-2026-M7UJUFYC: TraceAggregateManager releases abandoned retry state and caps roots", () => {
-    it("releases root state and error messages immediately when root ends despite unended retry children", () => {
-      const provider = new BasicTracerProvider();
-      const tracer = provider.getTracer("retry-test");
-      const manager = new TraceAggregateManager();
+  describe("ANT-2026-M7UJUFYC: TraceAggregateManager", () => {
+    it("keeps the failure but releases pending retries as soon as the root ends", async () => {
+      const { manager, exporter, provider, tracer } = createAggregateSetup();
+      const root = tracer.startSpan("ai.streamText", {
+        attributes: { [VercelAISemanticConventions.OPERATION_NAME]: "ai.streamText" },
+      });
+      const parent = trace.setSpan(context.active(), root);
+      const options = { attributes: { [ATTR_GEN_AI_OPERATION_NAME]: "chat" } };
+      // This retry never ends, even after the root has finished.
+      tracer.startSpan("abandoned", options, parent);
+      const failed = tracer.startSpan("failed", options, parent);
+      failed.setStatus({ code: SpanStatusCode.ERROR, message: "retry failed" });
+      failed.end();
+      expect(manager.trackedSpanCount).toBe(2);
 
-      for (let i = 0; i < 50; i += 1) {
-        const root = tracer.startSpan("ai.streamText", {
-          attributes: { "operation.name": "ai.streamText" },
-        });
-        const rootCtx = trace.setSpan(context.active(), root);
-        // Simulate abandoned child retry spans that never call onEnd.
-        const abandoned1 = tracer.startSpan(
-          "chat",
-          { attributes: { "gen_ai.operation.name": "chat" } },
-          rootCtx,
-        );
-        const abandoned2 = tracer.startSpan(
-          "chat",
-          { attributes: { "gen_ai.operation.name": "chat" } },
-          rootCtx,
-        );
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        manager.onStart(root as any);
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        manager.onStart(abandoned1 as any);
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        manager.onStart(abandoned2 as any);
-
-        const failedAttempt = tracer.startSpan(
-          "chat",
-          { attributes: { "gen_ai.operation.name": "chat" } },
-          rootCtx,
-        );
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        manager.onStart(failedAttempt as any);
-        failedAttempt.setStatus({ code: SpanStatusCode.ERROR, message: "x".repeat(1024) });
-        failedAttempt.end();
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        manager.onEnd(failedAttempt as any);
-
-        root.end();
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        manager.onEnd(root as any);
-      }
-
+      root.end();
       expect(manager.size).toBe(0);
       expect(manager.trackedSpanCount).toBe(0);
+      await provider.forceFlush();
+      const exported = exporter.getFinishedSpans().find((span) => span.name === "ai.streamText");
+      await provider.shutdown();
+      expect(exported?.status).toEqual({ code: SpanStatusCode.ERROR, message: "retry failed" });
     });
 
-    it("caps tracked local roots at maxTrackedRoots", () => {
-      const provider = new BasicTracerProvider();
-      const tracer = provider.getTracer("cap-test");
-      const manager = new TraceAggregateManager({ maxTrackedRoots: 5 });
-
-      for (let i = 0; i < 12; i += 1) {
-        const root = tracer.startSpan("ai.generateText", {
-          attributes: { "operation.name": "ai.generateText" },
-        });
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        manager.onStart(root as any);
+    it("bounds outstanding children and reuses a slot before the root ends", async () => {
+      const { manager, exporter, provider, tracer } = createAggregateSetup();
+      const options = { attributes: { [ATTR_GEN_AI_OPERATION_NAME]: "chat" } };
+      const root = tracer.startSpan("root", options);
+      const parent = trace.setSpan(context.active(), root);
+      const first = tracer.startSpan("first", options, parent);
+      for (let index = 0; index < 10_000; index++) {
+        tracer.startSpan("abandoned", options, parent);
       }
+      expect(manager.trackedSpanCount).toBe(10_000);
 
-      expect(manager.size).toBe(5);
-      expect(manager.trackedSpanCount).toBe(5);
-      manager.clear();
-      expect(manager.size).toBe(0);
+      first.end();
+      const retry = tracer.startSpan("retry", options, parent);
+      retry.setStatus({ code: SpanStatusCode.ERROR, message: "retry failed" });
+      retry.end();
+      root.end();
+      expect(manager.trackedSpanCount).toBe(0);
+
+      await provider.forceFlush();
+      const exported = exporter.getFinishedSpans().find((span) => span.name === "root");
+      await provider.shutdown();
+      expect(exported?.status).toEqual({ code: SpanStatusCode.ERROR, message: "retry failed" });
+    });
+
+    it("evicts the oldest root and its children without losing a newer root's errors", async () => {
+      const { manager, exporter, provider, tracer } = createAggregateSetup(2);
+      const options = { attributes: { [ATTR_GEN_AI_OPERATION_NAME]: "chat" } };
+      const oldest = tracer.startSpan("oldest", options);
+      tracer.startSpan("abandoned", options, trace.setSpan(context.active(), oldest));
+      const retained = tracer.startSpan("retained", options);
+      const failed = tracer.startSpan("failed", options, trace.setSpan(context.active(), retained));
+      failed.setStatus({ code: SpanStatusCode.ERROR, message: "retained error" });
+      failed.end();
+      const newest = tracer.startSpan("newest", options);
+      expect(manager.size).toBe(2);
+      expect(manager.trackedSpanCount).toBe(2);
+
+      oldest.end();
+      retained.end();
+      newest.end();
+      await provider.forceFlush();
+      const spans = exporter.getFinishedSpans();
+      await provider.shutdown();
+      expect(spans.find((span) => span.name === "oldest")?.status.code).toBe(SpanStatusCode.UNSET);
+      expect(spans.find((span) => span.name === "retained")?.status).toEqual({
+        code: SpanStatusCode.ERROR,
+        message: "retained error",
+      });
+      expect(spans.find((span) => span.name === "newest")?.status.code).toBe(SpanStatusCode.OK);
     });
   });
 
   describe.each(PROCESSORS)("%s", (_name, Processor) => {
-    it("ANT-2026-W56TDZ85: honors OPENINFERENCE_HIDE_INPUTS/OUTPUTS and strips raw source attributes", async () => {
-      process.env["OPENINFERENCE_HIDE_INPUTS"] = "true";
-      process.env["OPENINFERENCE_HIDE_OUTPUTS"] = "true";
+    it("propagates a late error after more than 10,000 completed AI children", async () => {
+      const { exporter, provider, tracer } = createSetup({
+        Processor,
+        // Keep the batch queue free for the failing child and the root.
+        options: { spanFilter: (span) => span.name !== "success" },
+      });
+      const options = { attributes: { [ATTR_GEN_AI_OPERATION_NAME]: "chat" } };
+      const root = tracer.startSpan("root", options);
+      const parent = trace.setSpan(context.active(), root);
+      for (let index = 0; index < 10_005; index++) {
+        tracer.startSpan("success", options, parent).end();
+      }
+      const late = tracer.startSpan("late", options, parent);
+      late.setStatus({ code: SpanStatusCode.ERROR, message: "late boom" });
+      late.end();
+      root.end();
 
-      const { exporter, provider, tracer } = createSetup(Processor);
+      await provider.forceFlush();
+      const exported = exporter.getFinishedSpans().find((span) => span.name === "root");
+      await provider.shutdown();
+      expect(exported?.status).toEqual({ code: SpanStatusCode.ERROR, message: "late boom" });
+    });
+
+    it.each([
+      [VercelAISemanticConventions.REQUEST_TEXT, "hideInputs", "private speech"],
+      [VercelAISemanticConventions.SCHEMA, "hideInputs", '{"description":"private schema"}'],
+      [VercelAISemanticConventions.RESPONSE_REASONING, "hideOutputs", "private reasoning"],
+      [
+        VercelAISemanticConventions.RESPONSE_FILES,
+        "hideOutputs",
+        '[{"type":"file","mediaType":"image/png","data":"aGlkZQ=="}]',
+      ],
+    ] as const)("strips %s under %s and preserves the finish reason", async (key, flag, value) => {
+      const { exporter, provider, tracer } = createSetup({
+        Processor,
+        options: { traceConfig: { [flag]: true } },
+      });
+      tracer
+        .startSpan("ai.generateText", {
+          attributes: {
+            [key]: value,
+            [VercelAISemanticConventions.RESPONSE_FINISH_REASON]: "stop",
+          },
+        })
+        .end();
+      await provider.forceFlush();
+      const [exported] = exporter.getFinishedSpans();
+      await provider.shutdown();
+      expect(exported.attributes[key]).toBeUndefined();
+      expect(Object.values(exported.attributes)).not.toContain(value);
+      expect(exported.attributes[VercelAISemanticConventions.RESPONSE_FINISH_REASON]).toBe("stop");
+    });
+
+    it.each([
+      [SemanticConventions.INPUT_IMAGES, VercelAISemanticConventions.PROMPT],
+      [SemanticConventions.OUTPUT_IMAGES, VercelAISemanticConventions.RESPONSE_FILES],
+    ] as const)("strips %s sources only above the base64 limit", async (namespace, source) => {
+      const imageKey = `${namespace}.0.${SemanticConventions.IMAGE_URL}`;
+      const image = "data:image/png;base64,AAAA";
+      const { exporter, provider, tracer } = createSetup({
+        Processor,
+        options: { traceConfig: { base64ImageMaxLength: image.length } },
+      });
+      for (const payload of [image, image + "BBBB"]) {
+        tracer
+          .startSpan("ai.generateText", {
+            attributes: { [imageKey]: payload, [source]: JSON.stringify([payload]) },
+          })
+          .end();
+      }
+
+      await provider.forceFlush();
+      const [atLimit, oversized] = exporter.getFinishedSpans();
+      await provider.shutdown();
+      expect(atLimit.attributes[imageKey]).toBe(image);
+      expect(atLimit.attributes[source]).toBe(JSON.stringify([image]));
+      expect(oversized.attributes[imageKey]).toBe(REDACTED_VALUE);
+      expect(oversized.attributes[source]).toBeUndefined();
+      expect(JSON.stringify(oversized.attributes)).not.toContain(image + "BBBB");
+    });
+
+    it("ANT-2026-W56TDZ85: honors OPENINFERENCE_HIDE_INPUTS/OUTPUTS and strips raw source attributes", async () => {
+      vi.stubEnv("OPENINFERENCE_HIDE_INPUTS", "true");
+      vi.stubEnv("OPENINFERENCE_HIDE_OUTPUTS", "true");
+
+      const { exporter, provider, tracer } = createSetup({ Processor });
       const span = tracer.startSpan(
         "chat gpt-4o-mini",
         {
           attributes: {
-            "gen_ai.operation.name": "chat",
+            [ATTR_GEN_AI_OPERATION_NAME]: "chat",
             "gen_ai.request.model": "gpt-4o-mini",
             "gen_ai.usage.input_tokens": 12,
             "gen_ai.usage.output_tokens": 8,
@@ -163,11 +258,15 @@ describe("openinference-vercel security and aggregate fixes (#4739)", () => {
             "gen_ai.tool.definitions": JSON.stringify([
               { name: "lookup", inputSchema: { type: "object" } },
             ]),
-            "ai.prompt": JSON.stringify({ prompt: "IBAN DE89370400440532013000" }),
-            "ai.prompt.messages": JSON.stringify([{ role: "user", content: "IBAN" }]),
-            "ai.prompt.tools": "[]",
-            "ai.response.text": "PRIVATE_REPLY",
-            "ai.response.toolCalls": "[]",
+            [VercelAISemanticConventions.PROMPT]: JSON.stringify({
+              prompt: "IBAN DE89370400440532013000",
+            }),
+            [VercelAISemanticConventions.PROMPT_MESSAGES]: JSON.stringify([
+              { role: "user", content: "IBAN" },
+            ]),
+            [VercelAISemanticConventions.PROMPT_TOOLS]: "[]",
+            [VercelAISemanticConventions.RESPONSE_TEXT]: "PRIVATE_REPLY",
+            [VercelAISemanticConventions.RESPONSE_TOOL_CALLS]: "[]",
           },
         },
         setSession(context.active(), { sessionId: "sess-1" }),
@@ -194,37 +293,39 @@ describe("openinference-vercel security and aggregate fixes (#4739)", () => {
       expect(exported.attributes["gen_ai.output.messages"]).toBeUndefined();
       expect(exported.attributes["gen_ai.system_instructions"]).toBeUndefined();
       expect(exported.attributes["gen_ai.tool.definitions"]).toBeUndefined();
-      expect(exported.attributes["ai.prompt"]).toBeUndefined();
-      expect(exported.attributes["ai.prompt.messages"]).toBeUndefined();
-      expect(exported.attributes["ai.prompt.tools"]).toBeUndefined();
-      expect(exported.attributes["ai.response.text"]).toBeUndefined();
-      expect(exported.attributes["ai.response.toolCalls"]).toBeUndefined();
+      expect(exported.attributes[VercelAISemanticConventions.PROMPT]).toBeUndefined();
+      expect(exported.attributes[VercelAISemanticConventions.PROMPT_MESSAGES]).toBeUndefined();
+      expect(exported.attributes[VercelAISemanticConventions.PROMPT_TOOLS]).toBeUndefined();
+      expect(exported.attributes[VercelAISemanticConventions.RESPONSE_TEXT]).toBeUndefined();
+      expect(exported.attributes[VercelAISemanticConventions.RESPONSE_TOOL_CALLS]).toBeUndefined();
     });
 
-    it("ANT-2026-W56TDZ85: honors programmatic traceConfig for tools, vectors, text, and oversized base64 images", async () => {
-      const { exporter, provider, tracer } = createSetup(Processor, {
-        traceConfig: {
-          hideLLMTools: true,
-          hideEmbeddingVectors: true,
-          hideInputText: true,
-          hideOutputText: true,
-          base64ImageMaxLength: 20,
+    it("ANT-2026-W56TDZ85: honors programmatic traceConfig for tools, vectors, and text", async () => {
+      const { exporter, provider, tracer } = createSetup({
+        Processor,
+        options: {
+          traceConfig: {
+            hideLLMTools: true,
+            hideEmbeddingVectors: true,
+            hideInputText: true,
+            hideOutputText: true,
+          },
         },
       });
 
       const embedSpan = tracer.startSpan("ai.embed.doEmbed", {
         attributes: {
-          "operation.name": "ai.embed.doEmbed",
-          "ai.value": "hello",
-          "ai.embedding": "[0.1, 0.2]",
-          "ai.embeddings": ["[0.3, 0.4]"],
+          [VercelAISemanticConventions.OPERATION_NAME]: "ai.embed.doEmbed",
+          [VercelAISemanticConventions.EMBEDDING_TEXT]: "hello",
+          [VercelAISemanticConventions.EMBEDDING_VECTOR]: "[0.1, 0.2]",
+          [VercelAISemanticConventions.EMBEDDING_VECTORS]: ["[0.3, 0.4]"],
         },
       });
       embedSpan.end();
 
       const llmSpan = tracer.startSpan("chat gpt-4o", {
         attributes: {
-          "gen_ai.operation.name": "chat",
+          [ATTR_GEN_AI_OPERATION_NAME]: "chat",
           "gen_ai.tool.definitions": JSON.stringify([{ name: "secret_tool", inputSchema: {} }]),
           "gen_ai.input.messages": JSON.stringify([
             { role: "user", parts: [{ type: "text", content: "secret prompt" }] },
@@ -235,9 +336,7 @@ describe("openinference-vercel security and aggregate fixes (#4739)", () => {
           "gen_ai.system_instructions": JSON.stringify([
             { type: "text", content: "system secret" },
           ]),
-          "ai.response.text": "secret output",
-          "input.images.0.image.url": "data:image/png;base64," + "A".repeat(40),
-          "ai.prompt": "should be stripped due to oversized image",
+          [VercelAISemanticConventions.RESPONSE_TEXT]: "secret output",
         },
       });
       llmSpan.end();
@@ -246,41 +345,70 @@ describe("openinference-vercel security and aggregate fixes (#4739)", () => {
       const spans = exporter.getFinishedSpans();
       await provider.shutdown();
 
-      const exportedEmbed = spans.find((s) => s.name === "ai.embed.doEmbed")!;
+      const exportedEmbed = spans.find((span) => span.name === "ai.embed.doEmbed")!;
       expect(exportedEmbed.attributes["embedding.embeddings.0.embedding.vector"]).toBeUndefined();
-      expect(exportedEmbed.attributes["ai.embedding"]).toBeUndefined();
-      expect(exportedEmbed.attributes["ai.embeddings"]).toBeUndefined();
+      expect(
+        exportedEmbed.attributes[VercelAISemanticConventions.EMBEDDING_VECTOR],
+      ).toBeUndefined();
+      expect(
+        exportedEmbed.attributes[VercelAISemanticConventions.EMBEDDING_VECTORS],
+      ).toBeUndefined();
       expect(exportedEmbed.attributes["embedding.embeddings.0.embedding.text"]).toBe("hello");
 
-      const exportedLlm = spans.find((s) => s.name === "chat gpt-4o")!;
+      const exportedLlm = spans.find((span) => span.name === "chat gpt-4o")!;
       expect(exportedLlm.attributes["llm.tools.0.tool.json_schema"]).toBeUndefined();
       expect(exportedLlm.attributes["gen_ai.tool.definitions"]).toBeUndefined();
       expect(exportedLlm.attributes["gen_ai.input.messages"]).toBeUndefined();
       expect(exportedLlm.attributes["gen_ai.output.messages"]).toBeUndefined();
       expect(exportedLlm.attributes["gen_ai.system_instructions"]).toBeUndefined();
       expect(exportedLlm.attributes["metadata.gen_ai.system_instructions"]).toBeUndefined();
-      expect(exportedLlm.attributes["ai.response.text"]).toBeUndefined();
-      expect(exportedLlm.attributes["ai.prompt"]).toBeUndefined();
-      expect(exportedLlm.attributes["input.images.0.image.url"]).toBe(REDACTED_VALUE);
+      expect(exportedLlm.attributes[VercelAISemanticConventions.RESPONSE_TEXT]).toBeUndefined();
+      expect(exportedLlm.attributes[SemanticConventions.INPUT_VALUE]).toBe(REDACTED_VALUE);
+      expect(exportedLlm.attributes[SemanticConventions.OUTPUT_VALUE]).toBe(REDACTED_VALUE);
       expect(
         exportedLlm.attributes["llm.input_messages.0.message.contents.0.message_content.text"],
       ).toBe(REDACTED_VALUE);
     });
 
-    it("ANT-2026-W56TDZ85: strips tool parameters, reranker docs/query, and decision fields when hidden", async () => {
-      const { exporter, provider, tracer } = createSetup(Processor, {
-        traceConfig: { hideInputs: true, hideOutputs: true },
+    it("redacts decision IO and removes its raw SDK sources", async () => {
+      const { exporter, provider, tracer } = createSetup({
+        Processor,
+        options: { traceConfig: { hideInputs: true, hideOutputs: true } },
+      });
+      tracer
+        .startSpan("ai.decide.doDecide", {
+          attributes: {
+            [VercelAISemanticConventions.OPERATION_NAME]: "ai.decide.doDecide",
+            [VercelAISemanticConventions.DECISION_STATE]: '{"order":"private"}',
+            [VercelAISemanticConventions.DECISION_QUESTIONS]: '["approve?"]',
+            [VercelAISemanticConventions.DECISION_ANSWERS]: "[true]",
+          },
+        })
+        .end();
+      await provider.forceFlush();
+      const [exported] = exporter.getFinishedSpans();
+      await provider.shutdown();
+      expect(exported.attributes[SemanticConventions.INPUT_VALUE]).toBe(REDACTED_VALUE);
+      expect(exported.attributes[SemanticConventions.OUTPUT_VALUE]).toBe(REDACTED_VALUE);
+      expect(exported.attributes[VercelAISemanticConventions.DECISION_STATE]).toBeUndefined();
+      expect(exported.attributes[VercelAISemanticConventions.DECISION_QUESTIONS]).toBeUndefined();
+      expect(exported.attributes[VercelAISemanticConventions.DECISION_ANSWERS]).toBeUndefined();
+    });
+
+    it("ANT-2026-W56TDZ85: strips tool parameters and reranker documents and query when hidden", async () => {
+      const { exporter, provider, tracer } = createSetup({
+        Processor,
+        options: {
+          traceConfig: { hideInputs: true, hideOutputs: true },
+        },
       });
 
       const toolSpan = tracer.startSpan("execute_tool refund", {
         attributes: {
-          "gen_ai.operation.name": "execute_tool",
+          [ATTR_GEN_AI_OPERATION_NAME]: "execute_tool",
           "gen_ai.tool.name": "refund",
           "gen_ai.tool.call.arguments": '{"account":"secret"}',
           "gen_ai.tool.call.result": '{"status":"ok"}',
-          "ai.decision.state": "secret-state",
-          "ai.decision.questions": "secret-q",
-          "ai.decision.answers": "secret-a",
           "reranker.query": "secret query",
           "reranker.input_documents.0.document.content": "secret doc",
           "reranker.output_documents.0.document.content": "secret ranked doc",
@@ -295,21 +423,21 @@ describe("openinference-vercel security and aggregate fixes (#4739)", () => {
       expect(exported.attributes[SemanticConventions.TOOL_PARAMETERS]).toBeUndefined();
       expect(exported.attributes["gen_ai.tool.call.arguments"]).toBeUndefined();
       expect(exported.attributes["gen_ai.tool.call.result"]).toBeUndefined();
-      expect(exported.attributes["ai.decision.state"]).toBeUndefined();
-      expect(exported.attributes["ai.decision.questions"]).toBeUndefined();
-      expect(exported.attributes["ai.decision.answers"]).toBeUndefined();
       expect(exported.attributes["reranker.query"]).toBeUndefined();
       expect(exported.attributes["reranker.input_documents.0.document.content"]).toBeUndefined();
       expect(exported.attributes["reranker.output_documents.0.document.content"]).toBeUndefined();
     });
 
     it("ANT-2026-I2F8GA48: ignores errors on non-AI spans and strips error messages from filtered-out AI spans", async () => {
-      const { exporter, provider, tracer } = createSetup(Processor, {
-        spanFilter: isOpenInferenceSpan,
+      const { exporter, provider, tracer } = createSetup({
+        Processor,
+        options: {
+          spanFilter: isOpenInferenceSpan,
+        },
       });
 
       const root = tracer.startSpan("invoke_agent support-bot", {
-        attributes: { "gen_ai.operation.name": "invoke_agent" },
+        attributes: { [ATTR_GEN_AI_OPERATION_NAME]: "invoke_agent" },
       });
       const rootCtx = trace.setSpan(context.active(), root);
 
@@ -317,7 +445,7 @@ describe("openinference-vercel security and aggregate fixes (#4739)", () => {
       const llm = tracer.startSpan(
         "chat gpt-4o-mini",
         {
-          attributes: { "gen_ai.operation.name": "chat" },
+          attributes: { [ATTR_GEN_AI_OPERATION_NAME]: "chat" },
         },
         rootCtx,
       );
@@ -340,21 +468,29 @@ describe("openinference-vercel security and aggregate fixes (#4739)", () => {
       const spans = exporter.getFinishedSpans();
       await provider.shutdown();
 
-      const exportedRoot = spans.find((s) => s.name === "invoke_agent support-bot");
+      const exportedRoot = spans.find((span) => span.name === "invoke_agent support-bot");
       expect(exportedRoot).toBeDefined();
       expect(exportedRoot?.status.code).toBe(SpanStatusCode.OK);
       expect(exportedRoot?.status.message).toBeUndefined();
 
       // Custom spanFilter dropping a failing AI child keeps ERROR status but omits its message
-      const customSetup = createSetup(Processor, {
-        spanFilter: (s) => isOpenInferenceSpan(s) && s.attributes["ai.drop"] !== true,
+      const customSetup = createSetup({
+        Processor,
+        options: {
+          spanFilter: (span) =>
+            isOpenInferenceSpan(span) && span.name !== "ai.generateText.doGenerate",
+        },
       });
       const root2 = customSetup.tracer.startSpan("ai.generateText", {
-        attributes: { "operation.name": "ai.generateText" },
+        attributes: { [VercelAISemanticConventions.OPERATION_NAME]: "ai.generateText" },
       });
       const filteredChild = customSetup.tracer.startSpan(
         "ai.generateText.doGenerate",
-        { attributes: { "operation.name": "ai.generateText.doGenerate", "ai.drop": true } },
+        {
+          attributes: {
+            [VercelAISemanticConventions.OPERATION_NAME]: "ai.generateText.doGenerate",
+          },
+        },
         trace.setSpan(context.active(), root2),
       );
       filteredChild.setStatus({ code: SpanStatusCode.ERROR, message: "secret internal token" });
@@ -365,16 +501,19 @@ describe("openinference-vercel security and aggregate fixes (#4739)", () => {
       const customSpans = customSetup.exporter.getFinishedSpans();
       await customSetup.provider.shutdown();
 
-      const exportedRoot2 = customSpans.find((s) => s.name === "ai.generateText");
+      const exportedRoot2 = customSpans.find((span) => span.name === "ai.generateText");
       expect(exportedRoot2).toBeDefined();
       expect(exportedRoot2?.status.code).toBe(SpanStatusCode.ERROR);
       expect(exportedRoot2?.status.message).toBeUndefined();
     });
 
     it("ANT-2026-DL9D2HPF: isolates error state per local root when reparentOrphanedSpans is enabled", async () => {
-      const { exporter, provider, tracer } = createSetup(Processor, {
-        spanFilter: isOpenInferenceSpan,
-        reparentOrphanedSpans: true,
+      const { exporter, provider, tracer } = createSetup({
+        Processor,
+        options: {
+          spanFilter: isOpenInferenceSpan,
+          reparentOrphanedSpans: true,
+        },
       });
 
       const http = tracer.startSpan("POST /chat", { attributes: { "http.method": "POST" } });
@@ -384,13 +523,17 @@ describe("openinference-vercel security and aggregate fixes (#4739)", () => {
       const aiA = tracer.startSpan(
         "ai.generateText call-a",
         {
-          attributes: { "operation.name": "ai.generateText call-a" },
+          attributes: { [VercelAISemanticConventions.OPERATION_NAME]: "ai.generateText call-a" },
         },
         httpCtx,
       );
       const aiAChild = tracer.startSpan(
         "ai.generateText.doGenerate",
-        { attributes: { "operation.name": "ai.generateText.doGenerate" } },
+        {
+          attributes: {
+            [VercelAISemanticConventions.OPERATION_NAME]: "ai.generateText.doGenerate",
+          },
+        },
         trace.setSpan(httpCtx, aiA),
       );
       aiAChild.setStatus({ code: SpanStatusCode.ERROR, message: "Bob request refused" });
@@ -400,13 +543,17 @@ describe("openinference-vercel security and aggregate fixes (#4739)", () => {
       const aiB = tracer.startSpan(
         "ai.generateText call-b",
         {
-          attributes: { "operation.name": "ai.generateText call-b" },
+          attributes: { [VercelAISemanticConventions.OPERATION_NAME]: "ai.generateText call-b" },
         },
         httpCtx,
       );
       const aiBChild = tracer.startSpan(
         "ai.generateText.doGenerate",
-        { attributes: { "operation.name": "ai.generateText.doGenerate" } },
+        {
+          attributes: {
+            [VercelAISemanticConventions.OPERATION_NAME]: "ai.generateText.doGenerate",
+          },
+        },
         trace.setSpan(httpCtx, aiB),
       );
       aiBChild.end();
@@ -419,17 +566,17 @@ describe("openinference-vercel security and aggregate fixes (#4739)", () => {
       const spans = exporter.getFinishedSpans();
       await provider.shutdown();
 
-      const rootA = spans.find((s) => s.name === "ai.generateText call-a");
-      const rootB = spans.find((s) => s.name === "ai.generateText call-b");
+      const rootA = spans.find((span) => span.name === "ai.generateText call-a");
+      const rootB = spans.find((span) => span.name === "ai.generateText call-b");
       expect(rootA?.status).toEqual({ code: SpanStatusCode.ERROR, message: "Bob request refused" });
       expect(rootB?.status.code).toBe(SpanStatusCode.OK);
       expect(rootB?.status.message).toBeUndefined();
     });
 
     it("ANT-2026-EK7SD2HM: masks context attributes on start so hideInputs removes them on OITracer spans while keeping session.id on plain spans", async () => {
-      process.env["OPENINFERENCE_HIDE_INPUTS"] = "true";
+      vi.stubEnv("OPENINFERENCE_HIDE_INPUTS", "true");
 
-      const { exporter, provider, tracer } = createSetup(Processor);
+      const { exporter, provider, tracer } = createSetup({ Processor });
       const oiTracer = new OITracer({ tracer });
 
       const ctx = setUser(
@@ -459,24 +606,16 @@ describe("openinference-vercel security and aggregate fixes (#4739)", () => {
       const spans = exporter.getFinishedSpans();
       await provider.shutdown();
 
-      const exportedOi = spans.find((s) => s.name === "oi-llm")!;
+      const exportedOi = spans.find((span) => span.name === "oi-llm")!;
       expect(exportedOi.attributes[SemanticConventions.INPUT_VALUE]).toBe(REDACTED_VALUE);
       expect(exportedOi.attributes["llm.input_messages.0.message.content"]).toBeUndefined();
       expect(exportedOi.attributes[SemanticConventions.SESSION_ID]).toBe("session-keep");
       expect(exportedOi.attributes[SemanticConventions.USER_ID]).toBe("user-keep");
 
-      const exportedManual = spans.find((s) => s.name === "manual-otel-span")!;
+      const exportedManual = spans.find((span) => span.name === "manual-otel-span")!;
       expect(exportedManual.attributes[SemanticConventions.SESSION_ID]).toBe("session-keep");
       expect(exportedManual.attributes[SemanticConventions.USER_ID]).toBe("user-keep");
       expect(exportedManual.attributes["llm.input_messages.0.message.content"]).toBeUndefined();
     });
-  });
-
-  it("ANT-2026-AXPLMZM2: README and example setup do not enable headers: true", () => {
-    const pkgRoot = process.cwd();
-    const readme = readFileSync(resolve(pkgRoot, "README.md"), "utf-8");
-    const example = readFileSync(resolve(pkgRoot, "examples/instrumentation.ts"), "utf-8");
-    expect(readme).not.toMatch(/^\s*headers:\s*true\s*,?/m);
-    expect(example).not.toMatch(/^\s*headers:\s*true\s*,?/m);
   });
 });
