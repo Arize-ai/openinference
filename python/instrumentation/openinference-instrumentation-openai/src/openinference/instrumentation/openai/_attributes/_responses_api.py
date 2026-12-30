@@ -226,6 +226,12 @@ class _ResponsesApiAttributes:
         invocation_params = dict(obj)
         invocation_params.pop("input", None)
         invocation_params.pop("instructions", None)
+        if isinstance(prompt := invocation_params.get("prompt"), Mapping):
+            # The prompt template's variables are the caller's content; its id and version are
+            # settings.
+            invocation_params["prompt"] = {
+                key: value for key, value in prompt.items() if key != "variables"
+            }
         if isinstance((tools := invocation_params.pop("tools", None)), Iterable):
             for i, tool in enumerate(tools):
                 yield from cls._get_attributes_from_response_tool_param(

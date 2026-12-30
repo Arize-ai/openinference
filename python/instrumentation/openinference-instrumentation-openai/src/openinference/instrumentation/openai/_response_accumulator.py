@@ -1,3 +1,4 @@
+import logging
 import warnings
 from collections import defaultdict
 from copy import deepcopy
@@ -54,6 +55,14 @@ __all__ = (
     "_ImagesAccumulator",
 )
 
+logger = logging.getLogger(__name__)
+logger.addHandler(logging.NullHandler())
+
+# The most distinct choice and tool call indexes, together, that one stream accumulates. Real
+# responses have a handful; an endpoint that keeps naming new ones would otherwise make the
+# accumulator grow without bound.
+_MAX_INDEXES_PER_STREAM = 1024
+
 
 class _CanGetAttributesFromResponse(Protocol):
     def get_attributes_from_response(
@@ -77,6 +86,7 @@ class _ResponsesAccumulator:
         "_response_attributes_extractor",
         "_chat_completion_type",
         "_status",
+        "_hide_inputs",
     )
 
     def __init__(
@@ -84,8 +94,10 @@ class _ResponsesAccumulator:
         request_parameters: Mapping[str, Any],
         chat_completion_type: Type["Response"],
         response_attributes_extractor: Optional[_CanGetAttributesFromResponse] = None,
+        hide_inputs: bool = False,
     ) -> None:
         self._chat_completion_type = chat_completion_type
+        self._hide_inputs = hide_inputs
         self._request_parameters = request_parameters
         self._response_attributes_extractor = response_attributes_extractor
         self._status: Optional[trace_api.Status] = None
@@ -127,7 +139,7 @@ class _ResponsesAccumulator:
         if not (result := self._result()):
             return
         yield from _as_output_attributes(
-            _io_value_and_type(result),
+            _io_value_and_type(result, hide_inputs=self._hide_inputs),
         )
 
     def get_extra_attributes(self) -> Iterator[Tuple[str, AttributeValue]]:
@@ -192,8 +204,10 @@ class _ChatCompletionAccumulator:
         self._response_attributes_extractor = response_attributes_extractor
         self._is_null = True
         self._cached_result: Optional[Dict[str, Any]] = None
+        budget = _IndexBudget()
         self._values = _ValuesAccumulator(
             choices=_IndexedAccumulator(
+                budget,
                 lambda: _ValuesAccumulator(
                     message=_ValuesAccumulator(
                         content=_StringAccumulator(),
@@ -205,10 +219,11 @@ class _ChatCompletionAccumulator:
                         reasoning=_StringAccumulator(),
                         function_call=_ValuesAccumulator(arguments=_StringAccumulator()),
                         tool_calls=_IndexedAccumulator(
+                            budget,
                             lambda: _ValuesAccumulator(
                                 id=_StringAccumulator(),
                                 function=_ValuesAccumulator(arguments=_StringAccumulator()),
-                            )
+                            ),
                         ),
                     ),
                 ),
@@ -274,7 +289,9 @@ class _CompletionAccumulator:
         self._is_null = True
         self._cached_result: Optional[Dict[str, Any]] = None
         self._values = _ValuesAccumulator(
-            choices=_IndexedAccumulator(lambda: _ValuesAccumulator(text=_StringAccumulator())),
+            choices=_IndexedAccumulator(
+                _IndexBudget(), lambda: _ValuesAccumulator(text=_StringAccumulator())
+            ),
         )
 
     def process_chunk(self, chunk: "Completion") -> None:
@@ -336,8 +353,16 @@ class _ValuesAccumulator:
     def __iadd__(self, values: Optional[Mapping[str, Any]]) -> "_ValuesAccumulator":
         if not values:
             return self
-        for key in self._values.keys():
-            if (value := values.get(key)) is None:
+        # Only the chunk's own keys are visited, so a chunk costs time in proportion to its size
+        # rather than to the number of keys that earlier chunks accumulated.
+        for key, value in values.items():
+            if value is None:
+                continue
+            if key not in self._values:
+                value = deepcopy(value)
+                if isinstance(value, Mapping):
+                    value = _ValuesAccumulator(**value)
+                self._values[key] = value  # new entry
                 continue
             self_value = self._values[key]
             if isinstance(self_value, _ValuesAccumulator):
@@ -356,13 +381,6 @@ class _ValuesAccumulator:
                 self_value.extend(value)
             else:
                 self._values[key] = value  # replacement
-        for key in values.keys():
-            if key in self._values or (value := values[key]) is None:
-                continue
-            value = deepcopy(value)
-            if isinstance(value, Mapping):
-                value = _ValuesAccumulator(**value)
-            self._values[key] = value  # new entry
         return self
 
 
@@ -382,10 +400,32 @@ class _StringAccumulator:
         return self
 
 
-class _IndexedAccumulator:
-    __slots__ = ("_indexed",)
+class _IndexBudget:
+    """How many more distinct indexes the accumulators of one stream may create."""
 
-    def __init__(self, factory: Callable[[], _ValuesAccumulator]) -> None:
+    __slots__ = ("_remaining",)
+
+    def __init__(self) -> None:
+        self._remaining = _MAX_INDEXES_PER_STREAM
+
+    def take(self) -> bool:
+        if self._remaining > 0:
+            self._remaining -= 1
+            return True
+        if self._remaining == 0:
+            self._remaining = -1
+            logger.warning(
+                f"Stream has more than {_MAX_INDEXES_PER_STREAM} distinct choice and tool call "
+                "indexes; the rest are left out of the span."
+            )
+        return False
+
+
+class _IndexedAccumulator:
+    __slots__ = ("_budget", "_indexed")
+
+    def __init__(self, budget: _IndexBudget, factory: Callable[[], _ValuesAccumulator]) -> None:
+        self._budget = budget
         self._indexed: DefaultDict[int, _ValuesAccumulator] = defaultdict(factory)
 
     def __iter__(self) -> Iterator[Dict[str, Any]]:
@@ -394,6 +434,8 @@ class _IndexedAccumulator:
 
     def __iadd__(self, values: Optional[Mapping[str, Any]]) -> "_IndexedAccumulator":
         if not values or not hasattr(values, "get") or (index := values.get("index")) is None:
+            return self
+        if index not in self._indexed and not self._budget.take():
             return self
         self._indexed[index] += values
         return self

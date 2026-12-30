@@ -99,10 +99,10 @@ def _image_span_attributes(
     assert attributes.pop(SpanAttributes.LLM_SYSTEM) == "openai"
     assert json.loads(cast(str, attributes.pop(SpanAttributes.INPUT_VALUE))) == expected_input
     assert attributes.pop(SpanAttributes.INPUT_MIME_TYPE) == OpenInferenceMimeTypeValues.JSON.value
-    assert (
-        json.loads(cast(str, attributes.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS)))
-        == expected_input
-    )
+    # The prompt is input, so it is kept out of the invocation parameters.
+    assert json.loads(cast(str, attributes.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS))) == {
+        key: value for key, value in expected_input.items() if key != "prompt"
+    }
     assert isinstance(attributes.pop(SpanAttributes.OUTPUT_VALUE), str)
     assert attributes.pop(SpanAttributes.OUTPUT_MIME_TYPE) == OpenInferenceMimeTypeValues.JSON.value
     return attributes

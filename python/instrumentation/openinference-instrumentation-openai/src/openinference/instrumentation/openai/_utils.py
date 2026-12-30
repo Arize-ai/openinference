@@ -1,4 +1,5 @@
 import logging
+import re
 import warnings
 from functools import lru_cache
 from importlib.metadata import version
@@ -87,7 +88,54 @@ def _without_generated_image_results(request_parameters: Mapping[str, Any]) -> M
     }
 
 
-def _io_value_and_type(obj: Any) -> _ValueAndType:
+# Fields of a Responses API response that repeat the request: the system prompt, the tool
+# definitions and the prompt template with its variables. They are input, so `hide_inputs` must
+# keep them out of `output.value` too.
+_ECHOED_REQUEST_FIELDS = ("instructions", "tools", "prompt")
+
+# Credentials that the API issues in a response, e.g. a Realtime or ChatKit client secret, an
+# admin or service account API key, or a webhook signing secret. They are never recorded.
+_CREDENTIAL_FIELDS = frozenset(("client_secret", "signing_secret"))
+# The types whose `value` is an issued credential, e.g. `ClientSecretCreateResponse`,
+# `AdminAPIKeyCreateResponse` and the `APIKey` of a `ServiceAccountCreateResponse`.
+_CREDENTIAL_TYPE_NAME = re.compile(r"ClientSecret|APIKey|ApiKey")
+# How deep into nested models issued credentials are looked for.
+_MAX_CREDENTIAL_DEPTH = 2
+
+
+def _issued_credentials(obj: Any, depth: int = 0) -> Dict[str, Any]:
+    """
+    Returns a `model_dump_json` exclude for the credentials that a response issues, which the
+    application never meant to store, or an empty dict when it has none.
+    """
+    exclude: Dict[str, Any] = {}
+    values = getattr(obj, "__dict__", None)
+    if not isinstance(values, dict):
+        return exclude
+    is_credential_type = _CREDENTIAL_TYPE_NAME.search(type(obj).__name__) is not None
+    for name, value in values.items():
+        if value is None:
+            continue
+        if name in _CREDENTIAL_FIELDS or (
+            name == "value" and is_credential_type and isinstance(value, str)
+        ):
+            exclude[name] = True
+        elif depth < _MAX_CREDENTIAL_DEPTH and hasattr(value, "model_dump_json"):
+            if nested := _issued_credentials(value, depth + 1):
+                exclude[name] = nested
+    return exclude
+
+
+def _dump_exclude(obj: Any, hide_inputs: bool) -> Optional[Dict[str, Any]]:
+    """The `model_dump_json` exclude for a response recorded as `output.value`."""
+    exclude: Dict[str, Any] = dict(_generated_image_results(obj) or {})
+    if hide_inputs and getattr(obj, "object", None) == "response":
+        exclude.update(dict.fromkeys(_ECHOED_REQUEST_FIELDS, True))
+    exclude.update(_issued_credentials(obj))
+    return exclude or None
+
+
+def _io_value_and_type(obj: Any, hide_inputs: bool = False) -> _ValueAndType:
     if hasattr(obj, "model_dump_json") and callable(obj.model_dump_json):
         try:
             with warnings.catch_warnings():
@@ -95,7 +143,7 @@ def _io_value_and_type(obj: Any) -> _ValueAndType:
                 # `warnings=False` in `model_dump_json()` is only supported in Pydantic v2
                 value = obj.model_dump_json(
                     exclude_unset=True,
-                    exclude=_generated_image_results(obj),
+                    exclude=_dump_exclude(obj, hide_inputs),
                 )
             assert isinstance(value, str)
         except Exception:

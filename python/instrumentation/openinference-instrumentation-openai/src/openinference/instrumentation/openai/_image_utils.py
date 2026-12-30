@@ -1,8 +1,7 @@
 import base64
-import copy
 import mimetypes
 import os
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, Iterator, Mapping, Optional, Tuple
 
 from opentelemetry.util.types import AttributeValue
 
@@ -13,11 +12,18 @@ from openinference.semconv.trace import ImageAttributes, SpanAttributes
 
 def get_attributes_from_image_files(
     files: Any,
+    max_data_url_length: Optional[int] = None,
 ) -> Iterator[Tuple[str, AttributeValue]]:
-    """Extract span-level image attributes from OpenAI multipart request files."""
+    """
+    Extract span-level image attributes from OpenAI multipart request files.
+
+    An upload whose data URL would be longer than `max_data_url_length` is recorded as redacted
+    without being read, since the URL would be redacted anyway: reading it would buffer the whole
+    file, which the SDK itself streams.
+    """
     index = 0
     for _, file in _iter_image_files(files):
-        if data_url := _file_to_data_url(file):
+        if data_url := _file_to_data_url(file, max_data_url_length):
             yield (
                 f"{SpanAttributes.INPUT_IMAGES}.{index}.{ImageAttributes.IMAGE_URL}",
                 data_url,
@@ -48,7 +54,7 @@ def _iter_image_files(files: Any) -> Iterator[Tuple[str, Any]]:
             yield field_name, file
 
 
-def _file_to_data_url(file: Any) -> Optional[str]:
+def _file_to_data_url(file: Any, max_data_url_length: Optional[int] = None) -> Optional[str]:
     filename: Optional[str] = None
     media_type: Optional[str] = None
     content = file
@@ -62,11 +68,41 @@ def _file_to_data_url(file: Any) -> Optional[str]:
         content = file[1]
         if len(file) >= 3 and isinstance(file[2], str) and file[2].startswith("image/"):
             media_type = file[2]
+    if max_data_url_length is not None and (size := _file_size(content)) is not None:
+        # The base64 payload alone, without the `data:<media type>;base64,` prefix.
+        if 4 * ((size + 2) // 3) > max_data_url_length:
+            return REDACTED_VALUE
     data = _read_file_bytes(content)
     if data is None:
         return None
     media_type = media_type or _sniff_image_media_type(data) or _media_type_from_filename(filename)
     return f"data:{media_type or 'image/png'};base64,{base64.b64encode(data).decode('ascii')}"
+
+
+def _file_size(content: Any) -> Optional[int]:
+    """The size of an upload in bytes, found without reading it, or None if it can't be."""
+    if isinstance(content, bytes):
+        return len(content)
+    if isinstance(content, os.PathLike):
+        try:
+            return os.path.getsize(content)
+        except OSError:
+            return None
+    try:
+        if not callable(getattr(content, "seek", None)) or not callable(
+            getattr(content, "tell", None)
+        ):
+            return None
+        if hasattr(content, "seekable") and not content.seekable():
+            return None
+        position = content.tell()
+        try:
+            size = content.seek(0, os.SEEK_END)
+        finally:
+            content.seek(position)
+    except Exception:
+        return None
+    return size if isinstance(size, int) else None
 
 
 def _read_file_bytes(content: Any) -> Optional[bytes]:
@@ -134,6 +170,11 @@ def redact_images_from_request_parameters(
     """
     Create a copy of request parameters with image data redacted based on configuration.
 
+    Images are found wherever the request carries an `image_url`, not only in message content:
+    e.g. in tool outputs (`computer_call_output`, `function_call_output`), prompt variables and
+    image masks. Only the containers of a redacted image are copied; the request parameters
+    themselves are left as they are.
+
     Args:
         request_parameters: The original request parameters
         hide_input_images: Whether to hide image data
@@ -144,95 +185,48 @@ def redact_images_from_request_parameters(
     """
     if not hide_input_images and base64_image_max_length <= 0:
         return request_parameters
-
-    modified_params = copy.deepcopy(request_parameters)
-
-    # Process messages if they exist (Chat Completions API)
-    if "messages" in modified_params and isinstance(modified_params["messages"], list):
-        for message in modified_params["messages"]:
-            if isinstance(message, dict) and "content" in message:
-                _redact_images_from_message_content(
-                    message["content"], base64_image_max_length, hide_input_images
-                )
-
-    # Process input if they exist (Responses API)
-    if "input" in modified_params and isinstance(modified_params["input"], list):
-        for input_item in modified_params["input"]:
-            if isinstance(input_item, dict) and "content" in input_item:
-                _redact_images_from_input_content(
-                    input_item["content"], base64_image_max_length, hide_input_images
-                )
-
-    return modified_params
+    redacted: Dict[str, Any] = _redact_images(
+        request_parameters, base64_image_max_length, hide_input_images
+    )
+    return redacted
 
 
-def _redact_images_from_message_content(
-    content: Union[str, List[Dict[str, Any]]], base64_image_max_length: int, hide_input_images: bool
-) -> None:
+def _redact_images(obj: Any, base64_image_max_length: int, hide_input_images: bool) -> Any:
     """
-    Redact image data from message content in-place.
-
-    Args:
-        content: Message content (string or list of content items)
-        base64_image_max_length: Maximum length for base64 images before redaction
-        hide_input_images: Whether to hide all images
+    Returns a JSON-like request with every image URL redacted: the string `image_url` of a
+    Responses API image (`input_image`, `computer_screenshot`, an image mask) and the `url` of a
+    Chat Completions `image_url` object. A dict or list with nothing to redact is returned as is.
     """
-    if not isinstance(content, list):
-        return
+    if isinstance(obj, list):
+        items = [_redact_images(item, base64_image_max_length, hide_input_images) for item in obj]
+        return items if any(new is not old for new, old in zip(items, obj)) else obj
+    if not isinstance(obj, dict):
+        return obj
+    result: Optional[Dict[str, Any]] = None
+    for key, value in obj.items():
+        if (
+            key == "image_url"
+            and isinstance(value, str)
+            and _should_redact(value, base64_image_max_length, hide_input_images)
+        ):
+            new_value: Any = REDACTED_VALUE
+        elif (
+            key == "image_url"
+            and isinstance(value, dict)
+            and isinstance(url := value.get("url"), str)
+            and _should_redact(url, base64_image_max_length, hide_input_images)
+        ):
+            new_value = {**value, "url": REDACTED_VALUE}
+        else:
+            new_value = _redact_images(value, base64_image_max_length, hide_input_images)
+        if new_value is not value:
+            if result is None:
+                result = dict(obj)
+            result[key] = new_value
+    return obj if result is None else result
 
-    for content_item in content:
-        if not isinstance(content_item, dict):
-            continue
 
-        content_type = content_item.get("type")
-
-        if content_type == "image_url" and "image_url" in content_item:
-            image_url_obj = content_item["image_url"]
-            if isinstance(image_url_obj, dict) and "url" in image_url_obj:
-                url = image_url_obj["url"]
-                if isinstance(url, str):
-                    should_redact = False
-
-                    # When hide_input_images=True, redact ALL images regardless of type or length
-                    if hide_input_images:
-                        should_redact = True
-                    # When hide_input_images=False, only redact b64 images that exceed length limit
-                    elif is_base64_url(url) and len(url) > base64_image_max_length:
-                        should_redact = True
-
-                    if should_redact:
-                        image_url_obj["url"] = REDACTED_VALUE
-
-
-def _redact_images_from_input_content(
-    content: Union[str, List[Dict[str, Any]]], base64_image_max_length: int, hide_input_images: bool
-) -> None:
-    """
-    Redact image data from responses API input content in-place.
-
-    Args:
-        content: Input content (string or list of content items)
-        base64_image_max_length: Maximum length for base64 images before redaction
-        hide_input_images: Whether to hide all images
-    """
-    if not isinstance(content, list):
-        return
-
-    for content_item in content:
-        if not isinstance(content_item, dict):
-            continue
-
-        content_type = content_item.get("type")
-
-        if content_type == "input_image" and "image_url" in content_item:
-            url = content_item["image_url"]
-            if isinstance(url, str):
-                should_redact = False
-
-                if hide_input_images:
-                    should_redact = True
-                elif is_base64_url(url) and len(url) > base64_image_max_length:
-                    should_redact = True
-
-                if should_redact:
-                    content_item["image_url"] = REDACTED_VALUE
+def _should_redact(url: str, base64_image_max_length: int, hide_input_images: bool) -> bool:
+    # When hide_input_images=True, redact ALL images regardless of type or length; otherwise only
+    # the base64 images that exceed the length limit.
+    return hide_input_images or (is_base64_url(url) and len(url) > base64_image_max_length)

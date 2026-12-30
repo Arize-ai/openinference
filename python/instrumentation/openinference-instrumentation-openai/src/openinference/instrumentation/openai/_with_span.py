@@ -1,11 +1,40 @@
 import logging
+import re
+import traceback
 from typing import Optional
 
 from opentelemetry import trace as trace_api
+from opentelemetry.semconv.attributes.exception_attributes import EXCEPTION_STACKTRACE
 from opentelemetry.util.types import Attributes
+
+from openinference.instrumentation import REDACTED_VALUE
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
+
+# h11 rejects a header value that has, e.g., a trailing newline and quotes the whole value, as a
+# bytes repr on one line, in its error, which the SDK chains to the error it raises. For the
+# Authorization header, that value is the API key. The rest of the line is redacted: matching the
+# quoted value exactly would let a crafted message (e.g. an error body from the endpoint, which is
+# quoted in the stacktrace too) make the match backtrack for a long time.
+_ILLEGAL_HEADER_VALUE = re.compile(r"(Illegal header value )[^\r\n]*")
+
+
+def _redact_header_values(text: str) -> str:
+    return _ILLEGAL_HEADER_VALUE.sub(rf"\g<1>{REDACTED_VALUE}", text)
+
+
+def _redacted_exception_attributes(exception: BaseException) -> Optional[Attributes]:
+    """
+    The exception event attributes to override, with any rejected header values in the exception
+    chain redacted, or None if the chain quotes none.
+    """
+    stacktrace = "".join(
+        traceback.format_exception(type(exception), exception, exception.__traceback__)
+    )
+    if (redacted_stacktrace := _redact_header_values(stacktrace)) == stacktrace:
+        return None
+    return {EXCEPTION_STACKTRACE: redacted_stacktrace}
 
 
 class _WithSpan:
@@ -39,7 +68,9 @@ class _WithSpan:
         if self._is_finished:
             return
         try:
-            self._span.record_exception(exception)
+            self._span.record_exception(
+                exception, attributes=_redacted_exception_attributes(exception)
+            )
         except Exception:
             logger.exception("Failed to record exception on span")
 

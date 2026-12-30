@@ -631,7 +631,11 @@ def test_async_speech_with_streaming_response_is_not_read_by_the_instrumentor(
         OpenInferenceMimeTypeValues(attributes.pop(INPUT_MIME_TYPE, None))
         == OpenInferenceMimeTypeValues.JSON
     )
-    assert json.loads(cast(str, attributes.pop(LLM_INVOCATION_PARAMETERS, None))) == request
+    # The text to speak is input, so it is kept out of the invocation parameters.
+    assert json.loads(cast(str, attributes.pop(LLM_INVOCATION_PARAMETERS, None))) == {
+        "model": "tts-1",
+        "voice": "alloy",
+    }
     assert attributes == {}  # in particular, no output.value
 
 
