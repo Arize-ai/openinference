@@ -1,4 +1,6 @@
 from collections.abc import Generator
+from contextlib import suppress
+from contextvars import copy_context
 from enum import Enum
 from inspect import signature
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, Mapping, Optional, Tuple, Union
@@ -145,7 +147,7 @@ class _RunWrapper:
         # Set the tracing context for downstream spans
         context = trace_api.set_span_in_context(span)
         token = context_api.attach(context)
-        agent_output = []
+        agent_output: Any = []
 
         try:
             agent_output = wrapped(*args, **kwargs)
@@ -162,6 +164,9 @@ class _RunWrapper:
         if is_generator:
             from smolagents import FinalAnswerStep
 
+            context_api.detach(token)
+            run_context = copy_context()
+            run_context.run(context_api.attach, context)
             output_chunks: list[str] = []
             final_answer_step: Optional[FinalAnswerStep] = None
 
@@ -169,7 +174,11 @@ class _RunWrapper:
                 nonlocal final_answer_step
                 try:
                     # Collect chunks for final output
-                    for chunk in agent_output:
+                    while True:
+                        try:
+                            chunk = run_context.run(lambda: next(agent_output))
+                        except StopIteration:
+                            break
                         if isinstance(chunk, FinalAnswerStep):
                             final_answer_step = chunk
                         output_chunks.append(str(chunk))
@@ -181,6 +190,9 @@ class _RunWrapper:
                 else:
                     span.set_status(trace_api.StatusCode.OK)
                 finally:
+                    with suppress(RuntimeError):
+                        run_context.run(agent_output.close)
+
                     if final_answer_step is not None:
                         span.set_attribute(OUTPUT_VALUE, str(final_answer_step.output))
                     else:
@@ -213,7 +225,6 @@ class _RunWrapper:
                     )
 
                     span.end()
-                    context_api.detach(token)
 
             return wrapped_generator()
 

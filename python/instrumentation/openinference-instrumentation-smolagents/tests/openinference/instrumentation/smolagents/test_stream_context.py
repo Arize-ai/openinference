@@ -1,0 +1,215 @@
+import gc
+import logging
+import threading
+from typing import Any, Callable, Generator, Optional, Sequence
+
+import pytest
+from opentelemetry import trace as trace_api
+from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from smolagents import Tool
+from smolagents.agents import CodeAgent  # type: ignore[import-untyped]
+from smolagents.models import ChatMessage  # type: ignore[import-untyped]
+
+_STEP_ONE = """
+Thought: First look around.
+Code:
+```py
+print("looking")
+```<end_code>
+"""
+
+_FINAL = """
+Thought: Done.
+Code:
+```py
+final_answer("42")
+```<end_code>
+"""
+
+
+class _ScriptedModel:
+    def __init__(self, replies: list[str]) -> None:
+        self._replies = replies
+        self.model_id = "scripted"
+
+    def generate(
+        self,
+        messages: list[dict[str, Any]],
+        stop_sequences: Optional[list[str]] = None,
+        grammar: Optional[Any] = None,
+        tools_to_call_from: Optional[list[Tool]] = None,
+    ) -> Any:
+        return ChatMessage(role="assistant", content=self._replies.pop(0))
+
+    __call__ = generate
+
+
+def _agent(replies: Optional[list[str]] = None) -> CodeAgent:
+    return CodeAgent(
+        tools=[],
+        model=_ScriptedModel(replies or [_STEP_ONE, _FINAL]),
+        max_steps=3,
+        verbosity_level=-1,
+    )
+
+
+def _span(spans: Sequence[ReadableSpan], name: str) -> ReadableSpan:
+    (span,) = [s for s in spans if s.name == name]
+    return span
+
+
+@pytest.fixture
+def caller_span(tracer_provider: trace_api.TracerProvider) -> Generator[trace_api.Span, None, None]:
+    tracer = tracer_provider.get_tracer("test")
+    with tracer.start_as_current_span("caller") as span:
+        yield span
+
+
+def _assert_caller_context(caller_span: trace_api.Span) -> None:
+    assert trace_api.get_current_span() is caller_span
+
+
+class TestStreamContext:
+    def test_caller_context_is_untouched_between_items(
+        self, caller_span: trace_api.Span, in_memory_span_exporter: InMemorySpanExporter
+    ) -> None:
+        for _ in _agent().run("task", stream=True):
+            _assert_caller_context(caller_span)
+        _assert_caller_context(caller_span)
+
+    @pytest.mark.parametrize("close", [True, False], ids=["close", "drop"])
+    def test_abandoned_stream_ends_run_span_and_restores_context(
+        self,
+        close: bool,
+        caller_span: trace_api.Span,
+        in_memory_span_exporter: InMemorySpanExporter,
+    ) -> None:
+        stream = _agent().run("task", stream=True)
+        next(stream)
+        if close:
+            stream.close()
+        else:
+            del stream
+            gc.collect()
+        _assert_caller_context(caller_span)
+        spans = in_memory_span_exporter.get_finished_spans()
+        run_span = _span(spans, "CodeAgent.run")
+        assert run_span.end_time is not None
+        assert run_span.parent is not None
+        assert run_span.parent.span_id == caller_span.get_span_context().span_id
+        assert _span(spans, "Step 1").parent is not None
+
+    def test_close_does_not_raise_when_smolagents_ignores_generator_exit(
+        self, caller_span: trace_api.Span
+    ) -> None:
+        stream = _agent().run("task", stream=True)
+        next(stream)
+        stream.close()
+
+    def test_exception_in_consumer_loop_restores_context(
+        self, caller_span: trace_api.Span, in_memory_span_exporter: InMemorySpanExporter
+    ) -> None:
+        with pytest.raises(ValueError, match="consumer"):
+            for _ in _agent().run("task", stream=True):
+                raise ValueError("consumer")
+        gc.collect()
+        _assert_caller_context(caller_span)
+        assert _span(in_memory_span_exporter.get_finished_spans(), "CodeAgent.run").end_time
+
+    def test_stream_that_is_never_iterated_leaves_context_alone(
+        self, caller_span: trace_api.Span, in_memory_span_exporter: InMemorySpanExporter
+    ) -> None:
+        stream = _agent().run("task", stream=True)
+        _assert_caller_context(caller_span)
+        del stream
+        gc.collect()
+        _assert_caller_context(caller_span)
+
+    def test_interleaved_streams_stay_independent(
+        self, caller_span: trace_api.Span, in_memory_span_exporter: InMemorySpanExporter
+    ) -> None:
+        first = _agent().run("first", stream=True)
+        second = _agent().run("second", stream=True)
+        next(first)
+        next(second)
+        list(first)
+        _assert_caller_context(caller_span)
+        list(second)
+        _assert_caller_context(caller_span)
+        run_spans = [
+            s for s in in_memory_span_exporter.get_finished_spans() if s.name == "CodeAgent.run"
+        ]
+        assert len(run_spans) == 2
+        for run_span in run_spans:
+            assert run_span.parent is not None
+            assert run_span.parent.span_id == caller_span.get_span_context().span_id
+
+    def test_stream_iterated_on_another_thread_does_not_leak_into_creator(
+        self,
+        caller_span: trace_api.Span,
+        caplog: pytest.LogCaptureFixture,
+        in_memory_span_exporter: InMemorySpanExporter,
+    ) -> None:
+        stream = _agent().run("task", stream=True)
+        worker = threading.Thread(target=lambda: list(stream))
+        with caplog.at_level(logging.ERROR, logger="opentelemetry.context"):
+            worker.start()
+            worker.join()
+        _assert_caller_context(caller_span)
+        assert "Failed to detach context" not in caplog.text
+        assert _span(in_memory_span_exporter.get_finished_spans(), "CodeAgent.run").end_time
+
+    def test_consumer_spans_are_not_children_of_agent_spans(
+        self,
+        caller_span: trace_api.Span,
+        tracer_provider: trace_api.TracerProvider,
+        in_memory_span_exporter: InMemorySpanExporter,
+    ) -> None:
+        tracer = tracer_provider.get_tracer("test")
+        for _ in _agent().run("task", stream=True):
+            with tracer.start_as_current_span("consumer"):
+                pass
+        spans = in_memory_span_exporter.get_finished_spans()
+        consumer_spans = [s for s in spans if s.name == "consumer"]
+        assert consumer_spans
+        for span in consumer_spans:
+            assert span.parent is not None
+            assert span.parent.span_id == caller_span.get_span_context().span_id
+
+    def test_step_spans_still_nest_under_the_run_span(
+        self, in_memory_span_exporter: InMemorySpanExporter
+    ) -> None:
+        list(_agent().run("task", stream=True))
+        spans = in_memory_span_exporter.get_finished_spans()
+        run_span = _span(spans, "CodeAgent.run")
+        assert run_span.parent is None
+        for name in ("Step 1", "Step 2"):
+            step_span = _span(spans, name)
+            assert step_span.parent is not None
+            assert step_span.parent.span_id == run_span.context.span_id
+            assert step_span.context.trace_id == run_span.context.trace_id
+        tool_span = _span(spans, "FinalAnswerTool")
+        assert tool_span.parent is not None
+        assert tool_span.parent.span_id == _span(spans, "Step 2").context.span_id
+
+    def test_failed_stream_marks_run_span_as_error_and_restores_context(
+        self, caller_span: trace_api.Span, in_memory_span_exporter: InMemorySpanExporter
+    ) -> None:
+        agent = _agent([_STEP_ONE])
+        agent.model.generate = _raise
+        with pytest.raises(Exception):
+            list(agent.run("task", stream=True))
+        _assert_caller_context(caller_span)
+        run_span = _span(in_memory_span_exporter.get_finished_spans(), "CodeAgent.run")
+        assert run_span.status.status_code == trace_api.StatusCode.ERROR
+
+    def test_non_streaming_run_restores_context(
+        self, caller_span: trace_api.Span, in_memory_span_exporter: InMemorySpanExporter
+    ) -> None:
+        assert _agent().run("task") == "42"
+        _assert_caller_context(caller_span)
+
+
+def _raise(*args: Any, **kwargs: Any) -> Callable[..., Any]:
+    raise RuntimeError("provider failed")
