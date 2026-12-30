@@ -1690,7 +1690,7 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
 
     async def _acompletion_with_retries_wrapper(self, *args: Any, **kwargs: Any) -> Any:
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
-            return self.original_litellm_funcs["acompletion_with_retries"](*args, **kwargs)
+            return await self.original_litellm_funcs["acompletion_with_retries"](*args, **kwargs)
         with self._tracer.start_as_current_span(
             name="acompletion_with_retries", attributes=dict(get_attributes_from_context())
         ) as span:
@@ -1712,7 +1712,7 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
 
     async def _aembedding_wrapper(self, *args: Any, **kwargs: Any) -> Any:
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
-            return self.original_litellm_funcs["aembedding"](*args, **kwargs)
+            return await self.original_litellm_funcs["aembedding"](*args, **kwargs)
         with self._tracer.start_as_current_span(
             name="CreateEmbeddings", attributes=dict(get_attributes_from_context())
         ) as span:
@@ -1734,7 +1734,7 @@ class LiteLLMInstrumentor(BaseInstrumentor):  # type: ignore
 
     async def _aimage_generation_wrapper(self, *args: Any, **kwargs: Any) -> Any:
         if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
-            return self.original_litellm_funcs["aimage_generation"](*args, **kwargs)
+            return await self.original_litellm_funcs["aimage_generation"](*args, **kwargs)
         with self._tracer.start_as_current_span(
             name="aimage_generation", attributes=dict(get_attributes_from_context())
         ) as span:
