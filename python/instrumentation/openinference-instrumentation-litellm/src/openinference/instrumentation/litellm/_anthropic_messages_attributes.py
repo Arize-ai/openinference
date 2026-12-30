@@ -9,6 +9,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Seque
 from opentelemetry.util.types import AttributeValue
 
 from openinference.instrumentation import safe_json_dumps
+from openinference.instrumentation.config import REDACTED_VALUE
 from openinference.semconv.trace import (
     ImageAttributes,
     MessageAttributes,
@@ -35,6 +36,98 @@ CREDENTIAL_KEYS = [
 
 ANTHROPIC_KEYS_TO_REDACT = CREDENTIAL_KEYS + ["messages", "system", "proxy_server_request"]
 
+# LiteLLM takes credentials under many names (`token` for watsonx, `azure_password`,
+# `oci_key`, `langfuse_secret_key`, the proxy's `secret_fields`, ...) and nested in other
+# arguments (`fallbacks`, `model_list`, `mcp_servers`, MCP tools' `headers`), so names are
+# matched by the parts that mark a credential rather than listed one by one.
+_CREDENTIAL_KEY_NAMES = frozenset(CREDENTIAL_KEYS + ["token", "oci_key"])
+_CREDENTIAL_KEY_PARTS = (
+    "api_key",
+    "apikey",
+    "access_key",
+    "private_key",
+    "secret",
+    "password",
+    "credential",
+    "authorization",
+    "bearer",
+    "cookie",
+    "header",
+)
+# Not every name ending in `_token` is a credential, e.g. `input_cost_per_token` or `eos_token`.
+_CREDENTIAL_KEY_SUFFIXES = (
+    "access_token",
+    "ad_token",
+    "api_token",
+    "auth_token",
+    "bearer_token",
+    "id_token",
+    "identity_token",
+    "refresh_token",
+    "session_token",
+)
+# JSON schema keywords whose keys are names chosen by the user, e.g. a tool parameter called
+# `password`, not credentials.
+_SCHEMA_NAME_MAPS = frozenset(["properties", "patternProperties", "$defs", "definitions"])
+
+
+def _is_credential_key(key: Any) -> bool:
+    if not isinstance(key, str):
+        return False
+    name = key.lower().replace("-", "_")
+    return (
+        name in _CREDENTIAL_KEY_NAMES
+        or name.endswith(_CREDENTIAL_KEY_SUFFIXES)
+        or any(part in name for part in _CREDENTIAL_KEY_PARTS)
+    )
+
+
+def _redact_credentials(value: Any) -> Any:
+    """Drops the credentials in `value`, at any depth."""
+    if isinstance(value, Mapping):
+        return {
+            key: (
+                {name: _redact_credentials(schema) for name, schema in item.items()}
+                if key in _SCHEMA_NAME_MAPS and isinstance(item, Mapping)
+                else _redact_credentials(item)
+            )
+            for key, item in value.items()
+            if not _is_credential_key(key)
+        }
+    if isinstance(value, (list, tuple)):
+        return [_redact_credentials(item) for item in value]
+    return value
+
+
+def _redact_tool_credentials(tool: Any) -> Any:
+    """Drops a tool's own credentials, e.g. an MCP tool's `headers` or `authorization`."""
+    if isinstance(tool, Mapping):
+        return {key: value for key, value in tool.items() if not _is_credential_key(key)}
+    return tool
+
+
+def _redact_images(value: Any) -> Any:
+    """Redacts the sources of the image blocks nested in `value`, keeping their media type."""
+    if isinstance(value, (list, tuple)):
+        return [_redact_images(item) for item in value]
+    if not isinstance(value, Mapping):
+        return value
+    return {
+        key: (
+            {k: v if k in ("type", "media_type") else REDACTED_VALUE for k, v in item.items()}
+            if key == "source" and isinstance(item, Mapping) and value.get("type") == "image"
+            else _redact_images(item)
+        )
+        for key, item in value.items()
+    }
+
+
+def _tool_result_content_to_text(content: Any, hide_images: bool) -> Any:
+    """Records non-string tool_result content as JSON, without its images if they are hidden."""
+    if content is None or isinstance(content, str):
+        return content
+    return safe_json_dumps(_redact_images(content) if hide_images else content)
+
 
 def _get_block_type(block: Any) -> Optional[str]:
     if isinstance(block, Mapping):
@@ -52,6 +145,7 @@ def _get_block_field(block: Any, field: str) -> Any:
 def _get_attributes_from_anthropic_content_blocks(
     content: Any,
     message_prefix: str,
+    hide_images: bool = False,
 ) -> Iterator[Tuple[str, AttributeValue]]:
     """Yield OI attributes for Anthropic content blocks on an input/output message."""
     if isinstance(content, str):
@@ -105,9 +199,7 @@ def _get_attributes_from_anthropic_content_blocks(
             if (tool_result_content := _get_block_field(block, "content")) is not None:
                 yield (
                     f"{message_prefix}.{MessageAttributes.MESSAGE_CONTENT}",
-                    tool_result_content
-                    if isinstance(tool_result_content, str)
-                    else safe_json_dumps(tool_result_content),
+                    _tool_result_content_to_text(tool_result_content, hide_images),
                 )
         elif block_type == "image":
             source = _get_block_field(block, "source")
@@ -138,6 +230,7 @@ def _get_attributes_from_anthropic_content_blocks(
 
 def _expand_tool_result_messages(
     messages: Iterable[Mapping[str, Any]],
+    hide_images: bool = False,
 ) -> List[Mapping[str, Any]]:
     """Split a message made only of tool_result blocks into one tool message per block.
 
@@ -157,13 +250,12 @@ def _expand_tool_result_messages(
             and all(_get_block_type(block) == "tool_result" for block in content)
         ):
             for block in content:
-                tool_result_content = _get_block_field(block, "content")
-                if tool_result_content is not None and not isinstance(tool_result_content, str):
-                    tool_result_content = safe_json_dumps(tool_result_content)
                 expanded.append(
                     {
                         "role": "tool",
-                        "content": tool_result_content,
+                        "content": _tool_result_content_to_text(
+                            _get_block_field(block, "content"), hide_images
+                        ),
                         "tool_call_id": _get_block_field(block, "tool_use_id"),
                     }
                 )
@@ -175,22 +267,25 @@ def _expand_tool_result_messages(
 def _get_attributes_from_anthropic_input_messages(
     messages: Iterable[Mapping[str, Any]],
     system: Optional[Union[str, Iterable[Mapping[str, Any]]]] = None,
+    hide_images: bool = False,
 ) -> Iterator[Tuple[str, AttributeValue]]:
     """
     Extract input message attributes.
 
     Anthropic Messages API takes ``system`` as a top-level param; prepend a
     synthetic system message so OI consumers see it in LLM_INPUT_MESSAGES.
+    ``hide_images`` redacts the images in tool results, which are recorded as JSON text
+    that the trace config's image masking does not reach.
     """
     start = 1 if system else 0
-    for i, message in enumerate(_expand_tool_result_messages(messages), start=start):
+    for i, message in enumerate(_expand_tool_result_messages(messages, hide_images), start=start):
         prefix = f"{SpanAttributes.LLM_INPUT_MESSAGES}.{i}"
         if role := message.get("role"):
             yield f"{prefix}.{MessageAttributes.MESSAGE_ROLE}", role
         if (tool_call_id := message.get("tool_call_id")) is not None:
             yield f"{prefix}.{MessageAttributes.MESSAGE_TOOL_CALL_ID}", tool_call_id
         if (content := message.get("content")) is not None:
-            yield from _get_attributes_from_anthropic_content_blocks(content, prefix)
+            yield from _get_attributes_from_anthropic_content_blocks(content, prefix, hide_images)
 
     if system:
         prefix = f"{SpanAttributes.LLM_INPUT_MESSAGES}.0"
