@@ -1084,7 +1084,7 @@ class _SpanHandler(BaseSpanHandler[_Span], extra="allow"):
         )
         span = _Span(
             otel_span=otel_span,
-            span_kind=_init_span_kind(instance),
+            span_kind=_get_span_kind(instance, id_),
             parent=parent,
             id_=id_,
             parent_id=parent_span_id,
@@ -1451,6 +1451,23 @@ def _(_: BaseEmbedding) -> str:
 @_init_span_kind.register
 def _(_: BaseTool) -> str:
     return TOOL
+
+
+# FunctionCallingLLM declares `_prepare_chat_with_tools` abstract, so LlamaIndex's
+# DispatcherSpanMixin wraps each implementation in a span of its own. The method only builds
+# the request for the chat call that follows and never calls the model, so its span must not
+# count as a second LLM call.
+_LLM_REQUEST_BUILDER_METHODS = frozenset({"_prepare_chat_with_tools"})
+
+
+def _get_span_kind(instance: Any, id_: str) -> Optional[str]:
+    span_kind = _init_span_kind(instance)
+    if span_kind == LLM:
+        # The dispatcher names a span `<qualname>-<uuid>`, e.g. `OpenAI.chat-1a2b...`.
+        method_name = id_.partition("-")[0].rpartition(".")[2]
+        if method_name in _LLM_REQUEST_BUILDER_METHODS:
+            return CHAIN
+    return span_kind
 
 
 class _Encoder(json.JSONEncoder):
