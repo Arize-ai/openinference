@@ -1026,6 +1026,8 @@ def _assert_thinking_blocks_attributes(
     _assert_no_message_content_id(attributes)
     assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
     assert attributes.pop(SpanAttributes.LLM_MODEL_NAME) == "anthropic/claude-sonnet-4-5"
+    assert attributes.pop(SpanAttributes.LLM_REQUEST_MODEL_NAME) == "anthropic/claude-sonnet-4-5"
+    assert attributes.pop(SpanAttributes.LLM_RESPONSE_MODEL_NAME) == "claude-sonnet-4-5"
     assert attributes.pop(SpanAttributes.LLM_FINISH_REASON) == "stop"
     assert attributes.pop(SpanAttributes.LLM_PROVIDER) == "anthropic"
     assert attributes.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS) == safe_json_dumps(
@@ -1166,6 +1168,8 @@ def test_completion_with_reasoning_content_only(
 
     assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
     assert attributes.pop(SpanAttributes.LLM_MODEL_NAME) == "deepseek/deepseek-reasoner"
+    assert attributes.pop(SpanAttributes.LLM_REQUEST_MODEL_NAME) == "deepseek/deepseek-reasoner"
+    assert attributes.pop(SpanAttributes.LLM_RESPONSE_MODEL_NAME) == "deepseek-reasoner"
     assert attributes.pop(SpanAttributes.LLM_FINISH_REASON) == "stop"
     assert attributes.pop(SpanAttributes.LLM_PROVIDER) == "deepseek"
     assert attributes.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS) == safe_json_dumps(
@@ -1244,6 +1248,8 @@ async def test_acompletion_with_reasoning_content_only(
 
     assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
     assert attributes.pop(SpanAttributes.LLM_MODEL_NAME) == "deepseek/deepseek-reasoner"
+    assert attributes.pop(SpanAttributes.LLM_REQUEST_MODEL_NAME) == "deepseek/deepseek-reasoner"
+    assert attributes.pop(SpanAttributes.LLM_RESPONSE_MODEL_NAME) == "deepseek-reasoner"
     assert attributes.pop(SpanAttributes.LLM_FINISH_REASON) == "stop"
     assert attributes.pop(SpanAttributes.LLM_PROVIDER) == "deepseek"
     assert attributes.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS) == safe_json_dumps(
@@ -1327,6 +1333,8 @@ def test_completion_tool_flow_with_input_thinking_blocks(
 
     assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
     assert attributes.pop(SpanAttributes.LLM_MODEL_NAME) == "anthropic/claude-sonnet-4-5"
+    assert attributes.pop(SpanAttributes.LLM_REQUEST_MODEL_NAME) == "anthropic/claude-sonnet-4-5"
+    assert attributes.pop(SpanAttributes.LLM_RESPONSE_MODEL_NAME) == "claude-sonnet-4-5"
     assert attributes.pop(SpanAttributes.LLM_FINISH_REASON) == "stop"
     assert attributes.pop(SpanAttributes.LLM_PROVIDER) == "anthropic"
     assert attributes.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS) == safe_json_dumps(
@@ -1641,6 +1649,8 @@ def _assert_streaming_reasoning_attributes(attributes: Dict[str, AttributeValue]
     _assert_no_message_content_id(attributes)
     assert attributes.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == "LLM"
     assert attributes.pop(SpanAttributes.LLM_MODEL_NAME) == "anthropic/claude-sonnet-4-5"
+    assert attributes.pop(SpanAttributes.LLM_REQUEST_MODEL_NAME) == "anthropic/claude-sonnet-4-5"
+    assert attributes.pop(SpanAttributes.LLM_RESPONSE_MODEL_NAME) == "claude-sonnet-4-5"
     assert attributes.pop(SpanAttributes.LLM_FINISH_REASON) == "stop"
     assert attributes.pop(SpanAttributes.LLM_PROVIDER) == "anthropic"
     assert attributes.pop(SpanAttributes.LLM_INVOCATION_PARAMETERS) == safe_json_dumps(
