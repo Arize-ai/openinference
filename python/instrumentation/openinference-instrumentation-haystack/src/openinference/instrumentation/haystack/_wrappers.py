@@ -282,29 +282,46 @@ class _AsyncPipelineRunAsyncGeneratorWrapper:
     ) -> Any:
         arguments = _get_bound_arguments(wrapped, *args, **kwargs).arguments
         span_name = f"{str(instance.__class__.__name__)}.run_async_generator"
-        with self._tracer.start_as_current_span(
+        span = self._tracer.start_span(
             span_name,
             attributes={
                 **dict(get_attributes_from_context()),
                 **dict(_get_span_kind_attributes(CHAIN)),
                 **dict(_get_input_attributes(arguments)),
             },
-        ) as span:
-            try:
-                # Generator object yields from AsyncPipeline.
-                output = None
-                async for item in wrapped(*args, **kwargs):
-                    output = item
-                    yield item
-                # TODO: Yet to decide what needs to be set as output for this span.
-                # as of now, setting the last item yielded by the generator.
-                if output:
-                    span.set_attributes(dict(_get_output_attributes(output)))
-                span.set_status(trace_api.StatusCode.OK)
+        )
 
-            except Exception as exception:
-                span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
-                raise
+        def span_is_current() -> Any:
+            return trace_api.use_span(span, record_exception=False, set_status_on_exception=False)
+
+        generator = wrapped(*args, **kwargs)
+        try:
+            # Generator object yields from AsyncPipeline.
+            output = None
+            while True:
+                with span_is_current():
+                    try:
+                        item = await generator.__anext__()
+                    except StopAsyncIteration:
+                        break
+                output = item
+                yield item
+            # TODO: Yet to decide what needs to be set as output for this span.
+            # as of now, setting the last item yielded by the generator.
+            if output:
+                span.set_attributes(dict(_get_output_attributes(output)))
+            span.set_status(trace_api.StatusCode.OK)
+
+        except Exception as exception:
+            span.record_exception(exception)
+            span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
+            raise
+        finally:
+            try:
+                with span_is_current():
+                    await generator.aclose()
+            finally:
+                span.end()
 
 
 class ComponentType(Enum):
