@@ -148,4 +148,5 @@ class TestAssistantAgent:
         assert attributes.pop("llm.token_count.completion") == 0
         assert attributes.pop("llm.token_count.prompt") == 0
         assert attributes.pop("llm.token_count.total") == 0
+        assert attributes.pop("llm.finish_reason", None) is not None
         assert not attributes
