@@ -1,7 +1,19 @@
+import logging
 from collections.abc import Generator
 from enum import Enum
 from inspect import signature
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, Mapping, Optional, Tuple, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    Mapping,
+    Optional,
+    Tuple,
+    Union,
+)
 from urllib.parse import urlparse
 
 from opentelemetry import context as context_api
@@ -30,6 +42,10 @@ from openinference.semconv.trace import (
 
 if TYPE_CHECKING:
     from smolagents.tools import Tool  # type: ignore[import-untyped]
+
+
+logger = logging.getLogger(__name__)
+logger.addHandler(logging.NullHandler())
 
 
 def _flatten(mapping: Optional[Mapping[str, Any]]) -> Iterator[Tuple[str, AttributeValue]]:
@@ -104,6 +120,29 @@ def _smolagent_run_attributes(
             )
 
 
+def _iterate_under_span(items: Iterable[Any], span: trace_api.Span) -> Generator[Any, None, None]:
+    """
+    Make `span` current while an item is produced, but not while the caller handles it.
+    """
+
+    def span_is_current() -> Any:
+        return trace_api.use_span(span, record_exception=False, set_status_on_exception=False)
+
+    iterator = iter(items)
+    try:
+        while True:
+            with span_is_current():
+                try:
+                    item = next(iterator)
+                except StopIteration:
+                    return
+            yield item
+    finally:
+        if close := getattr(iterator, "close", None):
+            with span_is_current():
+                close()
+
+
 class _RunWrapper:
     def __init__(self, tracer: trace_api.Tracer) -> None:
         self._tracer = tracer
@@ -145,7 +184,7 @@ class _RunWrapper:
         # Set the tracing context for downstream spans
         context = trace_api.set_span_in_context(span)
         token = context_api.attach(context)
-        agent_output = []
+        agent_output: Any = []
 
         try:
             agent_output = wrapped(*args, **kwargs)
@@ -162,6 +201,8 @@ class _RunWrapper:
         if is_generator:
             from smolagents import FinalAnswerStep
 
+            context_api.detach(token)
+            stream = _iterate_under_span(agent_output, span)
             output_chunks: list[str] = []
             final_answer_step: Optional[FinalAnswerStep] = None
 
@@ -169,7 +210,7 @@ class _RunWrapper:
                 nonlocal final_answer_step
                 try:
                     # Collect chunks for final output
-                    for chunk in agent_output:
+                    for chunk in stream:
                         if isinstance(chunk, FinalAnswerStep):
                             final_answer_step = chunk
                         output_chunks.append(str(chunk))
@@ -181,6 +222,13 @@ class _RunWrapper:
                 else:
                     span.set_status(trace_api.StatusCode.OK)
                 finally:
+                    try:
+                        stream.close()
+                    except Exception as e:
+                        # smolagents yields from a `finally`, so an early close always raises this.
+                        if str(e) != "generator ignored GeneratorExit":
+                            logger.exception("Failed to close the smolagents stream")
+
                     if final_answer_step is not None:
                         span.set_attribute(OUTPUT_VALUE, str(final_answer_step.output))
                     else:
@@ -213,7 +261,6 @@ class _RunWrapper:
                     )
 
                     span.end()
-                    context_api.detach(token)
 
             return wrapped_generator()
 
@@ -323,24 +370,29 @@ class _StepWrapper:
 
         agent = instance
         span_name = f"Step {agent.step_number}"
-        with self._tracer.start_as_current_span(
+        span = self._tracer.start_span(
             span_name,
             attributes={
                 OPENINFERENCE_SPAN_KIND: CHAIN,
                 INPUT_VALUE: _get_input_value(wrapped, *args, **kwargs),
                 **dict(get_attributes_from_context()),
             },
-        ) as span:
+        )
+        try:
+            yield from _iterate_under_span(wrapped(*args, **kwargs), span)
+        except Exception as error:
+            span.record_exception(error)
+            span.set_status(
+                trace_api.Status(trace_api.StatusCode.ERROR, f"{type(error).__name__}: {error}")
+            )
+            raise
+        finally:
             try:
-                yield from wrapped(*args, **kwargs)
-            except Exception as execution_error:
-                span.record_exception(execution_error)
-                span.set_status(trace_api.StatusCode.ERROR)
-                raise
-            finally:
                 step_log = args[0] if args else None
                 if step_log is not None:
                     _finalize_step_span(span, step_log)
+            finally:
+                span.end()
 
 
 def _image_content_to_url(element: dict[str, Any]) -> Optional[str]:
