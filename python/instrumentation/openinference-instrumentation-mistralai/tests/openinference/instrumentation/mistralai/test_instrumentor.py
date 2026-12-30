@@ -43,8 +43,10 @@ from opentelemetry.util.types import AttributeValue
 from openinference.instrumentation import OITracer, using_attributes
 from openinference.instrumentation.mistralai import MistralAIInstrumentor
 from openinference.semconv.trace import (
+    DocumentAttributes,
     EmbeddingAttributes,
     MessageAttributes,
+    MessageContentAttributes,
     OpenInferenceLLMProviderValues,
     OpenInferenceLLMSystemValues,
     OpenInferenceMimeTypeValues,
@@ -1629,6 +1631,15 @@ _CHAT_COMPLETION_RESPONSE = {
     ],
     "usage": {"prompt_tokens": 5, "total_tokens": 10, "completion_tokens": 5},
 }
+_CONTENTS = MessageAttributes.MESSAGE_CONTENTS
+_CONTENT_TYPE = MessageContentAttributes.MESSAGE_CONTENT_TYPE
+_CONTENT_TEXT = MessageContentAttributes.MESSAGE_CONTENT_TEXT
+_CONTENT_DOCUMENT = MessageContentAttributes.MESSAGE_CONTENT_DOCUMENT
+_DOCUMENT_CHUNK = {
+    "type": "document_url",
+    "document_url": "https://example.com/a.pdf",
+    "document_name": "a.pdf",
+}
 _TOOL_CALL = ToolCall(
     id="call_1",
     type="function",
@@ -1687,10 +1698,44 @@ _TOOL_CALL = ToolCall(
             [{"role": "user", "content": [TextChunk(text="hi")]}],
             {
                 f"0.{MessageAttributes.MESSAGE_ROLE}": "user",
-                f"0.{MessageAttributes.MESSAGE_CONTENT}": '[{"text": "hi", "type": "text"}]',
+                f"0.{_CONTENTS}.0.{_CONTENT_TYPE}": "text",
+                f"0.{_CONTENTS}.0.{_CONTENT_TEXT}": "hi",
             },
             [{"role": "user", "content": [{"text": "hi", "type": "text"}]}],
             id="dict_message_with_model_chunks",
+        ),
+        pytest.param(
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        _DOCUMENT_CHUNK,
+                        {"type": "thinking", "thinking": [{"type": "text", "text": "hmm"}]},
+                        {"type": "file", "file_id": "file-1"},
+                    ],
+                }
+            ],
+            {
+                f"0.{MessageAttributes.MESSAGE_ROLE}": "user",
+                f"0.{_CONTENTS}.0.{_CONTENT_TYPE}": "document",
+                f"0.{_CONTENTS}.0.{_CONTENT_DOCUMENT}.{DocumentAttributes.DOCUMENT_URL}": (
+                    "https://example.com/a.pdf"
+                ),
+                f"0.{_CONTENTS}.0.{_CONTENT_DOCUMENT}.{DocumentAttributes.DOCUMENT_NAME}": "a.pdf",
+                f"0.{_CONTENTS}.1.{_CONTENT_TYPE}": "reasoning",
+                f"0.{_CONTENTS}.1.{_CONTENT_TEXT}": "hmm",
+            },
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        _DOCUMENT_CHUNK,
+                        {"type": "thinking", "thinking": [{"type": "text", "text": "hmm"}]},
+                        {"type": "file", "file_id": "file-1"},
+                    ],
+                }
+            ],
+            id="dict_message_with_other_chunks",
         ),
     ],
 )
