@@ -564,9 +564,15 @@ def _extract_chain_attributes(
 
 
 def _extract_session_info(attrs: Dict[str, Any]) -> Iterator[Tuple[str, Any]]:
-    """Map session and conversation info."""
+    """Map session and conversation info.
+
+    An application-provided session.id is kept as-is. gen_ai.conversation.id is
+    only used as a fallback when session.id is absent or empty.
+    """
+    if attrs.get(SpanAttributes.SESSION_ID):
+        return
     if conversation_id := attrs.get(CONVERSATION_ID):
-        yield "session.id", conversation_id
+        yield SpanAttributes.SESSION_ID, conversation_id
 
 
 def _extract_invocation_parameters(attrs: Dict[str, Any]) -> Iterator[Tuple[str, Any]]:
