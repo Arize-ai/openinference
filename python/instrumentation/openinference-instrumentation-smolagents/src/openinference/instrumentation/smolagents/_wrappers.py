@@ -526,17 +526,28 @@ def _finish_model_span(
 ) -> None:
     span.set_status(trace_api.StatusCode.OK)
     token_usage = getattr(output_message, "token_usage", None)
+    input_tokens: Any
+    output_tokens: Any
+    total_tokens: Any
     if token_usage:
         input_tokens = token_usage.input_tokens
         output_tokens = token_usage.output_tokens
         total_tokens = token_usage.total_tokens
     else:
-        input_tokens = model.last_input_token_count
-        output_tokens = model.last_output_token_count
-        total_tokens = input_tokens + output_tokens
-    span.set_attribute(LLM_TOKEN_COUNT_PROMPT, input_tokens)
-    span.set_attribute(LLM_TOKEN_COUNT_COMPLETION, output_tokens)
-    span.set_attribute(LLM_TOKEN_COUNT_TOTAL, total_tokens)
+        # Older smolagents models expose these; newer ones, and custom models, may not.
+        input_tokens = getattr(model, "last_input_token_count", None)
+        output_tokens = getattr(model, "last_output_token_count", None)
+        total_tokens = (
+            input_tokens + output_tokens
+            if isinstance(input_tokens, int) and isinstance(output_tokens, int)
+            else None
+        )
+    if input_tokens is not None:
+        span.set_attribute(LLM_TOKEN_COUNT_PROMPT, input_tokens)
+    if output_tokens is not None:
+        span.set_attribute(LLM_TOKEN_COUNT_COMPLETION, output_tokens)
+    if total_tokens is not None:
+        span.set_attribute(LLM_TOKEN_COUNT_TOTAL, total_tokens)
     span.set_attribute(LLM_MODEL_NAME, model.model_id)
     provider = infer_llm_provider_from_class_name(model)
     if provider is None and (host := extract_llm_endpoint_from_sdk_instance(model)):
