@@ -70,8 +70,8 @@ _REPLAYED_ATTRIBUTES = frozenset(
 
 
 def _make_room(span: Span, keys: Iterable[str]) -> None:
-    """Drop the oldest attributes not in `keys` so that writing every key in
-    `keys` fits within the span's attribute count limit.
+    """Drop attributes not in `keys`, tool schemas first and then the oldest, so
+    that writing every key in `keys` fits within the span's attribute count limit.
 
     When a span is full, opentelemetry-sdk<1.46 evicts the oldest attribute to
     make room for a new key, while opentelemetry-sdk>=1.46 drops the new key.
@@ -88,7 +88,12 @@ def _make_room(span: Span, keys: Iterable[str]) -> None:
     overflow = len(attributes) + sum(k not in attributes for k in protected) - maxlen
     if overflow <= 0:
         return
-    for k in [k for k in attributes if k not in protected][:overflow]:
+    # Tool schemas go first: one request can carry enough of them to push every message off.
+    candidates = sorted(
+        (k for k in attributes if k not in protected),
+        key=lambda k: not k.startswith(f"{SpanAttributes.LLM_TOOLS}."),
+    )
+    for k in candidates[:overflow]:
         del attributes[k]
         attributes.dropped += 1
 

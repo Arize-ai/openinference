@@ -281,6 +281,29 @@ def test_replayed_attribute_set_after_span_is_full_survives(
     assert finished.dropped_attributes > 0
 
 
+def test_tool_schemas_are_dropped_before_messages(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    provider = SDKTracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(in_memory_span_exporter))
+    tracer = OITracer(provider.get_tracer(__name__), config=TraceConfig())
+    message_attributes = {
+        f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.message.role": "user",
+        f"{SpanAttributes.LLM_INPUT_MESSAGES}.0.message.content": "hi",
+    }
+    with tracer.start_as_current_span("llm", openinference_span_kind="llm") as span:
+        span.set_attributes(message_attributes)
+        for i in range(125):
+            span.set_attribute(f"{SpanAttributes.LLM_TOOLS}.{i}.tool.json_schema", "{}")
+        span.set_attribute(SpanAttributes.LLM_TOKEN_COUNT_PROMPT, 11)
+
+    (finished,) = in_memory_span_exporter.get_finished_spans()
+    attributes = dict(finished.attributes or {})
+    assert {k: attributes.get(k) for k in message_attributes} == message_attributes
+    assert attributes[SpanAttributes.LLM_TOKEN_COUNT_PROMPT] == 11
+    assert attributes[SpanAttributes.OPENINFERENCE_SPAN_KIND] == "LLM"
+
+
 def test_ending_a_full_span_whose_wrapped_span_already_ended_does_not_raise(
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
