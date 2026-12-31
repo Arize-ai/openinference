@@ -513,3 +513,124 @@ def test_span_configs_cleaned_up_on_end_gc_and_shutdown() -> None:
     processor.shutdown()
     assert not processor._span_configs
     live_span.end()
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        pytest.param(TraceConfig(hide_outputs=True), id="hide_outputs"),
+        pytest.param(TraceConfig(hide_output_messages=True), id="hide_output_messages"),
+        pytest.param(TraceConfig(hide_output_text=True), id="hide_output_text"),
+    ],
+)
+def test_tool_call_arguments_stripped_under_output_hiding_flags(config: TraceConfig) -> None:
+    """OpenLIT 1.45.1+ Anthropic and 1.44 LangChain/LangGraph emit tool-call arguments
+    as model output on gen_ai.tool.call.arguments and gen_ai.tool_call.{j}.arguments."""
+    provider, _, exporter = _make_provider(config=config)
+    tracer = provider.get_tracer("openlit.otel.tracing")
+
+    with tracer.start_as_current_span("anthropic.messages") as recording_span:
+        recording_span.set_attribute("gen_ai.operation.name", "chat")
+        recording_span.set_attribute("gen_ai.provider.name", "anthropic")
+        recording_span.set_attribute("gen_ai.request.model", "claude-sonnet-4-5")
+        recording_span.set_attribute("gen_ai.tool.name", "lookup_balance")
+        recording_span.set_attribute(
+            "gen_ai.tool.call.arguments", json.dumps({"token": _SECRET_TOOL_ARG})
+        )
+        recording_span.set_attribute("gen_ai.tool_call.0.id", "call_0")
+        recording_span.set_attribute("gen_ai.tool_call.0.name", "lookup_balance")
+        recording_span.set_attribute(
+            "gen_ai.tool_call.0.arguments", json.dumps({"token": _SECRET_TOOL_ARG})
+        )
+        recording_span.add_event(
+            "gen_ai.client.inference.operation.details",
+            {"gen_ai.tool.call.arguments": json.dumps({"token": _SECRET_TOOL_ARG})},
+        )
+
+    (span,) = exporter.get_finished_spans()
+    assert _SECRET_TOOL_ARG not in _all_serialized_values(span)
+    assert span.events == ()
+    attrs = _attrs(span)
+    assert "gen_ai.tool.call.arguments" not in attrs
+    assert "gen_ai.tool_call.0.arguments" not in attrs
+    assert attrs["gen_ai.tool_call.0.id"] == "call_0"
+    assert attrs["gen_ai.tool_call.0.name"] == "lookup_balance"
+
+
+def test_langchain_chain_and_retrieval_raw_keys_stripped() -> None:
+    """LangChain-shaped CHAIN spans strip gen_ai.workflow.input, gen_ai.workflow.output,
+    gen_ai.retrieval.query.text, and gen_ai.retrieval.documents according to hide flags."""
+
+    def _emit_langchain_span(config: TraceConfig) -> ReadableSpan:
+        provider, _, exporter = _make_provider(config=config)
+        tracer = provider.get_tracer("openlit.otel.tracing")
+        with tracer.start_as_current_span("langchain.chain") as recording_span:
+            recording_span.set_attribute("gen_ai.provider.name", "langchain")
+            recording_span.set_attribute("gen_ai.operation.name", "invoke_workflow")
+            recording_span.set_attribute("gen_ai.workflow.input", _SECRET_INPUT)
+            recording_span.set_attribute("gen_ai.workflow.output", _SECRET_OUTPUT)
+            recording_span.set_attribute("gen_ai.retrieval.query.text", _SECRET_INPUT)
+            recording_span.set_attribute("gen_ai.retrieval.documents", _SECRET_TOOL_RESULT)
+        (span,) = exporter.get_finished_spans()
+        return span
+
+    both_hidden = _emit_langchain_span(TraceConfig(hide_inputs=True, hide_outputs=True))
+    both_serialized = _all_serialized_values(both_hidden)
+    assert _SECRET_INPUT not in both_serialized
+    assert _SECRET_OUTPUT not in both_serialized
+    assert _SECRET_TOOL_RESULT not in both_serialized
+    attrs = _attrs(both_hidden)
+    assert attrs.pop("gen_ai.provider.name") == "langchain"
+    assert attrs.pop("gen_ai.operation.name") == "invoke_workflow"
+    assert (
+        attrs.pop(SpanAttributes.OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.CHAIN.value
+    )
+    assert not attrs
+
+    docs_hidden = _emit_langchain_span(TraceConfig(hide_retrieval_documents=True))
+    docs_attrs = _attrs(docs_hidden)
+    assert "gen_ai.retrieval.documents" not in docs_attrs
+    assert docs_attrs["gen_ai.workflow.input"] == _SECRET_INPUT
+    assert docs_attrs["gen_ai.workflow.output"] == _SECRET_OUTPUT
+
+
+def test_prefixed_prompt_completion_and_response_image_keys_stripped() -> None:
+    """Prefixed LangGraph gen_ai.prompt.N.* / gen_ai.completion.N.* and image-generation
+    gen_ai.response.image / gen_ai.response.image.N keys are stripped while non-content
+    metadata such as gen_ai.response.image_size is preserved."""
+    provider, _, exporter = _make_provider(config=TraceConfig(hide_inputs=True, hide_outputs=True))
+    tracer = provider.get_tracer("openlit.otel.tracing")
+
+    with tracer.start_as_current_span("openai.images") as recording_span:
+        recording_span.set_attribute("gen_ai.provider.name", "openai")
+        recording_span.set_attribute("gen_ai.request.model", "gpt-image-1")
+        recording_span.set_attribute("gen_ai.prompt.0.role", "user")
+        recording_span.set_attribute("gen_ai.prompt.0.content", _SECRET_INPUT)
+        recording_span.set_attribute("gen_ai.completion.0.content", _SECRET_OUTPUT)
+        recording_span.set_attribute("gen_ai.response.image", f"https://img/{_SECRET_OUTPUT}")
+        recording_span.set_attribute("gen_ai.response.image.0", f"https://img/0/{_SECRET_OUTPUT}")
+        recording_span.set_attribute("gen_ai.response.image_size", "1024x1024")
+        recording_span.add_event(
+            "gen_ai.client.inference.operation.details",
+            {"gen_ai.prompt.0.content": _SECRET_INPUT},
+        )
+        recording_span.add_event(
+            "gen_ai.client.inference.operation.details",
+            {"gen_ai.completion.0.content": _SECRET_OUTPUT},
+        )
+
+    (span,) = exporter.get_finished_spans()
+    serialized = _all_serialized_values(span)
+    assert _SECRET_INPUT not in serialized
+    assert _SECRET_OUTPUT not in serialized
+    assert span.events == ()
+    attrs = _attrs(span)
+    for hidden_key in (
+        "gen_ai.prompt.0.role",
+        "gen_ai.prompt.0.content",
+        "gen_ai.completion.0.content",
+        "gen_ai.response.image",
+        "gen_ai.response.image.0",
+    ):
+        assert hidden_key not in attrs
+    assert attrs["gen_ai.response.image_size"] == "1024x1024"

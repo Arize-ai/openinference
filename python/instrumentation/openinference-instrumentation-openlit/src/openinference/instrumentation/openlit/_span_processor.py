@@ -3,7 +3,7 @@ import json
 import re
 import threading
 import weakref
-from typing import Any, Dict, FrozenSet, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 from opentelemetry.context import Context
 from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor
@@ -26,8 +26,19 @@ _RAW_INPUT_MESSAGE_KEYS: FrozenSet[str] = frozenset(
         "gen_ai.input.messages",
         "gen_ai.system_instructions",
         "gen_ai.prompt",
+        "gen_ai.workflow.input",
+        "gen_ai.retrieval.query.text",
+        "gen_ai.vectordb.search.query",
+        "gen_ai.memory.search.query",
+        "gen_ai.framework.pipeline.input_data",
+        "gen_ai.agent.action.tool_input",
+        "gen_ai.agent.context",
+        "gen_ai.agent.instructions",
+        "gen_ai.agno.memory.input",
+        "gen_ai.request.speech.prompt",
     }
 )
+_RAW_INPUT_PREFIXES: Tuple[str, ...] = ("gen_ai.prompt.",)
 
 _RAW_OUTPUT_MESSAGE_KEYS: FrozenSet[str] = frozenset(
     {
@@ -37,10 +48,28 @@ _RAW_OUTPUT_MESSAGE_KEYS: FrozenSet[str] = frozenset(
         "gen_ai.tool.args",
         "gen_ai.content.reasoning",
         "gen_ai.content.revised_prompt",
+        "gen_ai.workflow.output",
+        "gen_ai.response.image",
+        "gen_ai.retrieval.documents",
+        "gen_ai.response.speech.diarized_transcript",
+        "gen_ai.framework.pipeline.output_data",
+        "gen_ai.agent.final_result",
+        "gen_ai.agent.finish.output",
+        "gen_ai.agent.thinking",
+        "gen_ai.agent.step_messages",
     }
+)
+_RAW_OUTPUT_PREFIXES: Tuple[str, ...] = (
+    "gen_ai.completion.",
+    "gen_ai.response.image.",
 )
 
 _RAW_TOOL_KEYS: FrozenSet[str] = frozenset({"gen_ai.tool.definitions"})
+
+
+def _is_indexed_tool_call_arguments(key: str) -> bool:
+    return key.startswith("gen_ai.tool_call.") and key.endswith(".arguments")
+
 
 _RAW_INVOCATION_PARAMETER_KEYS: FrozenSet[str] = frozenset(
     {
@@ -185,8 +214,6 @@ class OpenInferenceSpanProcessor(SpanProcessor):
         """Apply ``TraceConfig`` to OpenInference attributes; ``None`` values are dropped."""
         masked: Dict[str, Any] = {}
         for key, value in attrs.items():
-            if key == sc.SpanAttributes.TOOL_PARAMETERS and config.hide_inputs:
-                continue
             masked_value = config.mask(key, value)
             if masked_value is not None:
                 masked[key] = masked_value
@@ -207,6 +234,7 @@ class OpenInferenceSpanProcessor(SpanProcessor):
         hide_invocation_params = bool(config.hide_llm_invocation_parameters)
         hide_input_images = bool(config.hide_input_images)
         hide_reasoning = bool(config.hide_reasoning)
+        hide_retrieval_documents = bool(config.hide_retrieval_documents)
         if not (
             hide_input
             or hide_output
@@ -214,20 +242,27 @@ class OpenInferenceSpanProcessor(SpanProcessor):
             or hide_invocation_params
             or hide_input_images
             or hide_reasoning
+            or hide_retrieval_documents
         ):
             return attrs
 
         hidden_exact: set[str] = set()
+        hidden_prefixes: List[str] = []
+        hide_tool_call_args = bool(config.hide_inputs or hide_output)
         if hide_input:
             hidden_exact.update(_RAW_INPUT_MESSAGE_KEYS)
+            hidden_prefixes.extend(_RAW_INPUT_PREFIXES)
         if hide_input_images:
             hidden_exact.add("gen_ai.input.messages")
-        if config.hide_inputs:
+        if hide_tool_call_args:
             hidden_exact.add("gen_ai.tool.call.arguments")
         if hide_output:
             hidden_exact.update(_RAW_OUTPUT_MESSAGE_KEYS)
+            hidden_prefixes.extend(_RAW_OUTPUT_PREFIXES)
         if hide_reasoning:
-            hidden_exact.add("gen_ai.content.reasoning")
+            hidden_exact.update({"gen_ai.content.reasoning", "gen_ai.agent.thinking"})
+        if hide_retrieval_documents:
+            hidden_exact.add("gen_ai.retrieval.documents")
         if config.hide_outputs:
             hidden_exact.add("gen_ai.tool.call.result")
         if hide_tools:
@@ -235,7 +270,14 @@ class OpenInferenceSpanProcessor(SpanProcessor):
         if hide_invocation_params:
             hidden_exact.update(_RAW_INVOCATION_PARAMETER_KEYS)
 
-        return {key: value for key, value in attrs.items() if key not in hidden_exact}
+        prefixes = tuple(hidden_prefixes)
+        return {
+            key: value
+            for key, value in attrs.items()
+            if key not in hidden_exact
+            and (not prefixes or not key.startswith(prefixes))
+            and not (hide_tool_call_args and _is_indexed_tool_call_arguments(key))
+        }
 
     @staticmethod
     def _strip_hidden_events(config: TraceConfig, span: Any) -> None:
@@ -248,11 +290,14 @@ class OpenInferenceSpanProcessor(SpanProcessor):
         if not events:
             return
 
+        hide_tool_call_args = bool(config.hide_inputs or hide_output)
         input_keys = _RAW_INPUT_MESSAGE_KEYS | (
             {"gen_ai.tool.call.arguments"} if config.hide_inputs else set()
         )
-        output_keys = _RAW_OUTPUT_MESSAGE_KEYS | (
-            {"gen_ai.tool.call.result"} if config.hide_outputs else set()
+        output_keys = (
+            _RAW_OUTPUT_MESSAGE_KEYS
+            | {"gen_ai.tool.call.arguments"}
+            | ({"gen_ai.tool.call.result"} if config.hide_outputs else set())
         )
 
         def _is_hidden(event: Any) -> bool:
@@ -260,9 +305,19 @@ class OpenInferenceSpanProcessor(SpanProcessor):
             if name == "exception":
                 return False
             keys = set(getattr(event, "attributes", None) or {})
-            if hide_input and (name in _INPUT_EVENTS or bool(keys & input_keys)):
+            if hide_input and (
+                name in _INPUT_EVENTS
+                or bool(keys & input_keys)
+                or any(k.startswith(_RAW_INPUT_PREFIXES) for k in keys)
+            ):
                 return True
-            if hide_output and (name in _OUTPUT_EVENTS or bool(keys & output_keys)):
+            if hide_output and (
+                name in _OUTPUT_EVENTS
+                or bool(keys & output_keys)
+                or any(k.startswith(_RAW_OUTPUT_PREFIXES) for k in keys)
+            ):
+                return True
+            if hide_tool_call_args and any(_is_indexed_tool_call_arguments(k) for k in keys):
                 return True
             if hide_tools and bool(keys & _RAW_TOOL_KEYS):
                 return True

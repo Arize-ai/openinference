@@ -584,5 +584,6 @@ def test_openlit_real_sdk_narrow_text_and_anthropic_tool_args_masking(
     ant_attrs = _openlit_span_attributes(in_memory_span_exporter)
     assert secret_tool_arg not in "\n".join(str(v) for v in ant_attrs.values())
     assert "gen_ai.tool.args" not in ant_attrs
+    assert "gen_ai.tool.call.arguments" not in ant_attrs
     assert "gen_ai.output.messages" not in ant_attrs
     assert ant_attrs.get(SpanAttributes.OUTPUT_VALUE) in (None, REDACTED_VALUE)
