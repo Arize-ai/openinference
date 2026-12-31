@@ -149,6 +149,7 @@ class AgnoInstrumentor(BaseInstrumentor):  # type: ignore[misc, unused-ignore]
 
             external_wrapper = _ExternalRunWrapper(
                 tracer=self._tracer,
+                activation=activation,
                 capture_tools=kwargs.get("capture_external_tool_spans", True),
             )
             for name, wrapper in (
@@ -510,8 +511,8 @@ class AgnoInstrumentor(BaseInstrumentor):  # type: ignore[misc, unused-ignore]
         if self._original_external_methods:
             from agno.agents.base import BaseExternalAgent
 
-            for name, original in self._original_external_methods.items():
-                setattr(BaseExternalAgent, name, original)
+            for name, external_method in self._original_external_methods.items():
+                setattr(BaseExternalAgent, name, external_method)
             self._original_external_methods.clear()
 
         from agno.agent import _run as agent_run_module

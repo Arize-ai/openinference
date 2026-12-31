@@ -6,6 +6,17 @@ from contextlib import contextmanager
 from time import time_ns
 from typing import Any, AsyncIterator, Callable, Iterator, Mapping, Optional, Tuple
 
+from opentelemetry import context as context_api
+from opentelemetry import trace as trace_api
+from opentelemetry.context import Context
+
+from agno.run.agent import RunOutput
+from openinference.instrumentation import OITracer, safe_json_dumps
+from openinference.instrumentation.agno._context import DEFAULT_ACTIVATION, SpanActivation
+from openinference.instrumentation.agno.utils import (
+    _AGNO_PARENT_NODE_CONTEXT_KEY,
+    _generate_node_id,
+)
 from openinference.semconv.trace import (
     MessageAttributes as Message,
 )
@@ -17,16 +28,6 @@ from openinference.semconv.trace import (
 )
 from openinference.semconv.trace import (
     ToolCallAttributes as ToolCall,
-)
-from opentelemetry import context as context_api
-from opentelemetry import trace as trace_api
-from opentelemetry.context import Context
-
-from agno.run.agent import RunOutput
-from openinference.instrumentation import safe_json_dumps
-from openinference.instrumentation.agno.utils import (
-    _AGNO_PARENT_NODE_CONTEXT_KEY,
-    _generate_node_id,
 )
 
 logger = logging.getLogger(__name__)
@@ -65,11 +66,12 @@ def _content(span: trace_api.Span, value: Any, *, output: bool) -> None:
 class _RunTrace:
     def __init__(
         self,
-        tracer: trace_api.Tracer,
+        tracer: OITracer,
         agent: Any,
         input: Any,
         kwargs: Mapping[str, Any],
         capture_tools: bool,
+        activation: SpanActivation = DEFAULT_ACTIVATION,
     ) -> None:
         self.tracer = tracer
         self.capture_tools = capture_tools
@@ -91,7 +93,7 @@ class _RunTrace:
         if agent.name:
             attrs[Span.AGENT_NAME] = agent.name
             attrs[Span.GRAPH_NODE_NAME] = agent.name
-        if parent := context_api.get_value(_AGNO_PARENT_NODE_CONTEXT_KEY):
+        if parent := activation.get_value(_AGNO_PARENT_NODE_CONTEXT_KEY):
             attrs[Span.GRAPH_NODE_PARENT_ID] = parent
         for key in ("run_id", "session_id", "user_id"):
             if value := kwargs.get(key):
@@ -102,9 +104,14 @@ class _RunTrace:
                     attrs[Span.USER_ID] = value
         if isinstance(model := getattr(agent, "model", None), str):
             attrs[Span.LLM_MODEL_NAME] = model
-        self.span = tracer.start_span(f"{type(agent).__name__}.run", attributes=attrs)
+        parent_context = activation.get_current()
+        self.span = tracer.start_span(
+            f"{type(agent).__name__}.run", context=parent_context, attributes=attrs
+        )
         self.context = context_api.set_value(
-            _AGNO_PARENT_NODE_CONTEXT_KEY, node_id, trace_api.set_span_in_context(self.span)
+            _AGNO_PARENT_NODE_CONTEXT_KEY,
+            node_id,
+            trace_api.set_span_in_context(self.span, parent_context),
         )
         with _ignore_instrumentation_errors():
             _content(self.span, input, output=False)
@@ -318,9 +325,29 @@ class _RunTrace:
 
 
 class _ExternalRunWrapper:
-    def __init__(self, tracer: trace_api.Tracer, capture_tools: bool = True) -> None:
+    def __init__(
+        self, tracer: OITracer, activation: SpanActivation, capture_tools: bool = True
+    ) -> None:
+        self.activation = activation
         self.tracer = tracer
         self.capture_tools = capture_tools
+
+    def _capture(self) -> Tuple[Context, Context]:
+        # OITracer reads suppression, masking and user attributes from the host context.
+        return context_api.get_current(), self.activation.get_current()
+
+    @contextmanager
+    def _activate(self, host: Context, agno: Context) -> Iterator[None]:
+        host_token = context_api.attach(host) if context_api.get_current() is not host else None
+        try:
+            token = self.activation.attach(agno)
+            try:
+                yield
+            finally:
+                self.activation.detach(token)
+        finally:
+            if host_token is not None:
+                context_api.detach(host_token)
 
     def _start(
         self, instance: Any, args: Tuple[Any, ...], kwargs: Mapping[str, Any]
@@ -334,6 +361,7 @@ class _ExternalRunWrapper:
                 args[0] if args else kwargs.get("input"),
                 kwargs,
                 self.capture_tools,
+                self.activation,
             )
         return None
 
@@ -344,7 +372,7 @@ class _ExternalRunWrapper:
         args: Tuple[Any, ...],
         kwargs: Mapping[str, Any],
     ) -> Any:
-        return wrapped(*args, **{**kwargs, _CONTEXT_KEY: context_api.get_current()})
+        return wrapped(*args, **{**kwargs, _CONTEXT_KEY: self._capture()})
 
     def arun(
         self,
@@ -354,39 +382,27 @@ class _ExternalRunWrapper:
         kwargs: Mapping[str, Any],
     ) -> Any:
         # Capture before run_coroutine_sync can move this coroutine to a worker.
-        parent = context_api.get_current()
+        parent = self._capture()
 
         async def execute() -> Any:
-            token = context_api.attach(parent)
-            run = None
-            try:
+            with self._activate(*parent):
                 run = self._start(instance, args, kwargs)
                 if run is None:
                     return await wrapped(*args, **kwargs)
-                with trace_api.use_span(
-                    run.span,
-                    end_on_exit=False,
-                    record_exception=False,
-                    set_status_on_exception=False,
-                ):
-                    node_token = context_api.attach(run.context)
-                    try:
-                        result = await wrapped(*args, **kwargs)
-                        run.observe(result)
-                        return result
-                    finally:
-                        context_api.detach(node_token)
-            except BaseException as exc:
-                if run:
+                token = self.activation.attach(run.context)
+                try:
+                    result = await wrapped(*args, **kwargs)
+                    run.observe(result)
+                    return result
+                except BaseException as exc:
                     with _ignore_instrumentation_errors():
                         run.set_status(
                             "cancelled" if isinstance(exc, asyncio.CancelledError) else "error"
                         )
-                raise
-            finally:
-                if run:
+                    raise
+                finally:
+                    self.activation.detach(token)
                     run.finish()
-                context_api.detach(token)
 
         return execute()
 
@@ -398,14 +414,15 @@ class _ExternalRunWrapper:
         kwargs: Mapping[str, Any],
     ) -> Any:
         options = dict(kwargs)
-        parent: Context = options.pop(_CONTEXT_KEY, context_api.get_current())
+        # Native approvals route a non-streaming call through this internal stream.
+        # The outer _arun_non_stream wrapper already owns the run and its metrics.
+        if options.get("_native_non_stream"):
+            return wrapped(*args, **options)
+        host, parent = options.pop(_CONTEXT_KEY, self._capture())
 
         async def iterate() -> AsyncIterator[Any]:
-            token = context_api.attach(parent)
-            try:
+            with self._activate(host, parent):
                 run = self._start(instance, args, options)
-            finally:
-                context_api.detach(token)
             # Request the final RunOutput for metadata, without changing what the
             # caller receives. Instrumentation must not force storage or streaming.
             include_output = options.get("yield_run_output", False)
@@ -414,16 +431,15 @@ class _ExternalRunWrapper:
             active_context = run.context if run else parent
             try:
                 while True:
-                    token = context_api.attach(active_context)
-                    try:
-                        value = await iterator.__anext__()
+                    # Restore both contexts before yielding to caller code.
+                    with self._activate(host, active_context):
+                        try:
+                            value = await iterator.__anext__()
+                        except StopAsyncIteration:
+                            break
                         if run:
                             run.observe(value)
-                    except StopAsyncIteration:
-                        break
-                    finally:
-                        # Never leave the run current while yielding to user code.
-                        context_api.detach(token)
+
                     if run and not include_output and isinstance(value, RunOutput):
                         continue
                     yield value
@@ -437,12 +453,11 @@ class _ExternalRunWrapper:
                         )
                 raise
             finally:
-                token = context_api.attach(active_context)
-                try:
-                    await iterator.aclose()
-                finally:
-                    if run:
-                        run.finish()
-                    context_api.detach(token)
+                with self._activate(host, active_context):
+                    try:
+                        await iterator.aclose()
+                    finally:
+                        if run:
+                            run.finish()
 
         return iterate()

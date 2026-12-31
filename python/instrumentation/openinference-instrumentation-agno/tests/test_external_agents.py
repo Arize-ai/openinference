@@ -15,15 +15,10 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from openinference.instrumentation import TraceConfig, suppress_tracing, using_attributes
 from openinference.instrumentation.agno import AgnoInstrumentor
 
-pytest.importorskip("agno.agents.base")
+external = pytest.importorskip("agno.agents.base")
 from agno.agents.antigravity import AntigravityAgent  # noqa: E402
-from agno.agents.base import (  # noqa: E402
-    BaseExternalAgent,
-    ExternalRunMetricsEvent,
-    ExternalRunResult,
-)
+from agno.agents.base import BaseExternalAgent  # noqa: E402
 from agno.agents.claude import ClaudeAgent  # noqa: E402
-from agno.agents.codex import CodexAgent  # noqa: E402
 from agno.agents.dspy import DSPyAgent  # noqa: E402
 from agno.agents.langgraph import LangGraphAgent  # noqa: E402
 from agno.db.sqlite import SqliteDb  # noqa: E402
@@ -37,6 +32,12 @@ from agno.run.agent import (  # noqa: E402
     ToolCallStartedEvent,
 )
 from agno.tracing.exporter import DatabaseSpanExporter  # noqa: E402
+
+# Agno 2.7.2 has the adapter lifecycle but only returns plain content.
+has_results = hasattr(external, "ExternalRunResult")
+requires_results = pytest.mark.skipif(
+    not has_results, reason="Requires structured external results"
+)
 
 
 @pytest.fixture
@@ -61,12 +62,14 @@ def _tool() -> ToolExecution:
     return ToolExecution(tool_call_id="call-1", tool_name="shell", tool_args={"command": "pwd"})
 
 
-async def _answer(self: Any, input: Any, **kwargs: Any) -> ExternalRunResult:
+async def _answer(self: Any, input: Any, **kwargs: Any) -> Any:
     assert "_openinference_external_context" not in kwargs
     await asyncio.sleep(0)
     tool = _tool()
     tool.result = "test-directory"
-    return ExternalRunResult(
+    if not has_results:
+        return "answer"
+    return external.ExternalRunResult(
         content="answer",
         tools=[tool],
         metrics=RunMetrics(input_tokens=10, output_tokens=5, total_tokens=15, cost=0.01),
@@ -81,9 +84,10 @@ async def _stream(self: Any, input: Any, **kwargs: Any) -> AsyncIterator[Any]:
     tool.result = "test-directory"
     yield ToolCallCompletedEvent(run_id=kwargs["run_id"], tool=tool)
     yield RunContentEvent(run_id=kwargs["run_id"], content="answer")
-    yield ExternalRunMetricsEvent(
-        metrics=RunMetrics(input_tokens=10, output_tokens=5, total_tokens=15, cost=0.01)
-    )
+    if hasattr(external, "ExternalRunMetricsEvent"):
+        yield external.ExternalRunMetricsEvent(
+            metrics=RunMetrics(input_tokens=10, output_tokens=5, total_tokens=15, cost=0.01)
+        )
 
 
 def _mock_adapter(monkeypatch: pytest.MonkeyPatch, cls: Any) -> Any:
@@ -93,7 +97,7 @@ def _mock_adapter(monkeypatch: pytest.MonkeyPatch, cls: Any) -> Any:
 
 
 @pytest.mark.parametrize(
-    "cls", [BaseExternalAgent, ClaudeAgent, CodexAgent, LangGraphAgent, DSPyAgent, AntigravityAgent]
+    "cls", [BaseExternalAgent, ClaudeAgent, "codex", LangGraphAgent, DSPyAgent, AntigravityAgent]
 )
 @pytest.mark.parametrize("mode", ["sync", "async", "sync-stream", "async-stream"])
 async def test_external_run_identity_tools_and_parent(
@@ -103,11 +107,15 @@ async def test_external_run_identity_tools_and_parent(
     mode: str,
 ) -> None:
     provider, exporter, _ = instrumentation
+    if cls == "codex":
+        cls = pytest.importorskip("agno.agents.codex").CodexAgent
     agent = _mock_adapter(monkeypatch, cls)
     tracer = provider.get_tracer(__name__)
     with tracer.start_as_current_span("parent") as parent:
         parent_id = parent.get_span_context().span_id
-        kwargs = {"run_id": "run-1", "session_id": "session-1", "user_id": "user-1"}
+        kwargs = {"session_id": "session-1", "user_id": "user-1"}
+        if has_results:
+            kwargs["run_id"] = "run-1"
         if mode == "async":
             result = await agent.arun("prompt", **kwargs)
             assert result.content == "answer"
@@ -133,13 +141,16 @@ async def test_external_run_identity_tools_and_parent(
     assert run.parent and run.parent.span_id == parent_id
     attrs = dict(run.attributes or {})
     assert attrs["agno.agent.id"] == "agent-1"
-    assert attrs["agno.run.id"] == "run-1"
+    assert attrs["agno.run.id"]
+    if has_results:
+        assert attrs["agno.run.id"] == "run-1"
     assert attrs["agno.session.id"] == "session-1"
     assert attrs["agno.user.id"] == "user-1"
     assert attrs["input.value"] == "prompt"
     assert attrs["output.value"] == "answer"
-    assert attrs["llm.token_count.total"] == 15
-    assert attrs["llm.cost.total"] == 0.01
+    if has_results:
+        assert attrs["llm.token_count.total"] == 15
+        assert attrs["llm.cost.total"] == 0.01
     assert run.status.status_code == trace.StatusCode.OK
     tools = [s for s in spans if (s.attributes or {}).get("openinference.span.kind") == "TOOL"]
     if "stream" in mode:
@@ -148,7 +159,96 @@ async def test_external_run_identity_tools_and_parent(
         assert (tools[0].attributes or {})["output.value"] == "test-directory"
     else:
         assert tools == []  # Completed records provide no execution timestamps.
-        assert attrs["llm.output_messages.1.message.content"] == "test-directory"
+        if has_results:
+            assert attrs["llm.output_messages.1.message.content"] == "test-directory"
+
+
+@pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.skipif(
+    not hasattr(BaseExternalAgent, "_uses_native_hitl"), reason="No native approvals"
+)
+async def test_native_approval_non_stream_has_one_run(
+    instrumentation: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Any, sync: bool
+) -> None:
+    _, exporter, _ = instrumentation
+    monkeypatch.setattr(ClaudeAgent, "_arun_adapter", _answer)
+    agent: Any = ClaudeAgent(
+        name="Claude", permission_mode="acceptEdits", db=SqliteDb(db_file=str(tmp_path / "run.db"))
+    )
+    result = agent.run("prompt") if sync else await agent.arun("prompt")
+    assert result.content == "answer"
+    (span,) = exporter.get_finished_spans()
+    assert span.name == "ClaudeAgent.run"
+    assert span.attributes["agno.run.id"] == result.run_id
+    assert span.attributes["llm.token_count.total"] == 15
+    assert span.attributes["llm.cost.total"] == 0.01
+
+
+@pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_external_runtime_context(
+    instrumentation: Any, monkeypatch: pytest.MonkeyPatch, sync: bool, stream: bool
+) -> None:
+    from opentelemetry.context.contextvars_context import ContextVarsRuntimeContext
+
+    from openinference.instrumentation.agno.utils import _AGNO_PARENT_NODE_CONTEXT_KEY
+
+    provider, exporter, instrumentor = instrumentation
+    instrumentor.uninstrument()
+    runtime = ContextVarsRuntimeContext()
+    instrumentor.instrument(tracer_provider=provider, runtime_context=runtime)
+    tracer = provider.get_tracer(__name__)
+    parent = tracer.start_span("isolated")
+    isolated = context_api.set_value(
+        _AGNO_PARENT_NODE_CONTEXT_KEY, "parent-node", trace.set_span_in_context(parent)
+    )
+    token = runtime.attach(isolated)
+    observed = []
+
+    def observe() -> None:
+        observed.append((trace.get_current_span(), trace.get_current_span(runtime.get_current())))
+
+    async def answer(self: Any, input: Any, **kwargs: Any) -> Any:
+        observe()
+        return await _answer(self, input, **kwargs)
+
+    async def events(self: Any, input: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        async for event in _stream(self, input, **kwargs):
+            observe()
+            yield event
+
+    monkeypatch.setattr(BaseExternalAgent, "_arun_adapter", answer)
+    monkeypatch.setattr(BaseExternalAgent, "_arun_adapter_stream", events)
+    agent: Any = BaseExternalAgent(name="external")
+    try:
+        with tracer.start_as_current_span("host") as host, using_attributes(user_id="user"):
+            if stream and sync:
+                list(agent.run("prompt", stream=True))
+            elif stream:
+                async for _ in agent.arun("prompt", stream=True):
+                    assert runtime.get_current() is isolated
+                    assert trace.get_current_span() is host
+            elif sync:
+                agent.run("prompt")
+            else:
+                await agent.arun("prompt")
+            assert runtime.get_current() is isolated
+            assert trace.get_current_span() is host
+            spans = exporter.get_finished_spans()
+            run = next(s for s in spans if s.name == "BaseExternalAgent.run")
+            assert run.parent == parent.get_span_context()
+            assert run.attributes["graph.node.parent_id"] == "parent-node"
+            assert run.attributes["user.id"] == "user"
+            assert observed
+            for current, active in observed:
+                assert current is host
+                assert active.get_span_context() == run.context
+            if stream:
+                tool = next(s for s in spans if s.name == "shell")
+                assert tool.parent == run.context
+    finally:
+        runtime.detach(token)
+        parent.end()
 
 
 def test_plain_sync_and_generated_ids(
@@ -238,9 +338,11 @@ async def test_returned_error_and_cancellation(
     monkeypatch.setattr(BaseExternalAgent, "_arun_adapter", fail)
     monkeypatch.setattr(BaseExternalAgent, "_arun_adapter_stream", fail_stream)
     agent: Any = BaseExternalAgent()
+    # Older adapters report all exceptions, including cancellation, as errors.
+    cancelled = cancel and hasattr(external, "RunCancelledEvent")
     if stream:
         events = [e async for e in agent.arun("prompt", stream=True)]
-        assert events[-1].event == ("RunCancelled" if cancel else "RunError")
+        assert events[-1].event == ("RunCancelled" if cancelled else "RunError")
     else:
         await agent.arun("prompt")
     run = next(
@@ -248,8 +350,10 @@ async def test_returned_error_and_cancellation(
         for s in exporter.get_finished_spans()
         if (s.attributes or {}).get("openinference.span.kind") == "AGENT"
     )
-    assert run.attributes["agno.run.status"] == ("cancelled" if cancel else "error")
-    assert run.status.status_code == (trace.StatusCode.UNSET if cancel else trace.StatusCode.ERROR)
+    assert run.attributes["agno.run.status"] == ("cancelled" if cancelled else "error")
+    assert run.status.status_code == (
+        trace.StatusCode.UNSET if cancelled else trace.StatusCode.ERROR
+    )
 
 
 async def test_early_close_ends_tools_and_restores_context(
@@ -269,6 +373,7 @@ async def test_early_close_ends_tools_and_restores_context(
     assert next(s for s in spans if s.name == "shell").attributes["agno.tool.status"] == "cancelled"
 
 
+@requires_results
 async def test_retries_close_pending_tools(
     instrumentation: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -285,7 +390,7 @@ async def test_retries_close_pending_tools(
             yield event
 
     monkeypatch.setattr(BaseExternalAgent, "_arun_adapter_stream", retry_stream)
-    agent: Any = BaseExternalAgent(retries=1, delay_between_retries=0)
+    agent: Any = external.BaseExternalAgent(retries=1, delay_between_retries=0)
     events = [e async for e in agent.arun("prompt", stream=True)]
     assert events[-1].event == "RunCompleted"
     tools = [s for s in exporter.get_finished_spans() if s.name == "shell"]
@@ -316,6 +421,7 @@ async def test_parallel_runs_and_nested_instrumentation(
         assert child.parent.span_id == runs[output.run_id].context.span_id
 
 
+@requires_results
 async def test_database_export_and_background_execution(
     instrumentation: Any,
     monkeypatch: pytest.MonkeyPatch,
@@ -344,6 +450,7 @@ async def test_database_export_and_background_execution(
     assert record.user_id == "db-user"
 
 
+@requires_results
 async def test_uninstrument_and_tool_opt_out(
     instrumentation: Any,
     monkeypatch: pytest.MonkeyPatch,
@@ -361,6 +468,7 @@ async def test_uninstrument_and_tool_opt_out(
 
 @pytest.mark.parametrize("harness", ["claude", "codex"])
 @pytest.mark.parametrize("stream", [False, True])
+@requires_results
 async def test_harness_messages_reach_tracing_database(
     instrumentation: Any,
     monkeypatch: pytest.MonkeyPatch,
@@ -413,7 +521,8 @@ async def test_harness_messages_reach_tracing_database(
         agent = ClaudeAgent(id="claude-test")
         tool_name = "Bash"
     else:
-        import agno.agents.codex.agent as codex_module
+        codex_module = pytest.importorskip("agno.agents.codex.agent")
+        CodexAgent = codex_module.CodexAgent
 
         item = SimpleNamespace(
             type="commandExecution",
@@ -620,18 +729,16 @@ async def test_compaction_timing_and_database(
 ) -> None:
     from time import time_ns
 
-    from agno.run.agent import CompactionCompletedEvent, CompactionStartedEvent
-
-    if "compaction_id" not in CompactionStartedEvent.__dataclass_fields__:
+    events_module = pytest.importorskip("agno.run.agent")
+    started_type = getattr(events_module, "CompactionStartedEvent", None)
+    if started_type is None or "compaction_id" not in started_type.__dataclass_fields__:
         pytest.skip("Requires Agno compaction lifecycle metadata")
     provider, exporter, _ = instrumentation
     db = SqliteDb(db_file=str(tmp_path / "compaction.db"))
     provider.add_span_processor(SimpleSpanProcessor(DatabaseSpanExporter(db)))
     started_at = time_ns()
-    started = CompactionStartedEvent(
-        compaction_id="compact-1", trigger=trigger, timestamp_ns=started_at
-    )
-    completed = CompactionCompletedEvent(
+    started = started_type(compaction_id="compact-1", trigger=trigger, timestamp_ns=started_at)
+    completed = events_module.CompactionCompletedEvent(
         compaction_id="compact-1",
         trigger=trigger,
         timestamp_ns=started_at + 100,
