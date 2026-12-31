@@ -31,24 +31,52 @@ _IMPORTANT_ATTRIBUTES = [
     SpanAttributes.OPENINFERENCE_SPAN_KIND,
 ]
 
-# Context attributes (applied at span start) and the LLM identity attributes
-# (usually set from the request) are among the first attributes on a span, so
-# they are the first the SDK evicts once the span exceeds its attribute count
-# limit. They are set immediately and replayed on end so they survive; on end,
-# room is made for any of them the span no longer holds (see _make_room).
+# Attributes that appear at most once per span, unlike the per-message ones that
+# fill it up. Whether they are set before the messages or after, the SDK can drop
+# them once the span exceeds its attribute count limit. They are set immediately
+# and replayed on end so they survive; on end, room is made for any of them the
+# span no longer holds (see _make_room).
 _REPLAYED_ATTRIBUTES = frozenset(
     (
         *CONTEXT_ATTRIBUTES,
         SpanAttributes.LLM_SYSTEM,
         SpanAttributes.LLM_PROVIDER,
         SpanAttributes.LLM_MODEL_NAME,
+        SpanAttributes.LLM_REQUEST_MODEL_NAME,
+        SpanAttributes.LLM_RESPONSE_MODEL_NAME,
+        SpanAttributes.LLM_INVOCATION_PARAMETERS,
+        SpanAttributes.LLM_FINISH_REASON,
+        SpanAttributes.INPUT_VALUE,
+        SpanAttributes.INPUT_MIME_TYPE,
+        SpanAttributes.OUTPUT_VALUE,
+        SpanAttributes.OUTPUT_MIME_TYPE,
+        SpanAttributes.LLM_TOKEN_COUNT_PROMPT,
+        SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_AUDIO,
+        SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_INPUT,
+        SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ,
+        SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE,
+        SpanAttributes.LLM_TOKEN_COUNT_COMPLETION,
+        SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_AUDIO,
+        SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING,
+        SpanAttributes.LLM_TOKEN_COUNT_TOTAL,
+        SpanAttributes.LLM_COST_PROMPT,
+        SpanAttributes.LLM_COST_PROMPT_DETAILS_AUDIO,
+        SpanAttributes.LLM_COST_PROMPT_DETAILS_CACHE_INPUT,
+        SpanAttributes.LLM_COST_PROMPT_DETAILS_CACHE_READ,
+        SpanAttributes.LLM_COST_PROMPT_DETAILS_CACHE_WRITE,
+        SpanAttributes.LLM_COST_PROMPT_DETAILS_INPUT,
+        SpanAttributes.LLM_COST_COMPLETION,
+        SpanAttributes.LLM_COST_COMPLETION_DETAILS_AUDIO,
+        SpanAttributes.LLM_COST_COMPLETION_DETAILS_OUTPUT,
+        SpanAttributes.LLM_COST_COMPLETION_DETAILS_REASONING,
+        SpanAttributes.LLM_COST_TOTAL,
     )
 )
 
 
 def _make_room(span: Span, keys: Iterable[str]) -> None:
-    """Drop the oldest attributes not in `keys` so that writing every key in
-    `keys` fits within the span's attribute count limit.
+    """Drop attributes not in `keys`, tool schemas first and then the oldest, so
+    that writing every key in `keys` fits within the span's attribute count limit.
 
     When a span is full, opentelemetry-sdk<1.46 evicts the oldest attribute to
     make room for a new key, while opentelemetry-sdk>=1.46 drops the new key.
@@ -65,7 +93,12 @@ def _make_room(span: Span, keys: Iterable[str]) -> None:
     overflow = len(attributes) + sum(k not in attributes for k in protected) - maxlen
     if overflow <= 0:
         return
-    for k in [k for k in attributes if k not in protected][:overflow]:
+    # Tool schemas go first: one request can carry enough of them to push every message off.
+    candidates = sorted(
+        (k for k in attributes if k not in protected),
+        key=lambda k: not k.startswith(f"{SpanAttributes.LLM_TOOLS}."),
+    )
+    for k in candidates[:overflow]:
         del attributes[k]
         attributes.dropped += 1
 
