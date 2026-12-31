@@ -97,6 +97,7 @@ OLLAMA_MODEL=llama3.2 python examples/chat.py
 | ------------------------------------------------------ | -------------------------------------------------------------- |
 | [`chat.py`](./examples/chat.py)                        | A basic chat completion                                        |
 | [`streaming_and_tools.py`](./examples/streaming_and_tools.py) | Streaming with session attributes, and tool calling with a plain Python function |
+| [`chat_with_thinking.py`](./examples/chat_with_thinking.py) | Reasoning from a thinking model (`think=True`), plain and streamed (default model `qwen3`) |
 
 ## Development
 

@@ -113,7 +113,7 @@ enable_instrumentation(enable_sensitive_data=True)
 | `gen_ai.input.messages` | `llm.input_messages.*` (flattened) |
 | `gen_ai.output.messages` | `llm.output_messages.*` (flattened) |
 | `gen_ai.tool.name` | `tool.name` |
-| `gen_ai.tool.call.id` | `tool.call_id` |
+| `gen_ai.tool.call.id` | `tool.id` |
 | `gen_ai.tool.call.arguments` | `tool.parameters` |
 | `gen_ai.conversation.id` | `session.id` |
 
@@ -145,7 +145,7 @@ processor = AgentFrameworkToOpenInferenceProcessor(debug=True)
 
 ## Requirements
 
-- Python >= 3.10, < 3.15
+- Python >= 3.10, < 3.16
 - opentelemetry-api >= 1.39.0
 - opentelemetry-sdk >= 1.39.0
 - openinference-semantic-conventions >= 0.1.25

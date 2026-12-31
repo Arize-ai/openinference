@@ -7,7 +7,7 @@ into OpenInference semantic conventions for Phoenix observability.
 
 import json
 from collections import defaultdict
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 from opentelemetry.sdk.trace import SpanProcessor
 from opentelemetry.semconv._incubating.attributes import (
@@ -16,6 +16,7 @@ from opentelemetry.semconv._incubating.attributes import (
 
 # Import OpenLLMetry constants from the official package
 from opentelemetry.semconv_ai import SpanAttributes, TraceloopSpanKindValues
+from opentelemetry.trace import Status, StatusCode
 
 import openinference.instrumentation as oi
 
@@ -289,6 +290,9 @@ def _parse_messages_from_attributes(
         msg = oi.Message(role=role)
         if "content" in raw:
             msg["content"] = raw["content"]
+        # Tool result messages carry the id of the call they answer.
+        if raw.get("tool_call_id"):
+            msg["tool_call_id"] = str(raw["tool_call_id"])
         # Note: finish_reason is not part of the Message TypedDict, so we handle it separately
         finish_reason = raw.get("finish_reason")
 
@@ -364,6 +368,8 @@ def _parse_messages_from_json(
             elif ptype == "tool_call_response":
                 # tool role messages carry the response as content
                 text_parts.append(str(part.get("response", "")))
+                if part.get("id") and "tool_call_id" not in msg:
+                    msg["tool_call_id"] = str(part["id"])
 
         # If no parts array, fall back to top-level content
         if not parts and "content" in item:
@@ -455,6 +461,14 @@ class OpenInferenceSpanProcessor(SpanProcessor):
                 pass
         span._attributes = new_attrs
 
+    @staticmethod
+    def _set_ok_status_if_unset(span: Any) -> None:
+        if span.status.status_code != StatusCode.UNSET:
+            return
+        if any(event.name == "exception" for event in span.events):
+            return
+        span._status = Status(StatusCode.OK)
+
     def on_end(self, span: Any) -> None:
         attrs: Dict[str, Any] = dict(getattr(span, "_attributes", None) or {})
 
@@ -462,6 +476,7 @@ class OpenInferenceSpanProcessor(SpanProcessor):
         if kind and kind.lower() != "llm":
             generic = _map_generic_span(attrs, span_name=getattr(span, "name", None))
             self._write_attributes(span, generic)
+            self._set_ok_status_if_unset(span)
             return
 
         # Detect which message format is present.
@@ -472,6 +487,8 @@ class OpenInferenceSpanProcessor(SpanProcessor):
 
         # Skip if no LLM prompt data in either format
         if not has_json_messages and not has_legacy_attributes:
+            if "gen_ai.operation.name" in attrs or SpanAttributes.LLM_REQUEST_TYPE in attrs:
+                self._set_ok_status_if_unset(span)
             return
 
         # Reconstruct messages, preferring the current format
@@ -496,11 +513,16 @@ class OpenInferenceSpanProcessor(SpanProcessor):
             prompt_toks + comp_toks
         )
         cache_read = _safe_int(attrs.get(SpanAttributes.LLM_USAGE_CACHE_READ_INPUT_TOKENS)) or 0
+        prompt_details = oi.PromptDetails(cache_read=cache_read)
+        cache_write = _safe_int(attrs.get(SpanAttributes.LLM_USAGE_CACHE_CREATION_INPUT_TOKENS))
+        if cache_write is not None:
+            prompt_details["cache_write"] = cache_write
+        reasoning_toks = _safe_int(attrs.get(SpanAttributes.LLM_USAGE_REASONING_TOKENS))
         token_count = oi.TokenCount(
             prompt=prompt_toks,
             completion=comp_toks,
             total=total_toks,
-            prompt_details={"cache_read": cache_read},
+            prompt_details=prompt_details,
         )
 
         # Invocation parameters
@@ -568,7 +590,7 @@ class OpenInferenceSpanProcessor(SpanProcessor):
             **get_llm_attributes(
                 provider=provider_val,
                 system=system_val,
-                model_name=request_body["model"],
+                model_name=cast(Optional[str], request_body["model"]),
                 input_messages=inputs,
                 output_messages=outputs,
                 token_count=token_count,
@@ -579,5 +601,12 @@ class OpenInferenceSpanProcessor(SpanProcessor):
             **get_output_attributes(response_body),
         }
 
+        # TokenCount has no completion details, so set the reasoning count directly.
+        if reasoning_toks is not None:
+            oi_attrs[sc.SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING] = (
+                reasoning_toks
+            )
+
         attrs.update(oi_attrs)
         self._write_attributes(span, attrs)
+        self._set_ok_status_if_unset(span)

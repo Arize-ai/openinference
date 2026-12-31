@@ -70,9 +70,9 @@ def tracer_provider(in_memory_span_exporter: InMemorySpanExporter) -> TracerProv
 def setup_guardrails_instrumentation(
     tracer_provider: TracerProvider,
 ) -> Generator[None, None, None]:
-    GuardrailsInstrumentor().instrument(tracer_provider=tracer_provider)
+    GuardrailsInstrumentor().instrument(tracer_provider=tracer_provider)  # type: ignore[no-untyped-call,unused-ignore]
     yield
-    GuardrailsInstrumentor().uninstrument()
+    GuardrailsInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
 
 
 class TestInstrumentor:
@@ -85,7 +85,7 @@ class TestInstrumentor:
 
     # Ensure we're using the common OITracer from common openinference-instrumentation pkg
     def test_oitracer(self, setup_guardrails_instrumentation: Any) -> None:
-        assert isinstance(GuardrailsInstrumentor()._tracer, OITracer)
+        assert isinstance(GuardrailsInstrumentor()._tracer, OITracer)  # type: ignore[no-untyped-call,unused-ignore]
 
 
 @patch(
@@ -152,7 +152,7 @@ def test_guardrails_uninstrumentation(tracer_provider: TracerProvider) -> None:
     }
 
     # Instrument the Guardrails to wrap methods
-    GuardrailsInstrumentor().instrument(tracer_provider=tracer_provider)
+    GuardrailsInstrumentor().instrument(tracer_provider=tracer_provider)  # type: ignore[no-untyped-call,unused-ignore]
 
     # Ensure methods are wrapped
     assert hasattr(guardrails.llm_providers.PromptCallableBase.__call__, "__wrapped__"), (
@@ -164,7 +164,7 @@ def test_guardrails_uninstrumentation(tracer_provider: TracerProvider) -> None:
     ), "Expected ValidatorServiceBase.after_run_validator to be wrapped"
 
     # Uninstrument the Guardrails to unwrap methods
-    GuardrailsInstrumentor().uninstrument()
+    GuardrailsInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
 
     # Ensure methods are unwrapped and point to the original functions
     assert (

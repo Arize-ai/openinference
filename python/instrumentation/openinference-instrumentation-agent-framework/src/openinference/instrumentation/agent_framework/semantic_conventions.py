@@ -9,7 +9,9 @@ Reference: agent_framework/observability.py OtelAttr enum
 
 import json
 import logging
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Tuple
+
+from openinference.semconv.trace import SpanAttributes
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -37,6 +39,16 @@ RESPONSE_ID = "gen_ai.response.id"
 # Usage attributes
 INPUT_TOKENS = "gen_ai.usage.input_tokens"
 OUTPUT_TOKENS = "gen_ai.usage.output_tokens"
+CACHE_READ_INPUT_TOKENS = "gen_ai.usage.cache_read.input_tokens"
+CACHE_CREATION_INPUT_TOKENS = "gen_ai.usage.cache_creation.input_tokens"
+REASONING_OUTPUT_TOKENS = "gen_ai.usage.reasoning.output_tokens"
+
+# GenAI usage detail -> OpenInference token count detail
+TOKEN_DETAILS = (
+    (CACHE_READ_INPUT_TOKENS, SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ),
+    (CACHE_CREATION_INPUT_TOKENS, SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE),
+    (REASONING_OUTPUT_TOKENS, SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING),
+)
 
 # Tool attributes
 TOOL_CALL_ID = "gen_ai.tool.call.id"
@@ -242,9 +254,7 @@ def _parse_messages(messages_raw: Any) -> List[Dict[str, Any]]:
             if not isinstance(msg, dict):
                 continue
 
-            parsed_msg = _parse_single_message(msg)
-            if parsed_msg:
-                messages.append(parsed_msg)
+            messages.extend(_parse_single_message(msg))
 
     except (json.JSONDecodeError, TypeError) as e:
         logger.debug(f"Failed to parse messages: {e}")
@@ -252,8 +262,14 @@ def _parse_messages(messages_raw: Any) -> List[Dict[str, Any]]:
     return messages
 
 
-def _parse_single_message(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Parse a single message from MS Agent Framework format to OpenInference format."""
+def _parse_single_message(msg: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+    """Parse a single message from MS Agent Framework format to OpenInference format.
+
+    A message can carry several tool results: Agent Framework puts every result of a
+    parallel tool-calling turn into one ``Message(role="tool", contents=[...])``. A
+    result is tied to its call by the scalar ``message.tool_call_id``, so each tool
+    result becomes a message of its own.
+    """
     role = msg.get("role", "user")
     parts = msg.get("parts") or []
 
@@ -261,6 +277,7 @@ def _parse_single_message(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
     text_content: List[str] = []
     tool_calls: List[Dict[str, Any]] = []
+    tool_results: List[Dict[str, Any]] = []
 
     for part in parts:
         if not isinstance(part, dict):
@@ -289,23 +306,25 @@ def _parse_single_message(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             tool_calls.append(tool_call)
 
         elif part_type == "tool_call_response":
-            result["message.role"] = "tool"
-            result["message.tool_call_id"] = part.get("id", "")
             response = part.get("response", {})
-            if isinstance(response, dict):
-                text_content.append(safe_json_dumps(response))
-            else:
-                text_content.append(str(response))
+            tool_results.append(
+                {
+                    "message.role": "tool",
+                    "message.tool_call_id": part.get("id", ""),
+                    "message.content": (
+                        safe_json_dumps(response) if isinstance(response, dict) else str(response)
+                    ),
+                }
+            )
 
     if text_content:
         result["message.content"] = " ".join(text_content)
     if tool_calls:
         result["message.tool_calls"] = tool_calls
 
-    if "message.content" not in result and "message.tool_calls" not in result:
-        return None
-
-    return result
+    if "message.content" in result or "message.tool_calls" in result:
+        yield result
+    yield from tool_results
 
 
 def _parse_system_instructions(instructions_raw: Any) -> List[Dict[str, Any]]:
@@ -348,6 +367,10 @@ def _extract_token_usage(attrs: Dict[str, Any]) -> Iterator[Tuple[str, Any]]:
         yield "llm.token_count.completion", output_tokens
     if input_tokens is not None and output_tokens is not None:
         yield "llm.token_count.total", input_tokens + output_tokens
+    for genai_key, openinference_key in TOKEN_DETAILS:
+        count = attrs.get(genai_key)
+        if count is not None:
+            yield openinference_key, count
 
 
 def _extract_llm_agent_attributes(
@@ -495,7 +518,7 @@ def _extract_tool_attributes(attrs: Dict[str, Any]) -> Iterator[Tuple[str, Any]]
     if tool_name := attrs.get(TOOL_NAME):
         yield "tool.name", tool_name
     if tool_call_id := attrs.get(TOOL_CALL_ID):
-        yield "tool.call_id", tool_call_id
+        yield SpanAttributes.TOOL_ID, tool_call_id
     if tool_desc := attrs.get(TOOL_DESCRIPTION):
         yield "tool.description", tool_desc
 
@@ -511,9 +534,10 @@ def _extract_tool_attributes(attrs: Dict[str, Any]) -> Iterator[Tuple[str, Any]]
     if tool_result := attrs.get(TOOL_RESULT):
         if isinstance(tool_result, str):
             yield "output.value", tool_result
+            yield "output.mime_type", "text/plain"
         else:
             yield "output.value", safe_json_dumps(tool_result)
-        yield "output.mime_type", "text/plain"
+            yield "output.mime_type", "application/json"
 
 
 def _extract_chain_attributes(

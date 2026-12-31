@@ -107,11 +107,6 @@ def test_apply_guardrails(
     assert_test_apply_guardrails_span(spans[0])
 
 
-@pytest.mark.vcr(
-    decode_compressed_response=True,
-    before_record_request=remove_all_vcr_request_headers,
-    before_record_response=remove_all_vcr_response_headers,
-)
 @pytest.mark.asyncio
 async def test_aio_apply_guardrails(
     tracer_provider: trace_sdk.TracerProvider,
@@ -205,11 +200,6 @@ def test_apply_success_guardrails(
     assert_success_guardrails_span(spans[0])
 
 
-@pytest.mark.vcr(
-    decode_compressed_response=True,
-    before_record_request=remove_all_vcr_request_headers,
-    before_record_response=remove_all_vcr_response_headers,
-)
 @pytest.mark.asyncio
 async def test_aio_apply_success_guardrails(
     tracer_provider: trace_sdk.TracerProvider,
@@ -269,11 +259,6 @@ def test_apply_guardrails_with_suppress_tracing(
         assert len(spans) == 0
 
 
-@pytest.mark.vcr(
-    decode_compressed_response=True,
-    before_record_request=remove_all_vcr_request_headers,
-    before_record_response=remove_all_vcr_response_headers,
-)
 @pytest.mark.asyncio
 async def test_aio_apply_guardrails_with_suppress_tracing(
     tracer_provider: trace_sdk.TracerProvider,

@@ -45,9 +45,9 @@ def tracer_provider(in_memory_span_exporter: InMemorySpanExporter) -> TracerProv
 def setup_haystack_instrumentation(
     tracer_provider: TracerProvider,
 ) -> Generator[None, None, None]:
-    HaystackInstrumentor().instrument(tracer_provider=tracer_provider)
+    HaystackInstrumentor().instrument(tracer_provider=tracer_provider)  # type: ignore[no-untyped-call,unused-ignore]
     yield
-    HaystackInstrumentor().uninstrument()
+    HaystackInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
 
 
 @pytest.fixture

@@ -5,7 +5,7 @@ import type {
 } from "@aws-sdk/client-bedrock-runtime";
 import { diag } from "@opentelemetry/api";
 
-import { isObjectWithStringKeys, withSafety } from "@arizeai/openinference-core";
+import { isObjectWithStringKeys, isUndefined, withSafety } from "@arizeai/openinference-core";
 import { LLMSystem } from "@arizeai/openinference-semantic-conventions";
 
 import type {
@@ -609,8 +609,11 @@ function normalizeAmazonRequestContentBlocks(
   requestBody: InvokeModelRequestBody,
 ): BedrockMessage[] {
   if (isNovaRequest(requestBody)) {
-    // Handle Amazon Nova format: { messages: [{ role, content: [{ text }] }] }
-    return convertNovaToBedrockMessages(requestBody);
+    // Handle Amazon Nova format: { system?: [{ text }], messages: [{ role, content: [{ text }] }] }
+    return [
+      ...systemPromptToBedrockMessages(requestBody),
+      ...convertNovaToBedrockMessages(requestBody),
+    ];
   }
   if (isTitanRequest(requestBody)) {
     // vs Titan format: { inputText: string }
@@ -639,6 +642,31 @@ function normalizeMistralRequestContentBlocks(
     return convertSimpleTextToBedrockMessages(requestBody, "prompt");
   }
   return [];
+}
+
+/**
+ * Converts the top-level `system` prompt of an Anthropic or Amazon Nova request (a string or an
+ * array of text blocks) to a leading system message. Text blocks are joined with a blank line,
+ * like Converse system prompts.
+ *
+ * @param requestBody The parsed request body
+ * @returns {BedrockMessage[]} A single system message, or an empty array without a usable prompt
+ */
+function systemPromptToBedrockMessages(requestBody: InvokeModelRequestBody): BedrockMessage[] {
+  const { system } = requestBody;
+  let text = "";
+  if (typeof system === "string") {
+    text = system;
+  } else if (Array.isArray(system)) {
+    // Anthropic blocks are { type: "text", text }, Nova blocks are { text }
+    text = system
+      .filter(isObjectWithStringKeys)
+      .filter((block) => block.type === undefined || block.type === "text")
+      .map((block) => block.text)
+      .filter((blockText): blockText is string => typeof blockText === "string" && !!blockText)
+      .join("\n\n");
+  }
+  return text ? [{ role: "system", content: text }] : [];
 }
 
 /**
@@ -676,9 +704,12 @@ export const normalizeRequestContentBlocks = withSafety({
   fn: (requestBody: InvokeModelRequestBody, llm_system: LLMSystem): BedrockMessage[] => {
     switch (llm_system) {
       case LLMSystem.ANTHROPIC:
-        return Array.isArray(requestBody.messages)
-          ? requestBody.messages.flatMap((message) => toBedrockMessage(message) ?? [])
-          : [];
+        return [
+          ...systemPromptToBedrockMessages(requestBody),
+          ...(Array.isArray(requestBody.messages)
+            ? requestBody.messages.flatMap((message) => toBedrockMessage(message) ?? [])
+            : []),
+        ];
       case LLMSystem.AMAZON:
         return normalizeAmazonRequestContentBlocks(requestBody);
       case LLMSystem.COHERE:
@@ -1189,6 +1220,25 @@ function normalizeAI21Usage(responseBody: Record<string, unknown>): UsageAttribu
     output_tokens: getNumberProperty({ source: usage, key: "completion_tokens" }),
     total_tokens: getNumberProperty({ source: usage, key: "total_tokens" }),
   };
+}
+
+/**
+ * Returns the prompt token count to record for a normalized InvokeModel usage.
+ *
+ * Anthropic's `input_tokens` and Nova's `inputTokens` leave out the tokens read from and
+ * written to the prompt cache, so both cache counts are added back. Providers that report no
+ * cache counts keep their input count unchanged.
+ *
+ * @param usage The normalized usage of an InvokeModel response or stream
+ * @returns The prompt token count, or undefined when the response has no input count
+ */
+export function getPromptTokenCount(usage: UsageAttributes): number | undefined {
+  if (isUndefined(usage.input_tokens)) return undefined;
+  return (
+    usage.input_tokens +
+    (usage.cache_read_input_tokens ?? 0) +
+    (usage.cache_creation_input_tokens ?? 0)
+  );
 }
 
 /**

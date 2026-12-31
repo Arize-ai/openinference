@@ -38,7 +38,7 @@ def instrument(
     tracer_provider: TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> Generator[None, None, None]:
-    VertexAIInstrumentor().instrument(tracer_provider=tracer_provider)
+    VertexAIInstrumentor().instrument(tracer_provider=tracer_provider)  # type: ignore[no-untyped-call,unused-ignore]
     yield
-    VertexAIInstrumentor().uninstrument()
+    VertexAIInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
     in_memory_span_exporter.clear()

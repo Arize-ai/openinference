@@ -85,7 +85,7 @@ class AgentFrameworkToOpenInferenceProcessor(SpanProcessor):
             openinference_attributes = dict(openinference_attributes_iter)
 
             # Merge with original attributes to preserve GenAI attributes that weren't transformed
-            span._attributes = {**span.attributes, **openinference_attributes}  # type: ignore[dict-item]
+            span._attributes = {**span.attributes, **openinference_attributes}  # type: ignore[dict-item,unused-ignore]
 
             # MS Agent Framework only sets ERROR status, not OK - set OK for successful spans
             if not span.status.status_code == StatusCode.ERROR:

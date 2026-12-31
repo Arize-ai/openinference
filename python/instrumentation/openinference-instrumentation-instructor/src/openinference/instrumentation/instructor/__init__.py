@@ -3,7 +3,7 @@ from importlib import import_module
 from typing import Any, Collection
 
 from opentelemetry import trace as trace_api
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
+from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from wrapt import wrap_function_wrapper
 
 from openinference.instrumentation import OITracer, TraceConfig
@@ -14,7 +14,7 @@ _instruments = ("instructor >= 0.0.1",)
 logger = logging.getLogger(__name__)
 
 
-class InstructorInstrumentor(BaseInstrumentor):  # type: ignore
+class InstructorInstrumentor(BaseInstrumentor):
     __slots__ = (
         "_tracer",
         "_original_handle_response_model",
@@ -23,6 +23,10 @@ class InstructorInstrumentor(BaseInstrumentor):  # type: ignore
         "_v2_create_factory_wrappers",
         "_patch_module",
     )
+
+    # BaseInstrumentor.__new__ is unannotated; a typed __init__ gives mypy a typed constructor.
+    def __init__(self) -> None:
+        super().__init__()
 
     def instrumentation_dependencies(self) -> Collection[str]:
         return _instruments

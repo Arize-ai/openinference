@@ -111,7 +111,7 @@ def _assert_decision_span(span: ReadableSpan, transport: RecordingTransport) -> 
 
 
 def test_oitracer() -> None:
-    assert isinstance(TypeSafeAIInstrumentor()._tracer, OITracer)
+    assert isinstance(TypeSafeAIInstrumentor()._tracer, OITracer)  # type: ignore[no-untyped-call,unused-ignore]
 
 
 def test_entrypoint_for_opentelemetry_instrument() -> None:
@@ -328,8 +328,8 @@ def test_trace_config_hides_inputs_and_outputs(
     client: TypeSafeClient,
     tracer_provider: Any,
 ) -> None:
-    TypeSafeAIInstrumentor().uninstrument()
-    TypeSafeAIInstrumentor().instrument(
+    TypeSafeAIInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    TypeSafeAIInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
         tracer_provider=tracer_provider,
         config=TraceConfig(hide_inputs=True, hide_outputs=True),
     )
@@ -359,8 +359,8 @@ def test_trace_config_hides_llm_invocation_parameters(
 ) -> None:
     # The flag drops the configuration attribute; the request content is already covered by
     # hide_inputs.
-    TypeSafeAIInstrumentor().uninstrument()
-    TypeSafeAIInstrumentor().instrument(
+    TypeSafeAIInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    TypeSafeAIInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
         tracer_provider=tracer_provider,
         config=TraceConfig(
             hide_inputs=True, hide_outputs=True, hide_llm_invocation_parameters=True
@@ -379,7 +379,7 @@ def test_trace_config_hides_llm_invocation_parameters(
 def test_uninstrument(
     in_memory_span_exporter: InMemorySpanExporter, client: TypeSafeClient
 ) -> None:
-    TypeSafeAIInstrumentor().uninstrument()
+    TypeSafeAIInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
     client.system_one(STATE, QUESTIONS)
     assert len(in_memory_span_exporter.get_finished_spans()) == 0
     assert not hasattr(TypeSafeClient.system_one, "__wrapped__")

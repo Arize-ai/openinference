@@ -2,7 +2,7 @@ import logging
 from typing import Any, Callable, Collection, Optional
 
 from opentelemetry import trace as trace_api
-from opentelemetry.instrumentation.instrumentor import (  # type: ignore[attr-defined]
+from opentelemetry.instrumentation.instrumentor import (  # type: ignore[attr-defined,unused-ignore]
     BaseInstrumentor,
 )
 from wrapt import wrap_function_wrapper
@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 _instruments = ("haystack-ai >= 2.18.0",)
 
 
-class HaystackInstrumentor(BaseInstrumentor):  # type: ignore[misc]
+class HaystackInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
     """An instrumentor for the Haystack framework."""
 
     __slots__ = (

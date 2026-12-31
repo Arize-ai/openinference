@@ -1,79 +1,77 @@
 import {
   convertSchemaToJsonSchema,
   type ChatMiddlewareConfig,
+  type ContentPart,
   type ModelMessage,
-  type StreamChunk,
+  type SystemPrompt,
+  type TokenUsage,
   type Tool as TanStackTool,
   type ToolCall as TanStackToolCall,
 } from "@tanstack/ai";
 
 import type {
   Message as OpenInferenceMessage,
-  OISpan,
+  MessageContent as OpenInferenceMessageContent,
+  TokenCount,
   Tool as OpenInferenceTool,
   ToolCall as OpenInferenceToolCall,
 } from "@arizeai/openinference-core";
-import { getLLMAttributes, safelyJSONStringify } from "@arizeai/openinference-core";
+import {
+  isArray,
+  isDefined,
+  isPresent,
+  isString,
+  safelyJSONStringify,
+} from "@arizeai/openinference-core";
 import { MimeType } from "@arizeai/openinference-semantic-conventions";
 
-import type { CurrentLLMSpanState, UsageInfo } from "./types";
+import type { CurrentLLMSpanState } from "./types";
 
 /**
- * Applies prompt, completion, and total token counts to a span.
+ * Reads the text of a system prompt. TanStack accepts a plain string or a
+ * `{ content, metadata }` object; the metadata is not part of the prompt.
+ *
+ * @param prompt - A system prompt as passed to `chat()`.
  */
-export function setUsageAttributes(span: OISpan, usage: UsageInfo) {
-  span.setAttributes(
-    getLLMAttributes({
-      tokenCount: {
-        prompt: usage.promptTokens,
-        completion: usage.completionTokens,
-        total: usage.totalTokens,
-      },
-    }),
-  );
+export function getSystemPromptText(prompt: SystemPrompt): string {
+  return isString(prompt) ? prompt : prompt.content;
 }
 
 /**
- * Converts TanStack model messages into the message shape expected by the
- * OpenInference core helpers.
+ * Converts one TanStack content part into an OpenInference message content.
+ *
+ * Text parts and images (by URL or inline base64 data) are kept. Audio,
+ * video and document parts have no OpenInference content type and are
+ * dropped.
+ *
+ * @param part - A content part of a multimodal TanStack message.
+ * @returns The OpenInference content, or `undefined` for an unsupported part.
  */
-export function toOpenInferenceMessage(message: ModelMessage): OpenInferenceMessage {
-  const result: OpenInferenceMessage = {
-    role: message.role,
-  };
-
-  if (typeof message.content === "string") {
-    result.content = message.content;
+export function toOpenInferenceMessageContent(
+  part: ContentPart,
+): OpenInferenceMessageContent | undefined {
+  if (part.type === "text") {
+    return { type: "text", text: part.content };
   }
-
-  if (Array.isArray(message.toolCalls) && message.toolCalls.length > 0) {
-    result.toolCalls = message.toolCalls.map(toOpenInferenceToolCallFromTanStack);
+  if (part.type === "image") {
+    const { source } = part;
+    if (source.type === "url") {
+      return { type: "image", image: { url: source.value } };
+    }
+    if (source.type === "data") {
+      return { type: "image", image: { url: `data:${source.mimeType};base64,${source.value}` } };
+    }
   }
-
-  if (message.toolCallId != null) {
-    result.toolCallId = message.toolCallId;
-  }
-
-  return result;
+  return undefined;
 }
 
 /**
- * Prepends system prompts so each LLM span captures the full effective prompt.
+ * Converts a TanStack tool call into the OpenInference tool-call shape.
+ *
+ * @param toolCall - A tool call of an assistant message. `function.arguments`
+ * is the JSON string the model produced.
  */
-export function getInputMessages(config: ChatMiddlewareConfig): OpenInferenceMessage[] {
-  const systemMessages: OpenInferenceMessage[] = config.systemPrompts.map((prompt) => ({
-    role: "system",
-    content: prompt,
-  }));
-  return [...systemMessages, ...config.messages.map(toOpenInferenceMessage)];
-}
-
-/**
- * Converts TanStack tool call metadata into the OpenInference tool-call shape.
- */
-export function toOpenInferenceToolCallFromTanStack(
-  toolCall: TanStackToolCall,
-): OpenInferenceToolCall {
+export function toOpenInferenceToolCall(toolCall: TanStackToolCall): OpenInferenceToolCall {
   return {
     id: toolCall.id,
     function: {
@@ -84,15 +82,68 @@ export function toOpenInferenceToolCallFromTanStack(
 }
 
 /**
- * Captures tool definitions on LLM spans.
+ * Converts a TanStack model message into an OpenInference message, keeping
+ * the assistant's tool calls and the id that links a tool result to its call.
+ *
+ * @param message - A message as sent to the model.
  */
-export function toOpenInferenceTools(tools: TanStackTool[]): OpenInferenceTool[] {
+export function toOpenInferenceMessage(message: ModelMessage): OpenInferenceMessage {
+  const result: OpenInferenceMessage = { role: message.role };
+
+  if (isString(message.content)) {
+    result.content = message.content;
+  } else if (isArray(message.content)) {
+    const contents = message.content.map(toOpenInferenceMessageContent).filter(isDefined);
+    if (contents.length > 0) {
+      result.contents = contents;
+    }
+  }
+
+  const toolCalls = message.toolCalls ?? [];
+  if (toolCalls.length > 0) {
+    result.toolCalls = toolCalls.map(toOpenInferenceToolCall);
+  }
+
+  if (isDefined(message.toolCallId)) {
+    result.toolCallId = message.toolCallId;
+  }
+
+  return result;
+}
+
+/**
+ * Builds the input messages of one model call: the system prompts first,
+ * then the conversation.
+ *
+ * `providerMessages` is preferred over `messages` when a middleware set it,
+ * because it is what the provider receives.
+ *
+ * @param config - The resolved config of the model call.
+ */
+export function getInputMessages(config: ChatMiddlewareConfig): OpenInferenceMessage[] {
+  const systemMessages: OpenInferenceMessage[] = config.systemPrompts.map((prompt) => ({
+    role: "system",
+    content: getSystemPromptText(prompt),
+  }));
+  const conversation = config.providerMessages ?? config.messages;
+  return [...systemMessages, ...conversation.map(toOpenInferenceMessage)];
+}
+
+/**
+ * Converts the tools of a model call into OpenInference tool definitions in
+ * the OpenAI function-tool JSON shape.
+ *
+ * A tool with no input schema is still listed, with no parameters. A tool
+ * whose schema cannot be converted to JSON Schema is skipped.
+ *
+ * @param tools - The tools offered to the model on this call.
+ */
+export function toOpenInferenceTools(tools: ReadonlyArray<TanStackTool>): OpenInferenceTool[] {
   return tools.flatMap((tool) => {
     try {
-      const inputSchema = tool.inputSchema;
-      if (inputSchema == null) {
-        return [];
-      }
+      const parameters = isDefined(tool.inputSchema)
+        ? convertSchemaToJsonSchema(tool.inputSchema)
+        : undefined;
       return [
         {
           jsonSchema: {
@@ -100,7 +151,7 @@ export function toOpenInferenceTools(tools: TanStackTool[]): OpenInferenceTool[]
             function: {
               name: tool.name,
               description: tool.description,
-              parameters: convertSchemaToJsonSchema(inputSchema),
+              ...(isDefined(parameters) ? { parameters } : {}),
             },
           },
         },
@@ -112,136 +163,111 @@ export function toOpenInferenceTools(tools: TanStackTool[]): OpenInferenceTool[]
 }
 
 /**
- * Collects the model-facing invocation parameters for the current model turn.
+ * Collects the invocation parameters of a model call.
+ *
+ * TanStack 1.x passes sampling settings (temperature, max tokens and so on)
+ * to the provider through `modelOptions`, so those are recorded as given.
+ * `toolChoice` is added when the call sets one.
+ *
+ * @param config - The resolved config of the model call.
  */
-export function getInvocationParameters(ctx: {
-  model: string;
-  config: ChatMiddlewareConfig;
-}): Record<string, unknown> {
+export function getInvocationParameters(config: ChatMiddlewareConfig): Record<string, unknown> {
   return {
-    model: ctx.model,
-    temperature: ctx.config.temperature,
-    topP: ctx.config.topP,
-    maxTokens: ctx.config.maxTokens,
-    metadata: ctx.config.metadata,
-    modelOptions: ctx.config.modelOptions,
+    ...config.modelOptions,
+    ...(isDefined(config.toolChoice) ? { toolChoice: config.toolChoice } : {}),
   };
 }
 
 /**
- * Builds the raw JSON payload stored in `input.value` for each LLM span.
+ * Builds the raw JSON payload recorded as `input.value` on an LLM span.
+ *
+ * @param params - The converted request of one model call.
+ * @param params.inputMessages - The messages sent to the model.
+ * @param params.tools - The tools offered to the model.
+ * @param params.invocationParameters - The model settings of the call.
  */
-export function getLLMInputValue(options: {
+export function getLLMInputValue({
+  inputMessages,
+  tools,
+  invocationParameters,
+}: {
   inputMessages: OpenInferenceMessage[];
   tools: OpenInferenceTool[];
   invocationParameters: Record<string, unknown>;
 }): string | undefined {
   return (
     safelyJSONStringify({
-      messages: options.inputMessages,
-      tools: options.tools.map((tool) => tool.jsonSchema),
-      invocationParameters: options.invocationParameters,
+      messages: inputMessages,
+      tools: tools.map((tool) => tool.jsonSchema),
+      invocationParameters,
     }) ?? undefined
   );
 }
 
 /**
- * Derives the final assistant output for an LLM span from streamed text and
- * streamed tool-call events.
+ * Builds the output of an LLM span from the text and tool calls streamed by
+ * the model.
+ *
+ * A text-only answer is recorded as plain text. An answer with tool calls is
+ * recorded as JSON so the calls are visible in `output.value`.
+ *
+ * @param state - The output accumulated for the current model call.
+ * @returns The output value and message, or `undefined` when the model
+ * produced nothing.
  */
-export function getLLMOutput(options: {
-  outputText: string;
-  outputToolCalls: OpenInferenceToolCall[];
-}): { value: string; mimeType: MimeType; outputMessages: OpenInferenceMessage[] } | undefined {
-  if (options.outputText.length === 0 && options.outputToolCalls.length === 0) {
+export function getLLMOutput(
+  state: Pick<CurrentLLMSpanState, "outputText" | "outputToolCalls">,
+): { value: string; mimeType: MimeType; outputMessages: OpenInferenceMessage[] } | undefined {
+  const outputToolCalls = Array.from(state.outputToolCalls.values());
+  const hasText = state.outputText.length > 0;
+  const hasToolCalls = outputToolCalls.length > 0;
+  if (!hasText && !hasToolCalls) {
     return undefined;
   }
 
   const outputMessage: OpenInferenceMessage = {
     role: "assistant",
+    ...(hasText ? { content: state.outputText } : {}),
+    ...(hasToolCalls ? { toolCalls: outputToolCalls } : {}),
   };
 
-  if (options.outputText.length > 0) {
-    outputMessage.content = options.outputText;
-  }
-
-  if (options.outputToolCalls.length > 0) {
-    outputMessage.toolCalls = options.outputToolCalls;
-  }
-
-  if (options.outputToolCalls.length > 0) {
-    return {
-      value:
-        safelyJSONStringify({
-          content: options.outputText.length > 0 ? options.outputText : undefined,
-          tool_calls: options.outputToolCalls,
-        }) ?? "{}",
-      mimeType: MimeType.JSON,
-      outputMessages: [outputMessage],
-    };
+  if (!hasToolCalls) {
+    return { value: state.outputText, mimeType: MimeType.TEXT, outputMessages: [outputMessage] };
   }
 
   return {
-    value: options.outputText,
-    mimeType: MimeType.TEXT,
+    value:
+      safelyJSONStringify({
+        content: hasText ? state.outputText : undefined,
+        tool_calls: outputToolCalls,
+      }) ?? "{}",
+    mimeType: MimeType.JSON,
     outputMessages: [outputMessage],
   };
 }
 
 /**
- * Starts tracking a tool call emitted by the model so it can be reflected in
- * the LLM span output.
+ * Converts TanStack token usage into OpenInference token counts, including
+ * cached prompt tokens and prompt-cache writes.
+ *
+ * @param usage - The usage TanStack reported for one model call.
  */
-export function initializeToolCall(
-  state: CurrentLLMSpanState,
-  chunk: Extract<StreamChunk, { type: "TOOL_CALL_START" }>,
-) {
-  state.outputToolCalls.set(chunk.toolCallId, {
-    id: chunk.toolCallId,
-    function: {
-      name: chunk.toolName,
-      arguments: "",
-    },
-  });
-}
-
-/**
- * Appends or replaces streamed tool-call arguments as they arrive.
- */
-export function updateToolCallArguments(
-  state: CurrentLLMSpanState,
-  chunk: Extract<StreamChunk, { type: "TOOL_CALL_ARGS" }>,
-) {
-  const existingToolCall = state.outputToolCalls.get(chunk.toolCallId);
-  if (existingToolCall == null) {
-    return;
-  }
-  const currentArguments = existingToolCall.function?.arguments;
-  const serializedArguments =
-    typeof currentArguments === "string"
-      ? currentArguments
-      : (safelyJSONStringify(currentArguments) ?? "");
-  existingToolCall.function = {
-    ...existingToolCall.function,
-    arguments: chunk.args ?? `${serializedArguments}${chunk.delta}`,
-  };
-}
-
-/**
- * Finalizes the captured tool-call payload for the current LLM span.
- */
-export function completeToolCall(
-  state: CurrentLLMSpanState,
-  chunk: Extract<StreamChunk, { type: "TOOL_CALL_END" }>,
-) {
-  const existingToolCall = state.outputToolCalls.get(chunk.toolCallId);
-  if (existingToolCall == null) {
-    return;
-  }
-  const toolArguments = chunk.input != null ? safelyJSONStringify(chunk.input) : undefined;
-  existingToolCall.function = {
-    ...existingToolCall.function,
-    name: chunk.toolName,
-    arguments: toolArguments ?? existingToolCall.function?.arguments,
+export function toTokenCount(usage: TokenUsage): TokenCount {
+  const promptDetails = usage.promptTokensDetails;
+  const hasPromptDetails =
+    isPresent(promptDetails) &&
+    (isDefined(promptDetails.cachedTokens) || isDefined(promptDetails.cacheWriteTokens));
+  return {
+    prompt: usage.promptTokens,
+    completion: usage.completionTokens,
+    total: usage.totalTokens,
+    ...(hasPromptDetails
+      ? {
+          promptDetails: {
+            cacheRead: promptDetails.cachedTokens,
+            cacheWrite: promptDetails.cacheWriteTokens,
+          },
+        }
+      : {}),
   };
 }

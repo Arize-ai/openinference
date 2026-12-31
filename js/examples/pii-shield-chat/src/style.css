@@ -1,0 +1,204 @@
+:root {
+  color-scheme: light dark;
+  --text: light-dark(#1c1e21, #e6e8eb);
+  --muted: light-dark(#5f6670, #9aa1ab);
+  --surface: light-dark(#ffffff, #1b1d21);
+  --page: light-dark(#f4f5f7, #111215);
+  --border: light-dark(#dfe2e6, #2c2f35);
+  --accent: light-dark(#3b5bdb, #8ea4ff);
+  --accent-soft: light-dark(#e8ecfd, #23284a);
+  --danger: light-dark(#c92a2a, #ff8787);
+  --danger-soft: light-dark(#fff0f0, #3a1d1f);
+  font-family:
+    system-ui,
+    -apple-system,
+    sans-serif;
+  line-height: 1.55;
+  color: var(--text);
+  background: var(--page);
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  max-width: 44rem;
+  min-height: 100vh;
+  margin: 0 auto;
+  padding: 2rem 1.5rem 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+
+h1 {
+  margin: 0 0 0.5rem;
+  font-size: 1.5rem;
+  letter-spacing: -0.01em;
+}
+
+.subtitle {
+  margin: 0;
+  color: var(--muted);
+}
+
+.badge {
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.85em;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.badge.jev {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.stats {
+  margin: 0.75rem 0 0;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.log {
+  flex: 1;
+  margin: 1.5rem 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.log li {
+  max-width: 85%;
+  padding: 0.7rem 1rem;
+  border-radius: 1rem;
+}
+
+.user {
+  align-self: flex-end;
+  color: white;
+  background: var(--accent);
+  border-bottom-right-radius: 0.25rem;
+}
+
+.assistant {
+  align-self: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-bottom-left-radius: 0.25rem;
+}
+
+.tool {
+  align-self: flex-start;
+  padding: 0.3rem 0.75rem !important;
+  font-family: ui-monospace, monospace;
+  font-size: 0.75rem;
+  color: var(--muted);
+  border: 1px dashed var(--border);
+}
+
+.tool::before {
+  content: "tool · ";
+  font-weight: 600;
+}
+
+.error {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+/*
+ * Sentence states. Text is hidden with a blurred text shadow rather than a CSS
+ * filter, so that the label after a hidden sentence stays sharp.
+ */
+.seg {
+  border-radius: 0.3rem;
+  transition:
+    color 200ms,
+    text-shadow 200ms,
+    background 200ms;
+}
+
+/* Not yet checked by Jev: never readable. */
+.seg.pending {
+  color: transparent;
+  text-shadow: 0 0 6px color-mix(in srgb, var(--text) 45%, transparent);
+  animation: checking 1s ease-in-out infinite alternate;
+}
+
+@keyframes checking {
+  to {
+    text-shadow: 0 0 6px color-mix(in srgb, var(--text) 20%, transparent);
+  }
+}
+
+.seg.hidden {
+  color: transparent;
+  text-shadow: 0 0 8px var(--danger);
+  background: var(--danger-soft);
+  cursor: pointer;
+}
+
+.seg.hidden.revealed {
+  color: inherit;
+  text-shadow: none;
+}
+
+.seg.hidden::after {
+  content: attr(data-label);
+  margin: 0 0.35rem;
+  padding: 0 0.4rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--danger);
+  text-shadow: none;
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+}
+
+.composer {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  gap: 0.5rem;
+  padding: 1rem 0 1.5rem;
+  background: var(--page);
+}
+
+.composer input {
+  flex: 1;
+  padding: 0.7rem 1rem;
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+
+.composer input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.composer button {
+  padding: 0 1.25rem;
+  font: inherit;
+  font-weight: 600;
+  color: white;
+  background: var(--accent);
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.composer[inert] {
+  opacity: 0.6;
+}

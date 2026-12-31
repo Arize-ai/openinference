@@ -246,12 +246,10 @@ def get_token_object_from_response(response: Any) -> TokenCount:
     token_count = TokenCount()
     if usage := get_attribute(response, "usage"):
         cached_tokens = _as_int(get_attribute(usage, "total_cached_tokens"))
-        prompt = (
-            max(
-                _as_int(get_attribute(usage, "total_input_tokens")),
-                _sum_token_values(get_attribute(usage, "input_tokens_by_modality")),
-            )
-            + cached_tokens
+        # `total_input_tokens` already includes the cached tokens.
+        prompt = max(
+            _as_int(get_attribute(usage, "total_input_tokens")),
+            _sum_token_values(get_attribute(usage, "input_tokens_by_modality")),
         )
         completion = (
             _as_int(get_attribute(usage, "total_thought_tokens"))

@@ -142,19 +142,29 @@ class _WithMistralAI(ABC):
 
         Based off of https://github.com/mistralai/client-python/blob/80c7951bad83338641d5e89684f841ce1cac938f/src/mistralai/client_base.py#L76
         """
+        from pydantic_core import to_jsonable_python
+
+        from mistralai.client.types import UNSET
+
         bound_signature = signature.bind(*args, **kwargs)
         bound_signature.apply_defaults()
         bound_arguments = bound_signature.arguments
         request_data: Dict[str, Any] = {}
         for key, value in bound_arguments.items():
+            if value is UNSET:
+                continue
+            # The SDK sends an explicit None as null only for parameters that default to UNSET.
+            # Elsewhere None is the default, and the SDK leaves the field out of the request.
+            if value is None and signature.parameters[key].default is not UNSET:
+                continue
             try:
-                if value is not None:
-                    try:
-                        # ensure the value is JSON-serializable
-                        safe_json_dumps(value)
-                        request_data[key] = value
-                    except json.JSONDecodeError:
-                        request_data[key] = str(value)
+                value = to_jsonable_python(value, by_alias=True, fallback=str)
+                try:
+                    # ensure the value is JSON-serializable
+                    safe_json_dumps(value)
+                    request_data[key] = value
+                except json.JSONDecodeError:
+                    request_data[key] = str(value)
             except Exception:
                 request_data[key] = str(value)
         return request_data

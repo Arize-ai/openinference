@@ -3,7 +3,9 @@ from importlib import import_module
 from typing import Any, Collection
 
 from opentelemetry import trace as trace_api
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
+from opentelemetry.instrumentation.instrumentor import (  # type: ignore[import-untyped,unused-ignore]
+    BaseInstrumentor,
+)
 from wrapt import wrap_function_wrapper
 
 from openinference.instrumentation import OITracer, TraceConfig
@@ -19,7 +21,7 @@ logger.addHandler(logging.NullHandler())
 _instruments = ("portkey_ai >= 0.1.0",)
 
 
-class PortkeyInstrumentor(BaseInstrumentor):  # type: ignore[misc]
+class PortkeyInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
     """An instrumentor for the Portkey AI framework."""
 
     __slots__ = (
@@ -29,6 +31,10 @@ class PortkeyInstrumentor(BaseInstrumentor):  # type: ignore[misc]
         "_original_async_prompt_completions_create",
         "_tracer",
     )
+
+    def __init__(self) -> None:
+        # BaseInstrumentor.__new__ is untyped; a typed __init__ gives mypy a constructor signature.
+        super().__init__()
 
     def instrumentation_dependencies(self) -> Collection[str]:
         return _instruments

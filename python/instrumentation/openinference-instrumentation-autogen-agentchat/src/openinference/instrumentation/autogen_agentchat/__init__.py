@@ -2,7 +2,7 @@ import logging
 from typing import Any, Collection, List, Tuple
 
 from opentelemetry import trace as trace_api
-from opentelemetry.instrumentation.instrumentor import (  # type: ignore[attr-defined]
+from opentelemetry.instrumentation.instrumentor import (  # type: ignore[attr-defined,unused-ignore]
     BaseInstrumentor,
 )
 from wrapt import resolve_path, wrap_function_wrapper
@@ -15,7 +15,7 @@ _instruments = ("autogen-agentchat >= 0.5.1",)
 logger = logging.getLogger(__name__)
 
 
-class AutogenAgentChatInstrumentor(BaseInstrumentor):  # type: ignore
+class AutogenAgentChatInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
     """An instrumentor for autogen-agentchat"""
 
     def instrumentation_dependencies(self) -> Collection[str]:

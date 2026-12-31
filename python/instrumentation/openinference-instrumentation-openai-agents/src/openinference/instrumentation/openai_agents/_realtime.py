@@ -21,7 +21,7 @@ from opentelemetry import context as context_api
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY, get_value, set_value
 from opentelemetry.trace import Span, Status, StatusCode, set_span_in_context
 
-from openinference.instrumentation import OITracer, TraceConfig
+from openinference.instrumentation import OITracer, TraceConfig, get_current_trace_config
 from openinference.instrumentation.openai_agents._processor import _map_finish_reason
 from openinference.semconv.trace import (
     OpenInferenceLLMSystemValues,
@@ -850,7 +850,7 @@ def _finalize_response(
     if not hide_out and response.asst_audio_buf:
         uri = pcm16_to_wav_data_uri(bytes(response.asst_audio_buf))
         if len(uri) > max_len:
-            # spec/audio_spans.md: preserve the data:<mediatype>;base64, prefix
+            # spec/content/multimodal.md: preserve the data:<mediatype>;base64, prefix
             uri = truncate_audio_data_uri(uri, max_len)
         llm_span.set_attribute(_OUTPUT_AUDIO_URL, uri)
         llm_span.set_attribute(_OUTPUT_AUDIO_MIME_TYPE, "audio/wav")
@@ -1116,7 +1116,10 @@ def make_realtime_wrapper(tracer: OITracer, config: TraceConfig) -> Any:
         event = args[0]
 
         if instance not in _session_states:
-            _session_states[instance] = _RealtimeSessionState(tracer, config)
+            # Resolve once per session so every turn uses the config active at session start.
+            _session_states[instance] = _RealtimeSessionState(
+                tracer, get_current_trace_config(config)
+            )
             logger.debug(
                 "realtime: created session state for %s id=%s",
                 type(instance).__name__,

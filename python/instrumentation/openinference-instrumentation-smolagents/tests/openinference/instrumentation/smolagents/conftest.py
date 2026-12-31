@@ -49,9 +49,10 @@ def instrument(
     tracer_provider: trace_api.TracerProvider,
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> Generator[None, None, None]:
-    SmolagentsInstrumentor().instrument(tracer_provider=tracer_provider, skip_dep_check=True)
+    instrumentor = SmolagentsInstrumentor()  # type: ignore[no-untyped-call,unused-ignore]
+    instrumentor.instrument(tracer_provider=tracer_provider, skip_dep_check=True)
     yield
-    SmolagentsInstrumentor().uninstrument()
+    instrumentor.uninstrument()
     in_memory_span_exporter.clear()
 
 

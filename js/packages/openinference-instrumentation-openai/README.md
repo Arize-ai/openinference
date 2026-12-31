@@ -4,6 +4,10 @@
 
 This module provides automatic instrumentation for the [OpenAI Node.js SDK](https://github.com/openai/openai-node) which may be used in conjunction with [@opentelemetry/sdk-trace-node](https://github.com/open-telemetry/opentelemetry-js/tree/main/packages/opentelemetry-sdk-trace-node).
 
+Image generation, editing, and variation calls record reusable image uploads under `input.images.*` and generated image URLs or data URLs under `output.images.*`. Responses API image-generation tool results are recorded under the same output namespace.
+
+Input image capture is best effort. Uploads are read in the background so requests are never delayed, and an upload that hasn't been read by the time the request finishes, such as on a fast failure, is left off the span.
+
 ## Installation
 
 ```shell
@@ -27,6 +31,38 @@ registerInstrumentations({
 });
 ```
 
+## Web and Electron apps
+
+The instrumentation also runs in browser bundles: web apps, and the renderer process of an Electron app or a similar desktop framework. Bundlers such as Vite and webpack give this code the browser build of `@opentelemetry/instrumentation`, and load the SDK as an ES module that cannot be patched on `require`. Use a `WebTracerProvider` and pass the imported SDK module to `manuallyInstrument`:
+
+```typescript
+import { OpenAIInstrumentation } from "@arizeai/openinference-instrumentation-openai";
+import { registerInstrumentations } from "@opentelemetry/instrumentation";
+import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
+import { BatchSpanProcessor } from "@opentelemetry/sdk-trace-base";
+import { WebTracerProvider } from "@opentelemetry/sdk-trace-web";
+import OpenAI from "openai";
+
+const provider = new WebTracerProvider({
+  spanProcessors: [
+    new BatchSpanProcessor(
+      // The collector must accept cross-origin requests from your app's origin.
+      // For Phoenix, list the origin in PHOENIX_ALLOWED_ORIGINS.
+      new OTLPTraceExporter({ url: "http://localhost:6006/v1/traces" }),
+    ),
+  ],
+});
+provider.register();
+
+const instrumentation = new OpenAIInstrumentation();
+instrumentation.manuallyInstrument(OpenAI);
+registerInstrumentations({ instrumentations: [instrumentation], tracerProvider: provider });
+```
+
+Code in an Electron main process runs in Node.js; use the setup in [Usage](#usage) there.
+
+Browser code is visible to the people who use the app, so you may want to keep provider API keys on a server. The [PII Shield Chat example](https://github.com/Arize-ai/openinference/tree/main/js/examples/pii-shield-chat) shows one way to do this.
+
 ## Supported APIs
 
 | OpenAI API                                                    | Span kind   | Span name                 |
@@ -40,7 +76,7 @@ registerInstrumentations({
 ### Decisions API
 
 Calls to the [Decisions API](https://developers.openai.com/api/docs/guides/decisions) are recorded as
-[`DECISION` spans](https://github.com/Arize-ai/openinference/blob/main/spec/decision_spans.md) rather than
+[`DECISION` spans](https://github.com/Arize-ai/openinference/blob/main/spec/spans/decision.md) rather than
 `LLM` spans: the model scores caller-supplied answers instead of generating text. The span carries
 `decision.system` / `decision.provider` (`openai`), `decision.request.model_name`,
 `decision.response.model_name`, `decision.model_name`, `decision.token_count.input` /
@@ -112,5 +148,5 @@ openaiInstrumentation.setTracerProvider(customTracerProvider);
 
 OpenAI cache reads (`cached_tokens`) and writes (`cache_write_tokens`) are recorded as
 `llm.token_count.prompt_details.cache_read` and `cache_write`. See the
-[semantic conventions](https://github.com/Arize-ai/openinference/blob/main/spec/semantic_conventions.md#token-count-details) for how these sub-counts relate to the prompt total, and the
+[semantic conventions](https://github.com/Arize-ai/openinference/blob/main/spec/spans/llm.md#token-counts) for how these sub-counts relate to the prompt total, and the
 [cache token example](https://github.com/Arize-ai/openinference/blob/main/python/instrumentation/openinference-instrumentation-openai/examples/cache_tokens.md) for a Phoenix round trip.

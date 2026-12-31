@@ -27,7 +27,8 @@ class AutogenInstrumentor:
     """Compatibility facade for the legacy ``autogen`` distribution."""
 
     def __init__(self) -> None:
-        self._instrumentor = AG2Instrumentor()
+        # BaseInstrumentor.__new__ is unannotated, so constructing the delegate is untyped.
+        self._instrumentor = AG2Instrumentor()  # type: ignore[no-untyped-call, unused-ignore]
         self._instrument_requested = False
 
     @property

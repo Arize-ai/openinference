@@ -15,7 +15,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from strands.telemetry.tracer import Tracer
 
-from openinference.instrumentation import TraceConfig
+from openinference.instrumentation import TraceConfig, using_trace_config
 from openinference.instrumentation.config import REDACTED_VALUE
 from openinference.instrumentation.strands_agents import StrandsAgentsToOpenInferenceProcessor
 from openinference.semconv.trace import SpanAttributes
@@ -215,6 +215,61 @@ def test_hide_inputs_removes_the_system_prompt_everywhere(
 
 
 @pytest.mark.parametrize("mode", MODES)
+def test_using_trace_config_at_span_start_hides_content(
+    mode: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tracer_provider: trace_sdk.TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """An override active when a span starts masks it, even though the processor's own
+    config hides nothing and the span ends after the block exits."""
+    harness = make_harness(monkeypatch, tracer_provider, in_memory_span_exporter, mode)
+    with using_trace_config(hide_inputs=True, hide_outputs=True):
+        span = harness.tracer.start_model_invoke_span(
+            USER_MESSAGES, model_id="gpt-4", system_prompt=SYSTEM_PROMPT
+        )
+    harness.tracer.end_model_invoke_span(span, ASSISTANT_MESSAGE, USAGE, METRICS, "end_turn")
+
+    attributes = dict(harness.only_span().attributes or {})
+    assert not CONTENT_KEYS & set(attributes)
+    assert not [k for k in attributes if k.startswith(SpanAttributes.LLM_INPUT_MESSAGES)]
+    assert not [k for k in attributes if k.startswith(SpanAttributes.LLM_OUTPUT_MESSAGES)]
+    assert attributes[SpanAttributes.INPUT_VALUE] == REDACTED_VALUE
+    assert attributes[SpanAttributes.OUTPUT_VALUE] == REDACTED_VALUE
+    serialized = json.dumps(attributes, default=str)
+    for secret in (SYSTEM_PROMPT, "Hello", "Hi there."):
+        assert secret not in serialized
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_span_started_outside_using_trace_config_is_not_masked(
+    mode: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tracer_provider: trace_sdk.TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    harness = make_harness(monkeypatch, tracer_provider, in_memory_span_exporter, mode)
+    span = harness.tracer.start_model_invoke_span(USER_MESSAGES, model_id="gpt-4")
+    with using_trace_config(hide_inputs=True, hide_outputs=True):
+        harness.tracer.end_model_invoke_span(span, ASSISTANT_MESSAGE, USAGE, METRICS, "end_turn")
+
+    attributes = dict(harness.only_span().attributes or {})
+    assert attributes[SpanAttributes.INPUT_VALUE] != REDACTED_VALUE
+    assert "Hello" in json.dumps(attributes, default=str)
+
+
+def test_shutdown_drops_configs_of_unended_spans() -> None:
+    processor = StrandsAgentsToOpenInferenceProcessor()
+    provider = trace_sdk.TracerProvider()
+    provider.add_span_processor(processor)
+    with using_trace_config(hide_inputs=True):
+        provider.get_tracer(__name__).start_span("never-ended")
+    assert processor._span_configs
+    provider.shutdown()
+    assert not processor._span_configs
+
+
+@pytest.mark.parametrize("mode", MODES)
 def test_image_only_message_is_not_dropped(
     mode: str,
     monkeypatch: pytest.MonkeyPatch,
@@ -337,6 +392,56 @@ def test_tool_span_input_and_output(
     assert attributes[SpanAttributes.INPUT_MIME_TYPE] == "application/json"
     assert attributes[SpanAttributes.OUTPUT_VALUE] == "Sunny"
     assert attributes[SpanAttributes.OUTPUT_MIME_TYPE] == "text/plain"
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "tool_input,expected_input,mime_type",
+    [
+        pytest.param(
+            {"text": "Hello", "target_language": "fr"},
+            {"text": "Hello", "target_language": "fr"},
+            "application/json",
+            id="text-with-other-arguments",
+        ),
+        pytest.param({"text": "Hello"}, "Hello", "text/plain", id="text-only"),
+        pytest.param({"text": ""}, "", "text/plain", id="empty-text"),
+        *[
+            pytest.param({"text": value}, {"text": value}, "application/json", id=name)
+            for name, value in [
+                ("null-text", None),
+                ("numeric-text", 42),
+                ("boolean-text", False),
+                ("list-text", ["Hello"]),
+                ("object-text", {"message": "Hello"}),
+            ]
+        ],
+    ],
+)
+def test_tool_span_text_argument(
+    mode: str,
+    tool_input: Dict[str, Any],
+    expected_input: Any,
+    mime_type: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tracer_provider: trace_sdk.TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    harness = make_harness(monkeypatch, tracer_provider, in_memory_span_exporter, mode)
+    tool: Any = {"toolUseId": "call_1", "name": "translate", "input": tool_input}
+    result: Any = {"toolUseId": "call_1", "status": "success", "content": [{"text": "Bonjour"}]}
+    span = harness.tracer.start_tool_call_span(tool)
+    harness.tracer.end_tool_call_span(span, result)
+
+    attributes = dict(harness.only_span().attributes or {})
+    assert attributes[SpanAttributes.OPENINFERENCE_SPAN_KIND] == "TOOL"
+    assert json.loads(str(attributes[SpanAttributes.TOOL_PARAMETERS])) == tool_input
+    assert attributes[SpanAttributes.INPUT_MIME_TYPE] == mime_type
+    input_value = attributes[SpanAttributes.INPUT_VALUE]
+    if mime_type == "application/json":
+        assert json.loads(str(input_value)) == expected_input
+    else:
+        assert input_value == expected_input
 
 
 @pytest.mark.parametrize(

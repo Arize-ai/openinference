@@ -1,13 +1,16 @@
 from typing import Any, Callable, Collection, List, Optional, Type
 
 from opentelemetry import trace as trace_api
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
+from opentelemetry.instrumentation.instrumentor import (  # type: ignore[import-untyped, unused-ignore]
+    BaseInstrumentor,
+)
 from wrapt import wrap_function_wrapper
 
 from openinference.instrumentation import (
     OITracer,
     TraceConfig,
 )
+from openinference.instrumentation.agno._context import SpanActivation
 from openinference.instrumentation.agno.version import __version__
 
 _instruments = ("agno >= 2.5.0",)
@@ -61,7 +64,7 @@ def find_model_subclasses() -> List[Type[Any]]:
     return sorted_models
 
 
-class AgnoInstrumentor(BaseInstrumentor):  # type: ignore
+class AgnoInstrumentor(BaseInstrumentor):  # type: ignore[misc, unused-ignore]
     __slots__ = (
         "_original_run_method",
         "_original_run_stream_method",
@@ -88,6 +91,10 @@ class AgnoInstrumentor(BaseInstrumentor):  # type: ignore
         "_original_external_methods",
         "_tracer",
     )
+
+    # BaseInstrumentor.__new__ is untyped; a typed __init__ keeps construction type-checked.
+    def __init__(self) -> None:
+        super().__init__()
 
     def instrumentation_dependencies(self) -> Collection[str]:
         return _instruments
@@ -121,12 +128,15 @@ class AgnoInstrumentor(BaseInstrumentor):  # type: ignore
             config = TraceConfig()
         else:
             assert isinstance(config, TraceConfig)
+
+        activation = SpanActivation(kwargs.get("runtime_context"))
+
         self._tracer = OITracer(
             trace_api.get_tracer(__name__, __version__, tracer_provider),
             config=config,
         )
 
-        run_wrapper = _RunWrapper(tracer=self._tracer)  # type: ignore[arg-type]
+        run_wrapper = _RunWrapper(tracer=self._tracer, activation=activation)  # type: ignore[arg-type]
 
         # External adapters were introduced after the minimum supported Agno version.
         self._original_external_methods: dict[str, Any] = {}
@@ -289,7 +299,7 @@ class AgnoInstrumentor(BaseInstrumentor):  # type: ignore
         agno_model_subclasses = find_model_subclasses()
         # Instrument all model subclasses
         for model_subclass in agno_model_subclasses:
-            model_wrapper = _ModelWrapper(tracer=self._tracer)  # type: ignore[arg-type]
+            model_wrapper = _ModelWrapper(tracer=self._tracer, activation=activation)  # type: ignore[arg-type]
             self._original_model_call_methods[model_subclass] = {
                 "invoke": model_subclass.invoke,
                 "ainvoke": model_subclass.ainvoke,
@@ -325,7 +335,10 @@ class AgnoInstrumentor(BaseInstrumentor):  # type: ignore
                             model_wrapper.arun_stream,
                         )
 
-        function_call_wrapper = _FunctionCallWrapper(tracer=self._tracer)  # type: ignore[arg-type]
+        function_call_wrapper = _FunctionCallWrapper(
+            tracer=self._tracer,  # type: ignore[arg-type]
+            activation=activation,
+        )
         self._original_function_execute_method = getattr(FunctionCall, "execute", None)
         wrap_function_wrapper(
             FunctionCall,
@@ -344,9 +357,12 @@ class AgnoInstrumentor(BaseInstrumentor):  # type: ignore
             from agno.workflow.step import Step
             from agno.workflow.workflow import Workflow
 
-            workflow_wrapper = _WorkflowWrapper(tracer=self._tracer)  # type: ignore[arg-type]
-            execute_wrapper = _WorkflowExecuteWrapper(tracer=self._tracer)  # type: ignore[arg-type]
-            step_wrapper = _StepWrapper(tracer=self._tracer)  # type: ignore[arg-type]
+            workflow_wrapper = _WorkflowWrapper(tracer=self._tracer, activation=activation)  # type: ignore[arg-type]
+            execute_wrapper = _WorkflowExecuteWrapper(
+                tracer=self._tracer,  # type: ignore[arg-type]
+                activation=activation,
+            )
+            step_wrapper = _StepWrapper(tracer=self._tracer, activation=activation)  # type: ignore[arg-type]
 
             # Store original methods
             self._original_workflow_methods = {}
@@ -434,7 +450,10 @@ class AgnoInstrumentor(BaseInstrumentor):  # type: ignore
             try:
                 from agno.workflow.parallel import Parallel
 
-                parallel_wrapper = _ParallelWrapper(tracer=self._tracer)  # type: ignore[arg-type]
+                parallel_wrapper = _ParallelWrapper(
+                    tracer=self._tracer,  # type: ignore[arg-type]
+                    activation=activation,
+                )
                 self._original_parallel_methods = {}
 
                 # Wrap Parallel.execute (sync non-streaming)

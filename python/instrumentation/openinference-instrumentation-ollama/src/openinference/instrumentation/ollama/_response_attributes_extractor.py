@@ -4,7 +4,10 @@ from typing import Any, Iterable, Iterator, Tuple
 from opentelemetry.util.types import AttributeValue
 
 from openinference.instrumentation import get_output_attributes
-from openinference.instrumentation.ollama._utils import _as_arguments_json
+from openinference.instrumentation.ollama._utils import (
+    _as_arguments_json,
+    _get_attributes_from_message_text,
+)
 from openinference.semconv.trace import MessageAttributes, SpanAttributes, ToolCallAttributes
 
 __all__ = ("_ResponseAttributesExtractor",)
@@ -45,8 +48,9 @@ class _ResponseAttributesExtractor:
     ) -> Iterator[Tuple[str, AttributeValue]]:
         if role := getattr(message, "role", None):
             yield MessageAttributes.MESSAGE_ROLE, role
-        if content := getattr(message, "content", None):
-            yield MessageAttributes.MESSAGE_CONTENT, content
+        yield from _get_attributes_from_message_text(
+            getattr(message, "content", None), getattr(message, "thinking", None)
+        )
         if (tool_calls := getattr(message, "tool_calls", None)) and isinstance(
             tool_calls, Iterable
         ):

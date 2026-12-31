@@ -60,11 +60,11 @@ const getOISpanKindFromAttributes = (
   if (existingOISpanKind != null && typeof existingOISpanKind === "string") {
     return existingOISpanKind;
   }
+  const hasAgentIdentity = GenAIAgentIdentityAttributes.some((key) => attributes[key] != null);
   const maybeOperationName = attributes["operation.name"];
   if (typeof maybeOperationName === "string") {
     const maybeFunctionName = getVercelFunctionNameFromOperationName(maybeOperationName);
     if (maybeFunctionName != null) {
-      const hasAgentIdentity = GenAIAgentIdentityAttributes.some((key) => attributes[key] != null);
       const spanKind =
         VercelSDKFunctionNameToSpanKindMap.get(maybeFunctionName) ??
         (hasAgentIdentity ? undefined : EveOperationNameToSpanKindMap.get(maybeFunctionName));
@@ -75,6 +75,22 @@ const getOISpanKindFromAttributes = (
   }
 
   const maybeGenAIOperationName = attributes["gen_ai.operation.name"];
+
+  // eve 0.76+ sets operation.name and gen_ai.operation.name to "workflow" on its control-flow
+  // spans and keeps the span name (e.g. agent.step) under resource.name. Only that shape is
+  // matched here, so every other span classifies as it did before.
+  const maybeResourceName = attributes["resource.name"];
+  if (
+    typeof maybeResourceName === "string" &&
+    !hasAgentIdentity &&
+    maybeGenAIOperationName === "workflow"
+  ) {
+    const spanKind = EveOperationNameToSpanKindMap.get(maybeResourceName);
+    if (spanKind != null) {
+      return spanKind;
+    }
+  }
+
   if (typeof maybeGenAIOperationName === "string") {
     return GenAIOperationNameToSpanKindMap.get(maybeGenAIOperationName);
   }
@@ -1122,6 +1138,21 @@ const getTokenCountAttributes = (
   const completionCount = completionTokens ?? outputTokens;
   if (typeof completionCount === "number") {
     result[SemanticConventions.LLM_TOKEN_COUNT_COMPLETION] = completionCount;
+  }
+
+  const totalCount = attributes[VercelAISemanticConventions.TOKEN_COUNT_TOTAL];
+  if (typeof totalCount === "number") {
+    result[SemanticConventions.LLM_TOKEN_COUNT_TOTAL] = totalCount;
+  }
+
+  const reasoningCount = attributes[VercelAISemanticConventions.TOKEN_COUNT_REASONING];
+  if (typeof reasoningCount === "number") {
+    result[SemanticConventions.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING] = reasoningCount;
+  }
+
+  const cachedInputCount = attributes[VercelAISemanticConventions.TOKEN_COUNT_CACHED_INPUT];
+  if (typeof cachedInputCount === "number") {
+    result[SemanticConventions.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ] = cachedInputCount;
   }
 
   return Object.keys(result).length > 0 ? result : null;

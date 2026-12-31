@@ -1,6 +1,6 @@
 import json
 from datetime import datetime
-from typing import Any, Dict, Optional, Sequence, Union
+from typing import Any, Callable, Dict, Optional, Sequence, Union
 from unittest.mock import MagicMock
 
 import pytest
@@ -23,6 +23,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 from opentelemetry.util._importlib_metadata import entry_points
+from pydantic import BaseModel
 from typing_extensions import TypeGuard
 
 from openinference.instrumentation import OITracer, suppress_tracing, using_attributes
@@ -104,7 +105,7 @@ class TestInstrumentor:
 
     # Ensure we're using the common OITracer from common openinference-instrumentation pkg
     def test_oitracer(self, setup_haystack_instrumentation: Any) -> None:
-        assert isinstance(HaystackInstrumentor()._tracer, OITracer)
+        assert isinstance(HaystackInstrumentor()._tracer, OITracer)  # type: ignore[no-untyped-call,unused-ignore]
 
 
 @pytest.mark.vcr
@@ -181,6 +182,8 @@ async def test_async_pipeline_with_chat_prompt_builder_and_chat_generator_produc
     assert isinstance(completion_tokens := attributes.pop(LLM_TOKEN_COUNT_COMPLETION), int)
     assert isinstance(total_tokens := attributes.pop(LLM_TOKEN_COUNT_TOTAL), int)
     assert prompt_tokens + completion_tokens == total_tokens
+    assert attributes.pop(LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ) == 0
+    assert attributes.pop(LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING) == 0
     assert not attributes
 
     span = spans[2]
@@ -479,6 +482,7 @@ def test_tool_calling_llm_span_has_expected_attributes(
     )
     assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
     assert json.loads(tool_call_arguments) == {"location": "Berlin"}
+    assert LLM_INVOCATION_PARAMETERS not in attributes
     assert isinstance(prompt_tokens := attributes.pop(LLM_TOKEN_COUNT_PROMPT), int)
     assert isinstance(completion_tokens := attributes.pop(LLM_TOKEN_COUNT_COMPLETION), int)
     assert isinstance(total_tokens := attributes.pop(LLM_TOKEN_COUNT_TOTAL), int)
@@ -583,17 +587,20 @@ def test_async_pipeline_tool_calling_llm_span_has_expected_attributes(
     )
     assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
     assert json.loads(tool_call_arguments) == {"location": "Berlin, Germany"}
+    assert LLM_INVOCATION_PARAMETERS not in attributes
     assert isinstance(prompt_tokens := attributes.pop(LLM_TOKEN_COUNT_PROMPT), int)
     assert isinstance(completion_tokens := attributes.pop(LLM_TOKEN_COUNT_COMPLETION), int)
     assert isinstance(total_tokens := attributes.pop(LLM_TOKEN_COUNT_TOTAL), int)
     assert prompt_tokens + completion_tokens == total_tokens
+    assert attributes.pop(LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ) == 0
+    assert attributes.pop(LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING) == 0
     assert not attributes
 
 
 def test_instrument_and_uninstrument_methods_wrap_and_unwrap_expected_methods(
     tracer_provider: TracerProvider,
 ) -> None:
-    HaystackInstrumentor().instrument(tracer_provider=tracer_provider)
+    HaystackInstrumentor().instrument(tracer_provider=tracer_provider)  # type: ignore[no-untyped-call,unused-ignore]
 
     assert hasattr(Pipeline.run, "__wrapped__")
     assert hasattr(Pipeline._run_component, "__wrapped__")
@@ -602,7 +609,7 @@ def test_instrument_and_uninstrument_methods_wrap_and_unwrap_expected_methods(
     assert hasattr(AsyncPipeline.run_async_generator, "__wrapped__")
     assert hasattr(AsyncPipeline._run_component_async, "__wrapped__")
 
-    HaystackInstrumentor().uninstrument()
+    HaystackInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
 
     assert not hasattr(Pipeline.run, "__wrapped__")
     assert not hasattr(Pipeline._run_component, "__wrapped__")
@@ -740,6 +747,8 @@ async def test_async_pipeline_openai_chat_generator_llm_span_has_expected_attrib
     assert isinstance(completion_tokens := attributes.pop(LLM_TOKEN_COUNT_COMPLETION), int)
     assert isinstance(total_tokens := attributes.pop(LLM_TOKEN_COUNT_TOTAL), int)
     assert prompt_tokens + completion_tokens == total_tokens
+    assert attributes.pop(LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ) == 0
+    assert attributes.pop(LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING) == 0
     assert attributes.pop(INPUT_MIME_TYPE) == JSON
     assert isinstance(attributes.pop(INPUT_VALUE), str)
     assert attributes.pop(OUTPUT_MIME_TYPE) == JSON
@@ -750,6 +759,48 @@ async def test_async_pipeline_openai_chat_generator_llm_span_has_expected_attrib
     assert OpenInferenceLLMProviderValues.OPENAI.value in llm_provider
     assert isinstance(llm_system := attributes.pop(LLM_SYSTEM), str)
     assert OpenInferenceLLMSystemValues.OPENAI.value in llm_system
+    assert not attributes
+
+
+@pytest.mark.parametrize(
+    "cache_write_tokens",
+    [
+        pytest.param(None, id="cache-read"),
+        pytest.param(512, id="cache-write"),
+    ],
+)
+@pytest.mark.vcr
+def test_openai_chat_generator_llm_span_has_token_count_details(
+    cache_write_tokens: Optional[int],
+    openai_api_key: str,
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_haystack_instrumentation: Any,
+) -> None:
+    pipe = Pipeline()
+    pipe.add_component("llm", OpenAIChatGenerator(model="o4-mini"))
+    pipe.run({"llm": {"messages": [ChatMessage.from_user("Hi")]}})
+    span = next(
+        span for span in in_memory_span_exporter.get_finished_spans() if span.name.endswith(".run")
+    )
+    attributes = _span_attributes(span)
+    assert attributes.pop(OPENINFERENCE_SPAN_KIND) == LLM
+    assert attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_CONTENT}") == "Hi"
+    assert attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "user"
+    assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}") == "Hello"
+    assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
+    assert attributes.pop(LLM_TOKEN_COUNT_PROMPT) == 2006
+    assert attributes.pop(LLM_TOKEN_COUNT_COMPLETION) == 300
+    assert attributes.pop(LLM_TOKEN_COUNT_TOTAL) == 2306
+    assert attributes.pop(LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ) == 1920
+    assert attributes.pop(LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING) == 256
+    assert attributes.pop(LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE, None) == cache_write_tokens
+    assert attributes.pop(INPUT_MIME_TYPE) == JSON
+    assert isinstance(attributes.pop(INPUT_VALUE), str)
+    assert attributes.pop(OUTPUT_MIME_TYPE) == JSON
+    assert isinstance(attributes.pop(OUTPUT_VALUE), str)
+    assert attributes.pop(LLM_MODEL_NAME) == "o4-mini-2025-04-16"
+    assert attributes.pop(LLM_PROVIDER) == OpenInferenceLLMProviderValues.OPENAI.value
+    assert attributes.pop(LLM_SYSTEM) == OpenInferenceLLMSystemValues.OPENAI.value
     assert not attributes
 
 
@@ -1265,6 +1316,8 @@ async def test_agent_run_component_spans(
     assert isinstance(completion_tokens := attributes.pop(LLM_TOKEN_COUNT_COMPLETION), int)
     assert isinstance(total_tokens := attributes.pop(LLM_TOKEN_COUNT_TOTAL), int)
     assert prompt_tokens + completion_tokens == total_tokens
+    assert attributes.pop(LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ) == 0
+    assert attributes.pop(LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING) == 0
     assert not attributes
     if _HAS_DEDICATED_ASYNC_PIPELINE:
         tool_invoker_span = spans[1]
@@ -1304,6 +1357,8 @@ async def test_agent_run_component_spans(
     assert isinstance(completion_tokens := attributes.pop(LLM_TOKEN_COUNT_COMPLETION), int)
     assert isinstance(total_tokens := attributes.pop(LLM_TOKEN_COUNT_TOTAL), int)
     assert prompt_tokens + completion_tokens == total_tokens
+    assert attributes.pop(LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ) == 0
+    assert attributes.pop(LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING) == 0
     assert not attributes
     agent_run_span = spans[agent_index]  # root span
     assert agent_run_span.name == f"Agent.{run_method}"
@@ -1584,7 +1639,14 @@ LLM_PROMPT_TEMPLATE = SpanAttributes.LLM_PROMPT_TEMPLATE
 LLM_PROMPT_TEMPLATE_VARIABLES = SpanAttributes.LLM_PROMPT_TEMPLATE_VARIABLES
 LLM_PROMPT_TEMPLATE_VERSION = SpanAttributes.LLM_PROMPT_TEMPLATE_VERSION
 LLM_TOKEN_COUNT_COMPLETION = SpanAttributes.LLM_TOKEN_COUNT_COMPLETION
+LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING = (
+    SpanAttributes.LLM_TOKEN_COUNT_COMPLETION_DETAILS_REASONING
+)
 LLM_TOKEN_COUNT_PROMPT = SpanAttributes.LLM_TOKEN_COUNT_PROMPT
+LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ = SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ
+LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE = (
+    SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE
+)
 LLM_TOKEN_COUNT_TOTAL = SpanAttributes.LLM_TOKEN_COUNT_TOTAL
 MESSAGE_CONTENT = MessageAttributes.MESSAGE_CONTENT
 MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON = MessageAttributes.MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON
@@ -1618,8 +1680,15 @@ from haystack.dataclasses import ToolCall  # noqa: E402
 
 @component
 class FakeChatGenerator:
+    def __init__(self, generation_kwargs: Optional[Dict[str, Any]] = None) -> None:
+        self.generation_kwargs = generation_kwargs
+
     @component.output_types(replies=List[ChatMessage])
-    def run(self, messages: List[ChatMessage]) -> Dict[str, Any]:
+    def run(
+        self,
+        messages: List[ChatMessage],
+        generation_kwargs: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         # A reply that pairs text with a tool call, and one whose meta carries no
         # finish_reason (haystack's own streaming conversion leaves it None when no
         # chunk reports one).
@@ -1650,11 +1719,17 @@ def test_output_messages_keep_content_without_finish_reason(
     setup_haystack_instrumentation: Any,
 ) -> None:
     pipe = Pipeline()
-    pipe.add_component("chat_llm", FakeChatGenerator())
+    pipe.add_component(
+        "chat_llm",
+        FakeChatGenerator(generation_kwargs={"temperature": 0.9, "top_p": 0.5, "max_tokens": 1}),
+    )
     pipe.add_component("text_llm", FakeTextGenerator())
     pipe.run(
         {
-            "chat_llm": {"messages": [ChatMessage.from_user("hi")]},
+            "chat_llm": {
+                "messages": [ChatMessage.from_user("hi")],
+                "generation_kwargs": {"temperature": 0.0, "max_tokens": 50},
+            },
             "text_llm": {"prompt": "hi"},
         }
     )
@@ -1669,6 +1744,9 @@ def test_output_messages_keep_content_without_finish_reason(
     assert isinstance(chat_attributes.pop(OUTPUT_VALUE), str)
     assert chat_attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_CONTENT}") == "hi"
     assert chat_attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "user"
+    assert chat_attributes.pop(LLM_INVOCATION_PARAMETERS) == (
+        '{"temperature": 0.0, "top_p": 0.5, "max_tokens": 50}'
+    )
     assert (
         chat_attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}")
         == "Let me check that for you."
@@ -1704,3 +1782,64 @@ def test_output_messages_keep_content_without_finish_reason(
     assert text_attributes.pop(f"{LLM_OUTPUT_MESSAGES}.1.{MESSAGE_CONTENT}") == "answer two"
     assert text_attributes.pop(f"{LLM_OUTPUT_MESSAGES}.1.{MESSAGE_ROLE}") == "assistant"
     assert not text_attributes
+
+
+@component
+class FakeChatGeneratorWithoutDefaults:
+    # No generation_kwargs attribute: only per-run kwargs reach the span.
+    @component.output_types(replies=List[ChatMessage])
+    def run(
+        self,
+        messages: List[ChatMessage],
+        generation_kwargs: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        return {"replies": [ChatMessage.from_assistant("ok", meta={"model": "fake-model"})]}
+
+
+class City(BaseModel):
+    name: str
+
+
+class CityWithCallable(BaseModel):
+    # pydantic cannot build a JSON schema for a Callable field.
+    name: str
+    formatter: Callable[[str], str]
+
+
+@pytest.mark.parametrize(
+    "generation_kwargs, expected",
+    [
+        pytest.param(
+            {"temperature": 0.0, "response_format": City, "tools": [{"type": "function"}]},
+            {"temperature": 0.0, "response_format": City.model_json_schema()},
+            id="pydantic-response-format-and-tools",
+        ),
+        pytest.param(
+            {"response_format": CityWithCallable},
+            {"response_format": "CityWithCallable"},
+            id="response-format-without-json-schema",
+        ),
+    ],
+)
+def test_llm_invocation_parameters_from_run_kwargs_only(
+    tracer_provider: TracerProvider,
+    in_memory_span_exporter: InMemorySpanExporter,
+    setup_haystack_instrumentation: Any,
+    generation_kwargs: Dict[str, Any],
+    expected: Dict[str, Any],
+) -> None:
+    pipe = Pipeline()
+    pipe.add_component("chat_llm", FakeChatGeneratorWithoutDefaults())
+    pipe.run(
+        {
+            "chat_llm": {
+                "messages": [ChatMessage.from_user("hi")],
+                "generation_kwargs": generation_kwargs,
+            }
+        }
+    )
+
+    spans = {span.name: span for span in in_memory_span_exporter.get_finished_spans()}
+    attributes = dict(spans["FakeChatGeneratorWithoutDefaults.run"].attributes or {})
+    assert isinstance(invocation_parameters := attributes.get(LLM_INVOCATION_PARAMETERS), str)
+    assert json.loads(invocation_parameters) == expected

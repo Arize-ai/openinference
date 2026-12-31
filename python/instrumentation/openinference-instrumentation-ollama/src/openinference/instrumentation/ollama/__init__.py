@@ -20,7 +20,7 @@ from importlib import import_module
 from typing import Any, Collection
 
 from opentelemetry import trace as trace_api
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
+from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from wrapt import wrap_function_wrapper
 
 from openinference.instrumentation import OITracer, TraceConfig
@@ -32,7 +32,7 @@ logger.addHandler(logging.NullHandler())
 _instruments = ("ollama >= 0.4.0",)
 
 
-class OllamaInstrumentor(BaseInstrumentor):  # type: ignore[misc]
+class OllamaInstrumentor(BaseInstrumentor):
     """An instrumentor for the Ollama Python client.
 
     ``instrument()`` accepts two optional keyword arguments: ``tracer_provider``

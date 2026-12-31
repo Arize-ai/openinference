@@ -1,4 +1,6 @@
+import inspect
 import logging
+from types import TracebackType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -7,6 +9,7 @@ from typing import (
     Optional,
     Protocol,
     Tuple,
+    Type,
     Union,
 )
 
@@ -14,6 +17,7 @@ from opentelemetry import trace as trace_api
 from opentelemetry.util.types import AttributeValue
 from wrapt import ObjectProxy  # type: ignore[attr-defined]
 
+from openinference.instrumentation.openai._response_accumulator import _ResponsesAccumulator
 from openinference.instrumentation.openai._utils import _finish_tracing
 from openinference.instrumentation.openai._with_span import _WithSpan
 
@@ -66,10 +70,10 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
             self.__wrapped__.__next__()
         try:
             chunk: Any = self.__wrapped__.__next__()
-        except Exception as exception:
+        except BaseException as exception:
             if not self._self_is_finished:
                 if isinstance(exception, StopIteration):
-                    status = trace_api.Status(status_code=trace_api.StatusCode.OK)
+                    status = self._get_status_at_end()
                 else:
                     status = trace_api.Status(
                         status_code=trace_api.StatusCode.ERROR,
@@ -93,10 +97,10 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
             self.__wrapped__.__anext__()
         try:
             chunk: Any = await self.__wrapped__.__anext__()
-        except Exception as exception:
+        except BaseException as exception:
             if not self._self_is_finished:
                 if isinstance(exception, StopAsyncIteration):
-                    status = trace_api.Status(status_code=trace_api.StatusCode.OK)
+                    status = self._get_status_at_end()
                 else:
                     status = trace_api.Status(
                         status_code=trace_api.StatusCode.ERROR,
@@ -123,8 +127,18 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
             return self
         return obj
 
-    def __exit__(self, *args: Any, **kwargs: Any) -> None:
-        self.__wrapped__.__exit__(*args, **kwargs)
+    def __exit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc_val: Optional[BaseException],
+        exc_tb: Optional[TracebackType],
+    ) -> None:
+        try:
+            self.__wrapped__.__exit__(exc_type, exc_val, exc_tb)
+        except BaseException as exception:
+            self._finish_tracing_with_error(exception)
+            raise
+        self._finish_tracing_on_exit(exc_val)
 
     async def __aenter__(self) -> Any:
         obj = await self.__wrapped__.__aenter__()
@@ -132,8 +146,69 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
             return self
         return obj
 
-    async def __aexit__(self, *args: Any, **kwargs: Any) -> None:
-        await self.__wrapped__.__aexit__(*args, **kwargs)
+    async def __aexit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc_val: Optional[BaseException],
+        exc_tb: Optional[TracebackType],
+    ) -> None:
+        try:
+            await self.__wrapped__.__aexit__(exc_type, exc_val, exc_tb)
+        except BaseException as exception:
+            self._finish_tracing_with_error(exception)
+            raise
+        self._finish_tracing_on_exit(exc_val)
+
+    def close(self) -> Any:
+        is_awaitable = False
+        try:
+            close = getattr(self.__wrapped__, "close", None)
+            result = close() if callable(close) else None
+            is_awaitable = inspect.isawaitable(result)
+        except BaseException as exception:
+            self._finish_tracing_with_error(exception)
+            raise
+        finally:
+            if not is_awaitable:
+                self._finish_tracing(status=self._get_reported_status())
+        # `Stream.close` is synchronous while `AsyncStream.close` is a coroutine, so an
+        # awaited close finishes the span once the wrapped close has run.
+        if is_awaitable:
+            return self._close_and_finish(result)
+        return result
+
+    async def aclose(self) -> None:
+        try:
+            # Older releases of the SDK have no `AsyncStream.aclose`, only `close`.
+            close = getattr(self.__wrapped__, "aclose", None)
+            if not callable(close):
+                close = getattr(self.__wrapped__, "close", None)
+            if callable(close):
+                result = close()
+                if inspect.isawaitable(result):
+                    await result
+        except BaseException as exception:
+            self._finish_tracing_with_error(exception)
+            raise
+        finally:
+            self._finish_tracing(status=self._get_reported_status())
+
+    async def _close_and_finish(self, awaitable: Any) -> None:
+        try:
+            await awaitable
+        except BaseException as exception:
+            self._finish_tracing_with_error(exception)
+            raise
+        finally:
+            self._finish_tracing(status=self._get_reported_status())
+
+    def __del__(self) -> None:
+        # Abandoned without any explicit teardown, possibly never iterated: the span must
+        # still be ended, otherwise the call is missing from the trace entirely.
+        try:
+            self._finish_tracing(status=self._get_reported_status())
+        except BaseException:
+            pass
 
     def _process_chunk(self, chunk: Any) -> None:
         if not self._self_iteration_count:
@@ -148,6 +223,20 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
             except Exception:
                 logger.exception("Failed to accumulate response")
 
+    def _get_status_at_end(self) -> Optional[trace_api.Status]:
+        # A Responses API stream can report that the response failed and still end normally, and
+        # one that ends without saying how the response ended may have been cut short.
+        if isinstance(self._self_response_accumulator, _ResponsesAccumulator):
+            return self._self_response_accumulator.get_status()
+        return trace_api.Status(status_code=trace_api.StatusCode.OK)
+
+    def _get_reported_status(self) -> Optional[trace_api.Status]:
+        # A stream left before its end has no status, unless a Responses API stream already said
+        # how the response ended: a failure it reported is still an error.
+        if isinstance(self._self_response_accumulator, _ResponsesAccumulator):
+            return self._self_response_accumulator.get_status()
+        return None
+
     def _finish_tracing(
         self,
         status: Optional[trace_api.Status] = None,
@@ -158,6 +247,29 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
             has_attributes=self,
         )
         self._self_is_finished = True
+
+    def _finish_tracing_on_exit(self, exception: Optional[BaseException]) -> None:
+        # Leaving the context manager without exhausting the stream ends the HTTP response
+        # but never raises StopIteration, so finish the span here. The status stays UNSET to
+        # distinguish a truncated stream from a completed one, the same way the ollama
+        # instrumentor reports an abandoned stream, unless the stream already said how the
+        # response ended.
+        # GeneratorExit: a generator holding the context was closed, which leaves the stream
+        # early in the same way.
+        if exception is None or isinstance(exception, GeneratorExit):
+            self._finish_tracing(status=self._get_reported_status())
+        else:
+            self._finish_tracing_with_error(exception)
+
+    def _finish_tracing_with_error(self, exception: BaseException) -> None:
+        # A stream that fails or is cancelled is an error, unlike one that is just left early.
+        self._self_with_span.record_exception(exception)
+        self._finish_tracing(
+            status=trace_api.Status(
+                status_code=trace_api.StatusCode.ERROR,
+                description=f"{type(exception).__name__}: {exception}",
+            )
+        )
 
     def get_attributes(self) -> Iterator[Tuple[str, AttributeValue]]:
         if self._self_response_accumulator is not None:

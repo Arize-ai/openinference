@@ -2,13 +2,15 @@ import base64
 import logging
 import struct
 import warnings
-from typing import Any, Iterable, Iterator, List, Mapping, Sequence, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, Sequence, Tuple
 
 from opentelemetry.util.types import AttributeValue
 
 from openinference.instrumentation import get_reranker_attributes, safe_json_dumps
 from openinference.instrumentation.cohere._request_attributes_extractor import (
     _as_reranker_documents,
+    _embed_texts,
+    _embedding_text_key,
     _replayable_sequence,
 )
 from openinference.semconv.trace import (
@@ -51,19 +53,37 @@ class _ResponseAttributesExtractor:
         if (finish_reason := getattr(response, "finish_reason", None)) is not None:
             yield SpanAttributes.LLM_FINISH_REASON, finish_reason
 
-    def get_extra_attributes_from_embed_response(
+    def get_attributes_from_embed_response(
         self,
         response: Any,
     ) -> Iterator[Tuple[str, AttributeValue]]:
+        yield from self.get_attributes(response)
         if meta := _get_attribute(response, "meta"):
             yield from self._get_attributes_from_usage(meta)
-        embeddings = _get_attribute(response, "embeddings")
-        for index, vector in enumerate(_embedding_vectors(embeddings)):
-            yield (
-                f"{SpanAttributes.EMBEDDING_EMBEDDINGS}.{index}."
-                f"{EmbeddingAttributes.EMBEDDING_VECTOR}",
-                vector,
-            )
+
+    def get_extra_attribute_groups_from_embed_response(
+        self,
+        response: Any,
+        request_parameters: Mapping[str, Any],
+    ) -> Iterator[Dict[str, AttributeValue]]:
+        """Yield each input's text and vector together, in input order.
+
+        Each pair is one group, so a span that runs out of room keeps or leaves out
+        a text and its vector together, rather than texts without their vectors.
+        """
+        texts = dict(_embed_texts(request_parameters))
+        vectors = list(_embedding_vectors(_get_attribute(response, "embeddings")))
+        for index in range(max(len(vectors), max(texts, default=-1) + 1)):
+            group: Dict[str, AttributeValue] = {}
+            if (text := texts.get(index)) is not None:
+                group[_embedding_text_key(index)] = text
+            if index < len(vectors):
+                group[
+                    f"{SpanAttributes.EMBEDDING_EMBEDDINGS}.{index}."
+                    f"{EmbeddingAttributes.EMBEDDING_VECTOR}"
+                ] = vectors[index]
+            if group:
+                yield group
 
     def get_extra_attributes_from_rerank_response(
         self,
@@ -133,8 +153,9 @@ class _ResponseAttributesExtractor:
         self,
         usage: Any,
     ) -> Iterator[Tuple[str, AttributeValue]]:
-        # Cohere nests token counts under ``usage.tokens``.
-        tokens = getattr(usage, "tokens", None)
+        # Cohere nests token counts under ``usage.tokens``. Embed responses carry no
+        # ``meta.tokens`` and report the count only under ``meta.billed_units``.
+        tokens = getattr(usage, "tokens", None) or getattr(usage, "billed_units", None)
         if tokens is None:
             return
         prompt_tokens = getattr(tokens, "input_tokens", None)
@@ -148,6 +169,9 @@ class _ResponseAttributesExtractor:
                 SpanAttributes.LLM_TOKEN_COUNT_TOTAL,
                 int(prompt_tokens or 0) + int(completion_tokens or 0),
             )
+        # Prompt tokens served from Cohere's inference cache (a float in the SDK).
+        if (cached_tokens := getattr(usage, "cached_tokens", None)) is not None:
+            yield SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ, int(cached_tokens)
 
 
 def _content_text(content: Any) -> str:

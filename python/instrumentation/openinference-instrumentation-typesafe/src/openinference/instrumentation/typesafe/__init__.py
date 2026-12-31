@@ -3,7 +3,9 @@ from importlib import import_module
 from typing import Any, Collection
 
 from opentelemetry import trace as trace_api
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
+from opentelemetry.instrumentation.instrumentor import (  # type: ignore[import-untyped,unused-ignore]
+    BaseInstrumentor,
+)
 from wrapt import wrap_function_wrapper
 
 from openinference.instrumentation import OITracer, TraceConfig
@@ -22,7 +24,7 @@ _MODULE = "typesafe_sdk"
 __all__ = ("TypeSafeAIInstrumentor",)
 
 
-class TypeSafeAIInstrumentor(BaseInstrumentor):  # type: ignore[misc]
+class TypeSafeAIInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-ignore]
     """Traces the TypeSafe AI Python SDK (``typesafe-sdk``) as OpenInference DECISION spans.
 
     Wraps ``TypeSafeClient.system_one`` and ``AsyncTypeSafeClient.system_one``.

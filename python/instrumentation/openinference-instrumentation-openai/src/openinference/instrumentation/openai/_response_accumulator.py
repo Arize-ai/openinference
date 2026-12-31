@@ -15,14 +15,21 @@ from typing import (
     Protocol,
     Tuple,
     Type,
+    Union,
 )
 
+from opentelemetry import trace as trace_api
 from opentelemetry.util.types import AttributeValue
 
 from openinference.instrumentation import safe_json_dumps
 from openinference.instrumentation.openai._image_utils import image_b64_to_data_url
+from openinference.instrumentation.openai._response_attributes_extractor import (
+    _get_attributes_from_image_usage,
+)
 from openinference.instrumentation.openai._utils import (
     _as_output_attributes,
+    _get_error_status,
+    _get_failed_response_status,
     _io_value_and_type,
     _ValueAndType,
 )
@@ -37,6 +44,8 @@ if TYPE_CHECKING:
     from openai.types.chat import ChatCompletion, ChatCompletionChunk
     from openai.types.responses.response import Response
     from openai.types.responses.response_completed_event import ResponseCompletedEvent
+    from openai.types.responses.response_failed_event import ResponseFailedEvent
+    from openai.types.responses.response_incomplete_event import ResponseIncompleteEvent
 
 __all__ = (
     "_CompletionAccumulator",
@@ -54,6 +63,11 @@ class _CanGetAttributesFromResponse(Protocol):
     ) -> Iterator[Tuple[str, AttributeValue]]: ...
 
 
+_TERMINAL_EVENT_NAMES = frozenset(
+    ("ResponseCompletedEvent", "ResponseIncompleteEvent", "ResponseFailedEvent")
+)
+
+
 class _ResponsesAccumulator:
     __slots__ = (
         "_is_null",
@@ -62,6 +76,7 @@ class _ResponsesAccumulator:
         "_request_parameters",
         "_response_attributes_extractor",
         "_chat_completion_type",
+        "_status",
     )
 
     def __init__(
@@ -73,15 +88,34 @@ class _ResponsesAccumulator:
         self._chat_completion_type = chat_completion_type
         self._request_parameters = request_parameters
         self._response_attributes_extractor = response_attributes_extractor
+        self._status: Optional[trace_api.Status] = None
         self._is_null = True
         self._cached_result: Optional[Dict[str, Any]] = None
-        self._values: Optional["ResponseCompletedEvent"] = None
+        self._values: Optional[
+            Union["ResponseCompletedEvent", "ResponseIncompleteEvent", "ResponseFailedEvent"]
+        ] = None
 
     def process_chunk(self, chunk: Any) -> None:
-        if type(chunk).__name__ == "ResponseCompletedEvent":
+        # A stream can end on any of these terminal events; the incomplete (e.g. max output
+        # tokens, content filter) and failed ones still carry the partial output and usage.
+        if type(chunk).__name__ in _TERMINAL_EVENT_NAMES:
             self._is_null = False
             self._cached_result = None
             self._values = chunk
+        # The stream says how the response ended with an event. A failure is reported that way
+        # too, and the stream then ends without an exception.
+        event_type = getattr(chunk, "type", None)
+        if event_type in ("response.completed", "response.incomplete"):
+            self._status = trace_api.Status(status_code=trace_api.StatusCode.OK)
+        elif event_type == "response.failed":
+            self._status = _get_failed_response_status(getattr(chunk, "response", None))
+        elif event_type == "error":
+            self._status = _get_error_status(chunk)
+
+    def get_status(self) -> Optional[trace_api.Status]:
+        """How the stream said the response ended: an error status if it reported a failure, OK if
+        the response completed or is incomplete, and None until the stream says either."""
+        return self._status
 
     def _result(self) -> Any:
         if self._is_null:
@@ -126,6 +160,7 @@ class _ImagesAccumulator:
     def get_extra_attributes(self) -> Iterator[Tuple[str, AttributeValue]]:
         if self._completed_event is None:
             return
+        yield from _get_attributes_from_image_usage(getattr(self._completed_event, "usage", None))
         if b64_json := getattr(self._completed_event, "b64_json", None):
             yield (
                 f"{SpanAttributes.OUTPUT_IMAGES}.0.{ImageAttributes.IMAGE_URL}",
@@ -162,6 +197,12 @@ class _ChatCompletionAccumulator:
                 lambda: _ValuesAccumulator(
                     message=_ValuesAccumulator(
                         content=_StringAccumulator(),
+                        # streamed across chunks like content: `refusal` is a first-party
+                        # delta field, `reasoning_content` (DeepSeek, Qwen3) and `reasoning`
+                        # (current vLLM) come from OpenAI-compatible servers
+                        refusal=_StringAccumulator(),
+                        reasoning_content=_StringAccumulator(),
+                        reasoning=_StringAccumulator(),
                         function_call=_ValuesAccumulator(arguments=_StringAccumulator()),
                         tool_calls=_IndexedAccumulator(
                             lambda: _ValuesAccumulator(

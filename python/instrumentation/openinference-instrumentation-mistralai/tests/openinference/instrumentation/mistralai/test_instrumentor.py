@@ -16,9 +16,21 @@ import respx
 from httpx import Response
 from mistralai.client import Mistral
 from mistralai.client.models import (
+    AssistantMessage,
     ChatCompletionChoice,
     ChatCompletionResponse,
     CompletionEvent,
+    Function,
+    FunctionCall,
+    FunctionName,
+    ResponseFormat,
+    SystemMessage,
+    TextChunk,
+    Tool,
+    ToolCall,
+    ToolChoice,
+    ToolMessage,
+    UserMessage,
 )
 from opentelemetry import trace as trace_api
 from opentelemetry.sdk import trace as trace_sdk
@@ -38,6 +50,7 @@ from openinference.semconv.trace import (
     OpenInferenceMimeTypeValues,
     OpenInferenceSpanKindValues,
     SpanAttributes,
+    ToolAttributes,
     ToolCallAttributes,
 )
 
@@ -76,7 +89,7 @@ def remove_all_vcr_response_headers(response: Dict[str, Any]) -> Dict[str, Any]:
 
 class TestInstrumentor:
     def test_entrypoint_for_opentelemetry_instrument(self) -> None:
-        (instrumentor_entrypoint,) = entry_points(
+        (instrumentor_entrypoint,) = entry_points(  # type: ignore[no-untyped-call,unused-ignore]
             group="opentelemetry_instrumentor", name="mistralai"
         )
         instrumentor = instrumentor_entrypoint.load()()
@@ -253,10 +266,11 @@ def test_synchronous_chat_completions_with_tool_call_response_emits_expected_spa
                             "content": "",
                             "tool_calls": [
                                 {
+                                    "id": "call_weather",
                                     "function": {
                                         "name": "get_weather",
                                         "arguments": '{"city": "San Francisco"}',
-                                    }
+                                    },
                                 }
                             ],
                         },
@@ -269,25 +283,25 @@ def test_synchronous_chat_completions_with_tool_call_response_emits_expected_spa
         )
     )
 
-    def mistral_chat() -> ChatCompletionResponse:
-        tool = {
-            "type": "function",
-            "function": {
-                "name": "get_weather",
-                "description": "finds the weather for a given city",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "city": {
-                            "type": "string",
-                            "description": "The city to find the weather for, e.g. 'London'",
-                        }
-                    },
-                    "required": ["city"],
+    tool = {
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "description": "finds the weather for a given city",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "city": {
+                        "type": "string",
+                        "description": "The city to find the weather for, e.g. 'London'",
+                    }
                 },
+                "required": ["city"],
             },
-        }
+        },
+    }
 
+    def mistral_chat() -> ChatCompletionResponse:
         return mistral_sync_client.chat.complete(
             model="mistral-large-latest",
             tool_choice="any",
@@ -348,6 +362,9 @@ def test_synchronous_chat_completions_with_tool_call_response_emits_expected_spa
         invocation_parameters[key] == explicit_invocation_parameters[key]
         for key in explicit_invocation_parameters
     )
+    assert "tools" not in invocation_parameters
+    assert isinstance(tool_schema := attributes.pop(f"{LLM_TOOLS}.0.{TOOL_JSON_SCHEMA}"), str)
+    assert json.loads(tool_schema) == tool
 
     assert attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "user"
     assert (
@@ -357,6 +374,10 @@ def test_synchronous_chat_completions_with_tool_call_response_emits_expected_spa
 
     output_message_role = attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}")
     assert output_message_role == "assistant"
+    assert (
+        attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_TOOL_CALLS}.0.{TOOL_CALL_ID}")
+        == "call_weather"
+    )
     assert (
         attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_TOOL_CALLS}.0.{TOOL_CALL_FUNCTION_NAME}")
         == "get_weather"
@@ -1194,11 +1215,13 @@ def test_synchronous_streaming_chat_completions_with_tool_call_response_emits_ex
     else:
         response_stream = mistral_chat()
 
+    tool_call_ids: List[Optional[str]] = []
     for chunk in response_stream:
         delta = chunk.data.choices[0].delta
         assert not delta.content
         if tool_calls := delta.tool_calls:
             tool_call = tool_calls[0]
+            tool_call_ids.append(tool_call.id)
             assert tool_call.function.name == "get_weather"
             assert tool_call.function.arguments == '{"city": "San Francisco"}'
 
@@ -1228,6 +1251,9 @@ def test_synchronous_streaming_chat_completions_with_tool_call_response_emits_ex
         invocation_parameters[key] == explicit_invocation_parameters[key]
         for key in explicit_invocation_parameters
     )
+    assert "tools" not in invocation_parameters
+    assert isinstance(tool_schema := attributes.pop(f"{LLM_TOOLS}.0.{TOOL_JSON_SCHEMA}"), str)
+    assert json.loads(tool_schema) == tool
 
     assert attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "user"
     assert (
@@ -1237,6 +1263,13 @@ def test_synchronous_streaming_chat_completions_with_tool_call_response_emits_ex
 
     output_message_role = attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}")
     assert output_message_role == "assistant"
+    assert isinstance(
+        tool_call_id := attributes.pop(
+            f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_TOOL_CALLS}.0.{TOOL_CALL_ID}"
+        ),
+        str,
+    )
+    assert tool_call_id == tool_call_ids[0]
     assert (
         attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_TOOL_CALLS}.0.{TOOL_CALL_FUNCTION_NAME}")
         == "get_weather"
@@ -1467,6 +1500,358 @@ def test_finish_reason_values(
     assert attributes.get(LLM_FINISH_REASON) == finish_reason
 
 
+def test_messages_passed_as_sdk_models_are_recorded(
+    mistral_sync_client: Mistral,
+    in_memory_span_exporter: InMemorySpanExporter,
+    respx_mock: Any,
+) -> None:
+    respx.post("https://api.mistral.ai/v1/chat/completions").mock(
+        return_value=Response(
+            200,
+            json={
+                "id": "test_id",
+                "object": "chat.completion",
+                "created": 1711044439,
+                "model": "mistral-large-latest",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "It is sunny in Paris."},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 5, "total_tokens": 10, "completion_tokens": 5},
+            },
+        )
+    )
+
+    mistral_sync_client.chat.complete(
+        model="mistral-large-latest",
+        messages=[
+            SystemMessage(content="You are a weather assistant."),
+            UserMessage(content="What is the weather in Paris?"),
+            AssistantMessage(
+                content="",
+                tool_calls=[
+                    ToolCall(
+                        id="call_1",
+                        function=FunctionCall(name="get_weather", arguments='{"city": "Paris"}'),
+                    )
+                ],
+            ),
+            ToolMessage(content="sunny", tool_call_id="call_1", name="get_weather"),
+        ],
+    )
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(cast(Mapping[str, AttributeValue], spans[0].attributes))
+    assert attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "system"
+    assert (
+        attributes.pop(f"{LLM_INPUT_MESSAGES}.0.{MESSAGE_CONTENT}")
+        == "You are a weather assistant."
+    )
+    assert attributes.pop(f"{LLM_INPUT_MESSAGES}.1.{MESSAGE_ROLE}") == "user"
+    assert (
+        attributes.pop(f"{LLM_INPUT_MESSAGES}.1.{MESSAGE_CONTENT}")
+        == "What is the weather in Paris?"
+    )
+    assert attributes.pop(f"{LLM_INPUT_MESSAGES}.2.{MESSAGE_ROLE}") == "assistant"
+    assert (
+        attributes.pop(f"{LLM_INPUT_MESSAGES}.2.{MESSAGE_TOOL_CALLS}.0.{TOOL_CALL_ID}") == "call_1"
+    )
+    assert (
+        attributes.pop(f"{LLM_INPUT_MESSAGES}.2.{MESSAGE_TOOL_CALLS}.0.{TOOL_CALL_FUNCTION_NAME}")
+        == "get_weather"
+    )
+    assert (
+        attributes.pop(
+            f"{LLM_INPUT_MESSAGES}.2.{MESSAGE_TOOL_CALLS}.0.{TOOL_CALL_FUNCTION_ARGUMENTS_JSON}"
+        )
+        == '{"city": "Paris"}'
+    )
+    assert attributes.pop(f"{LLM_INPUT_MESSAGES}.3.{MESSAGE_ROLE}") == "tool"
+    assert attributes.pop(f"{LLM_INPUT_MESSAGES}.3.{MESSAGE_CONTENT}") == "sunny"
+    assert attributes.pop(f"{LLM_INPUT_MESSAGES}.3.{MESSAGE_NAME}") == "get_weather"
+    assert attributes.pop(f"{LLM_INPUT_MESSAGES}.3.{MESSAGE_TOOL_CALL_ID}") == "call_1"
+    input_messages = json.loads(cast(str, attributes.pop(INPUT_VALUE)))["messages"]
+    assert len(input_messages) == 4
+    assert input_messages[0] == {"content": "You are a weather assistant.", "role": "system"}
+    assert input_messages[1] == {"content": "What is the weather in Paris?", "role": "user"}
+    assert input_messages[2]["role"] == "assistant"
+    assert input_messages[2]["content"] == ""
+    assert [
+        (tool_call["id"], tool_call["function"]) for tool_call in input_messages[2]["tool_calls"]
+    ] == [("call_1", {"name": "get_weather", "arguments": '{"city": "Paris"}'})]
+    assert input_messages[3] == {
+        "content": "sunny",
+        "role": "tool",
+        "tool_call_id": "call_1",
+        "name": "get_weather",
+    }
+    assert (
+        OpenInferenceMimeTypeValues(attributes.pop(INPUT_MIME_TYPE))
+        == OpenInferenceMimeTypeValues.JSON
+    )
+    invocation_parameters = json.loads(cast(str, attributes.pop(LLM_INVOCATION_PARAMETERS)))
+    assert invocation_parameters["model"] == "mistral-large-latest"
+    assert invocation_parameters["stream"] is False
+    assert "messages" not in invocation_parameters
+    assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_ROLE}") == "assistant"
+    assert attributes.pop(f"{LLM_OUTPUT_MESSAGES}.0.{MESSAGE_CONTENT}") == "It is sunny in Paris."
+    assert isinstance(attributes.pop(OUTPUT_VALUE), str)
+    assert (
+        OpenInferenceMimeTypeValues(attributes.pop(OUTPUT_MIME_TYPE))
+        == OpenInferenceMimeTypeValues.JSON
+    )
+    assert attributes.pop(LLM_TOKEN_COUNT_PROMPT) == 5
+    assert attributes.pop(LLM_TOKEN_COUNT_COMPLETION) == 5
+    assert attributes.pop(LLM_TOKEN_COUNT_TOTAL) == 10
+    assert attributes.pop(LLM_MODEL_NAME) == "mistral-large-latest"
+    assert attributes.pop(LLM_FINISH_REASON) == "stop"
+    assert attributes.pop(LLM_PROVIDER) == OpenInferenceLLMProviderValues.MISTRALAI.value
+    assert attributes.pop(LLM_SYSTEM) == OpenInferenceLLMSystemValues.MISTRALAI.value
+    assert attributes.pop(OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.LLM.value
+    assert attributes == {}  # test should account for all span attributes
+
+
+_CHAT_COMPLETION_RESPONSE = {
+    "id": "test_id",
+    "object": "chat.completion",
+    "created": 1711044439,
+    "model": "mistral-large-latest",
+    "choices": [
+        {
+            "index": 0,
+            "message": {"role": "assistant", "content": "It is sunny in Paris."},
+            "finish_reason": "stop",
+        }
+    ],
+    "usage": {"prompt_tokens": 5, "total_tokens": 10, "completion_tokens": 5},
+}
+_TOOL_CALL = ToolCall(
+    id="call_1",
+    type="function",
+    index=0,
+    function=FunctionCall(name="get_weather", arguments='{"city": "Paris"}'),
+)
+
+
+@pytest.mark.parametrize(
+    "messages, expected_input_message_attributes, expected_input_messages",
+    [
+        pytest.param(
+            (SystemMessage(content="be brief"), UserMessage(content="hi")),
+            {
+                f"0.{MessageAttributes.MESSAGE_ROLE}": "system",
+                f"0.{MessageAttributes.MESSAGE_CONTENT}": "be brief",
+                f"1.{MessageAttributes.MESSAGE_ROLE}": "user",
+                f"1.{MessageAttributes.MESSAGE_CONTENT}": "hi",
+            },
+            [{"content": "be brief", "role": "system"}, {"content": "hi", "role": "user"}],
+            id="tuple_of_models",
+        ),
+        pytest.param(
+            [{"role": "assistant", "content": "", "tool_calls": [_TOOL_CALL]}],
+            {
+                f"0.{MessageAttributes.MESSAGE_ROLE}": "assistant",
+                (
+                    f"0.{MessageAttributes.MESSAGE_TOOL_CALLS}.0.{ToolCallAttributes.TOOL_CALL_ID}"
+                ): "call_1",
+                (
+                    f"0.{MessageAttributes.MESSAGE_TOOL_CALLS}.0."
+                    f"{ToolCallAttributes.TOOL_CALL_FUNCTION_NAME}"
+                ): "get_weather",
+                (
+                    f"0.{MessageAttributes.MESSAGE_TOOL_CALLS}.0."
+                    f"{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}"
+                ): '{"city": "Paris"}',
+            },
+            [
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'},
+                            "id": "call_1",
+                            "type": "function",
+                            "index": 0,
+                        }
+                    ],
+                }
+            ],
+            id="dict_message_with_model_tool_call",
+        ),
+        pytest.param(
+            [{"role": "user", "content": [TextChunk(text="hi")]}],
+            {
+                f"0.{MessageAttributes.MESSAGE_ROLE}": "user",
+                f"0.{MessageAttributes.MESSAGE_CONTENT}": '[{"text": "hi", "type": "text"}]',
+            },
+            [{"role": "user", "content": [{"text": "hi", "type": "text"}]}],
+            id="dict_message_with_model_chunks",
+        ),
+    ],
+)
+def test_sdk_models_nested_in_messages_are_recorded(
+    messages: Any,
+    expected_input_message_attributes: Dict[str, AttributeValue],
+    expected_input_messages: List[Dict[str, Any]],
+    mistral_sync_client: Mistral,
+    in_memory_span_exporter: InMemorySpanExporter,
+    respx_mock: Any,
+) -> None:
+    respx.post("https://api.mistral.ai/v1/chat/completions").mock(
+        return_value=Response(200, json=_CHAT_COMPLETION_RESPONSE)
+    )
+
+    mistral_sync_client.chat.complete(model="mistral-large-latest", messages=messages)
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(cast(Mapping[str, AttributeValue], spans[0].attributes))
+    prefix = f"{LLM_INPUT_MESSAGES}."
+    input_message_attributes = {
+        key.removeprefix(prefix): value
+        for key, value in attributes.items()
+        if key.startswith(prefix)
+    }
+    assert input_message_attributes == expected_input_message_attributes
+    assert json.loads(cast(str, attributes[INPUT_VALUE]))["messages"] == expected_input_messages
+
+
+def test_sdk_model_request_parameters_are_recorded_as_json(
+    mistral_sync_client: Mistral,
+    in_memory_span_exporter: InMemorySpanExporter,
+    respx_mock: Any,
+) -> None:
+    respx.post("https://api.mistral.ai/v1/chat/completions").mock(
+        return_value=Response(200, json=_CHAT_COMPLETION_RESPONSE)
+    )
+
+    mistral_sync_client.chat.complete(
+        model="mistral-large-latest",
+        messages=[UserMessage(content="What is the weather in Paris?")],
+        response_format=ResponseFormat(type="json_object"),
+        tools=[Tool(type="function", function=Function(name="get_weather", parameters={}))],
+        tool_choice=ToolChoice(type="function", function=FunctionName(name="get_weather")),
+    )
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(cast(Mapping[str, AttributeValue], spans[0].attributes))
+    invocation_parameters = json.loads(cast(str, attributes[LLM_INVOCATION_PARAMETERS]))
+    assert invocation_parameters["response_format"] == {"type": "json_object"}
+    assert invocation_parameters["tool_choice"] == {
+        "function": {"name": "get_weather"},
+        "type": "function",
+    }
+    input_value = json.loads(cast(str, attributes[INPUT_VALUE]))
+    assert input_value["tools"] == [
+        {"function": {"name": "get_weather", "parameters": {}}, "type": "function"}
+    ]
+
+
+def test_unset_request_parameters_are_not_recorded(
+    mistral_sync_client: Mistral,
+    in_memory_span_exporter: InMemorySpanExporter,
+    respx_mock: Any,
+) -> None:
+    respx.post("https://api.mistral.ai/v1/chat/completions").mock(
+        return_value=Response(
+            200,
+            json={
+                "id": "test_id",
+                "object": "chat.completion",
+                "created": 1711044439,
+                "model": "mistral-large-latest",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "hi"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 5, "total_tokens": 10, "completion_tokens": 5},
+            },
+        )
+    )
+
+    mistral_sync_client.chat.complete(
+        model="mistral-large-latest",
+        messages=[{"content": "hello", "role": "user"}],
+        temperature=0.1,
+    )
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(cast(Mapping[str, AttributeValue], spans[0].attributes))
+    invocation_parameters = json.loads(cast(str, attributes[LLM_INVOCATION_PARAMETERS]))
+    assert invocation_parameters == {
+        "model": "mistral-large-latest",
+        "temperature": 0.1,
+        "stream": False,
+    }
+    input_value = json.loads(cast(str, attributes[INPUT_VALUE]))
+    assert input_value == {
+        "model": "mistral-large-latest",
+        "messages": [{"content": "hello", "role": "user"}],
+        "temperature": 0.1,
+        "stream": False,
+    }
+
+
+def test_explicit_none_request_parameters_match_the_request_body(
+    mistral_sync_client: Mistral,
+    in_memory_span_exporter: InMemorySpanExporter,
+    respx_mock: Any,
+) -> None:
+    route = respx.post("https://api.mistral.ai/v1/chat/completions").mock(
+        return_value=Response(
+            200,
+            json={
+                "id": "test_id",
+                "object": "chat.completion",
+                "created": 1711044439,
+                "model": "mistral-large-latest",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "hi"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 5, "total_tokens": 10, "completion_tokens": 5},
+            },
+        )
+    )
+
+    mistral_sync_client.chat.complete(
+        model="mistral-large-latest",
+        messages=[{"content": "hello", "role": "user"}],
+        max_tokens=None,
+        safe_prompt=None,
+    )
+
+    request_body = json.loads(route.calls.last.request.content)
+    assert request_body == {
+        "model": "mistral-large-latest",
+        "messages": [{"content": "hello", "role": "user"}],
+        "max_tokens": None,
+        "stream": False,
+    }
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    attributes = dict(cast(Mapping[str, AttributeValue], spans[0].attributes))
+    assert json.loads(cast(str, attributes[INPUT_VALUE])) == request_body
+    assert json.loads(cast(str, attributes[LLM_INVOCATION_PARAMETERS])) == {
+        "model": "mistral-large-latest",
+        "max_tokens": None,
+        "stream": False,
+    }
+
+
 def _check_context_attributes(
     attributes: Dict[str, Any],
     session_id: str,
@@ -1593,12 +1978,16 @@ LLM_TOKEN_COUNT_COMPLETION = SpanAttributes.LLM_TOKEN_COUNT_COMPLETION
 LLM_INPUT_MESSAGES = SpanAttributes.LLM_INPUT_MESSAGES
 LLM_OUTPUT_MESSAGES = SpanAttributes.LLM_OUTPUT_MESSAGES
 LLM_PROMPTS = SpanAttributes.LLM_PROMPTS
+LLM_TOOLS = SpanAttributes.LLM_TOOLS
+TOOL_JSON_SCHEMA = ToolAttributes.TOOL_JSON_SCHEMA
 MESSAGE_ROLE = MessageAttributes.MESSAGE_ROLE
 MESSAGE_CONTENT = MessageAttributes.MESSAGE_CONTENT
 MESSAGE_FUNCTION_CALL_NAME = MessageAttributes.MESSAGE_FUNCTION_CALL_NAME
 MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON = MessageAttributes.MESSAGE_FUNCTION_CALL_ARGUMENTS_JSON
 MESSAGE_TOOL_CALLS = MessageAttributes.MESSAGE_TOOL_CALLS
 MESSAGE_NAME = MessageAttributes.MESSAGE_NAME
+MESSAGE_TOOL_CALL_ID = MessageAttributes.MESSAGE_TOOL_CALL_ID
+TOOL_CALL_ID = ToolCallAttributes.TOOL_CALL_ID
 TOOL_CALL_FUNCTION_NAME = ToolCallAttributes.TOOL_CALL_FUNCTION_NAME
 TOOL_CALL_FUNCTION_ARGUMENTS_JSON = ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON
 EMBEDDING_EMBEDDINGS = SpanAttributes.EMBEDDING_EMBEDDINGS

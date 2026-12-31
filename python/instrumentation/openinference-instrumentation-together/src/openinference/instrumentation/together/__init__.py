@@ -2,7 +2,9 @@ import logging
 from typing import Any, Callable, Collection, Optional
 
 from opentelemetry import trace as trace_api
-from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
+from opentelemetry.instrumentation.instrumentor import (  # type: ignore[attr-defined, import-untyped, unused-ignore]
+    BaseInstrumentor,
+)
 from wrapt import wrap_function_wrapper
 
 from openinference.instrumentation import OITracer, TraceConfig
@@ -14,7 +16,7 @@ logger.addHandler(logging.NullHandler())
 _instruments = ("together >= 2.0.0",)
 
 
-class TogetherInstrumentor(BaseInstrumentor):  # type: ignore[misc]
+class TogetherInstrumentor(BaseInstrumentor):  # type: ignore[misc, unused-ignore]
     """An instrumentor for the Together AI Python client (chat completions)."""
 
     _original_create: Optional[Callable[..., Any]] = None

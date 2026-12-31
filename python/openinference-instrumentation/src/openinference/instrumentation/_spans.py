@@ -1,4 +1,5 @@
-from typing import Any, Callable, Dict, Mapping, Optional, Union, cast
+from types import TracebackType
+from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Type, Union, cast
 
 import wrapt
 from opentelemetry.trace import Span
@@ -14,16 +15,59 @@ from ._attributes import (
     get_output_attributes,
     get_tool_attributes,
 )
-from ._genai_conversion import get_genai_attributes
+from ._genai_conversion import get_genai_attributes, is_openinference_attribute
 from ._types import OpenInferenceMimeType
 from .config import (
     TraceConfig,
+    _is_message_content_part,
+    _LazyAttributeValue,
+    _redact_reasoning_content_parts,
     mask_without_externalization,
 )
+from .context_attributes import CONTEXT_ATTRIBUTES
+from .logging import logger
 
 _IMPORTANT_ATTRIBUTES = [
     SpanAttributes.OPENINFERENCE_SPAN_KIND,
 ]
+
+# Context attributes (applied at span start) and the LLM identity attributes
+# (usually set from the request) are among the first attributes on a span, so
+# they are the first the SDK evicts once the span exceeds its attribute count
+# limit. They are set immediately and replayed on end so they survive; on end,
+# room is made for any of them the span no longer holds (see _make_room).
+_REPLAYED_ATTRIBUTES = frozenset(
+    (
+        *CONTEXT_ATTRIBUTES,
+        SpanAttributes.LLM_SYSTEM,
+        SpanAttributes.LLM_PROVIDER,
+        SpanAttributes.LLM_MODEL_NAME,
+    )
+)
+
+
+def _make_room(span: Span, keys: Iterable[str]) -> None:
+    """Drop the oldest attributes not in `keys` so that writing every key in
+    `keys` fits within the span's attribute count limit.
+
+    When a span is full, opentelemetry-sdk<1.46 evicts the oldest attribute to
+    make room for a new key, while opentelemetry-sdk>=1.46 drops the new key.
+    Freeing the slots here keeps the protected keys on both.
+    """
+    if not span.is_recording():
+        # An ended SDK span's attributes are immutable; deleting would raise.
+        return
+    attributes = getattr(span, "_attributes", None)
+    maxlen = getattr(attributes, "maxlen", None)
+    if attributes is None or maxlen is None:
+        return
+    protected = set(keys)
+    overflow = len(attributes) + sum(k not in attributes for k in protected) - maxlen
+    if overflow <= 0:
+        return
+    for k in [k for k in attributes if k not in protected][:overflow]:
+        del attributes[k]
+        attributes.dropped += 1
 
 
 class OpenInferenceSpan(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ignore]
@@ -31,6 +75,10 @@ class OpenInferenceSpan(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,ty
         super().__init__(wrapped)
         self._self_config = config
         self._self_important_attributes: Dict[str, AttributeValue] = {}
+        self._self_replayed_attributes: Dict[str, AttributeValue] = {}
+        # With hide_reasoning, content parts are held until the span ends, since a
+        # part's type may be set after its text.
+        self._self_message_content_parts: Dict[str, _LazyAttributeValue] = {}
         self._self_ended = False
 
     def set_attributes(self, attributes: "Mapping[str, AttributeValue]") -> None:
@@ -62,22 +110,93 @@ class OpenInferenceSpan(wrapt.ObjectProxy):  # type: ignore[misc,name-defined,ty
                 if masked_value is not None:
                     cast(Span, self.__wrapped__).set_attribute(key, masked_value)
             return
+        if self._self_config.hide_reasoning and _is_message_content_part(key):
+            # Copied as the SDK does, so the caller's later mutations aren't exported.
+            self._self_message_content_parts[key] = (
+                tuple(value) if isinstance(value, list) else value
+            )
+            return
+        self._set_masked_attribute(key, value)
+
+    def _set_masked_attribute(
+        self,
+        key: str,
+        value: Union[AttributeValue, Callable[[], AttributeValue]],
+    ) -> None:
         masked_value = self._self_config.mask(key, value)
         if masked_value is not None:
             span = cast(Span, self.__wrapped__)
             span.set_attribute(key, masked_value)
+            if key in _REPLAYED_ATTRIBUTES:
+                # Snapshot sequences as the SDK does, so a later mutation by the
+                # caller doesn't change the replayed value.
+                self._self_replayed_attributes[key] = (
+                    tuple(masked_value) if isinstance(masked_value, list) else masked_value
+                )
+
+    def __enter__(self) -> "OpenInferenceSpan":
+        return self
+
+    def __exit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc_val: Optional[BaseException],
+        exc_tb: Optional[TracebackType],
+    ) -> None:
+        # The wrapped span's __exit__ ends it directly, bypassing this proxy's end().
+        self._try_finish()
+        cast(Span, self.__wrapped__).__exit__(exc_type, exc_val, exc_tb)
 
     def end(self, end_time: Optional[int] = None) -> None:
+        self._try_finish()
+        cast(Span, self.__wrapped__).end(end_time)
+
+    def _try_finish(self) -> None:
+        try:
+            self._finish()
+        except Exception:
+            logger.exception("Failed to finish the span's attributes before ending it")
+
+    def _finish(self) -> None:
+        """Writes what the proxy holds onto the wrapped span before it ends."""
+        already_ended = self._self_ended
         self._self_ended = True
         span = cast(Span, self.__wrapped__)
+        if not already_ended:
+            # Held content parts go first, so the replayed and important
+            # attributes below are written last and _make_room keeps them.
+            held = self._self_message_content_parts
+            self._self_message_content_parts = {}
+            try:
+                parts = _redact_reasoning_content_parts(held)
+            except Exception:
+                logger.exception("Failed to redact reasoning content parts; dropping them")
+                parts = {}
+            for k, v in parts.items():
+                try:
+                    self._set_masked_attribute(k, v)
+                except Exception:
+                    logger.exception("Failed to set span attribute %s", k)
+            _make_room(span, (*self._self_replayed_attributes, *self._self_important_attributes))
+            for k, v in self._self_replayed_attributes.items():
+                span.set_attribute(k, v)
         for k, v in reversed(self._self_important_attributes.items()):
             span.set_attribute(k, v)
         if self._self_config.enable_genai_semconv:
-            source_attributes = span._attributes
-            for key, value in get_genai_attributes(source_attributes).items():
-                if key not in source_attributes:
-                    span.set_attribute(key, value)
-        span.end(end_time)
+            # A span that is not being recorded - suppressed instrumentation or a
+            # sampled-out span - is a NonRecordingSpan and keeps no attributes to
+            # bridge from.
+            source_attributes = getattr(span, "_attributes", None)
+            if source_attributes:
+                for key, value in get_genai_attributes(source_attributes).items():
+                    if key not in source_attributes:
+                        span.set_attribute(key, value)
+                # The SDK freezes attributes when the wrapped span is ended directly.
+                if self._self_config.genai_semconv_only and span.is_recording():
+                    for key in [
+                        key for key in source_attributes if is_openinference_attribute(key)
+                    ]:
+                        del source_attributes[key]
 
     def set_input(
         self,
