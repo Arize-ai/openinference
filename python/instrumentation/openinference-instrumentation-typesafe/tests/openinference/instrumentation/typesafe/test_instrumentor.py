@@ -25,6 +25,7 @@ from openinference.instrumentation import (
     TraceConfig,
     suppress_tracing,
     using_attributes,
+    using_trace_config,
 )
 from openinference.instrumentation.config import REDACTED_VALUE
 from openinference.instrumentation.typesafe import TypeSafeAIInstrumentor
@@ -370,6 +371,18 @@ def test_hide_inputs_drops_score_criteria_echoed_in_the_response(
     assert answers["urgency"]["score"] == 1.96
     # The caller still receives the full response.
     assert getattr(response.answers["urgency"], "legend", None)
+
+
+def test_using_trace_config_hide_inputs_drops_score_criteria(
+    in_memory_span_exporter: InMemorySpanExporter,
+    client: TypeSafeClient,
+) -> None:
+    with using_trace_config(hide_inputs=True):
+        client.system_one(STATE, QUESTIONS)
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    answers = json.loads(str(_attrs(span)[SpanAttributes.OUTPUT_VALUE]))["answers"]
+    assert "legend" not in answers["urgency"]
 
 
 def test_trace_config_hides_llm_invocation_parameters(
