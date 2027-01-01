@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from abc import ABC
@@ -217,13 +218,16 @@ class _AssistantAgentOnMessagesStreamWrapper(_WithTracer):
                     received_response = isinstance(event, Response)
                     yield event
                 span.set_status(trace_api.StatusCode.OK)
-            except GeneratorExit:
-                if received_response:
-                    span.set_status(trace_api.StatusCode.OK)
-                raise
             except BaseException as exception:
-                span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
-                span.record_exception(exception)
+                if received_response and isinstance(
+                    exception, (GeneratorExit, asyncio.CancelledError)
+                ):
+                    # on_messages() returns at the response. The event loop closes this generator
+                    # later, or cancels that close when the program ends first.
+                    span.set_status(trace_api.StatusCode.OK)
+                elif not isinstance(exception, GeneratorExit):
+                    span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
+                    span.record_exception(exception)
                 raise
             finally:
                 span.end()
@@ -274,13 +278,16 @@ class _BaseChatAgentOnMessagesStreamWrapper(_WithTracer):
                     received_response = isinstance(event, Response)
                     yield event
                 span.set_status(trace_api.StatusCode.OK)
-            except GeneratorExit:
-                if received_response:
-                    span.set_status(trace_api.StatusCode.OK)
-                raise
             except BaseException as exception:
-                span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
-                span.record_exception(exception)
+                if received_response and isinstance(
+                    exception, (GeneratorExit, asyncio.CancelledError)
+                ):
+                    # on_messages() returns at the response. The event loop closes this generator
+                    # later, or cancels that close when the program ends first.
+                    span.set_status(trace_api.StatusCode.OK)
+                elif not isinstance(exception, GeneratorExit):
+                    span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
+                    span.record_exception(exception)
                 raise
             finally:
                 span.end()

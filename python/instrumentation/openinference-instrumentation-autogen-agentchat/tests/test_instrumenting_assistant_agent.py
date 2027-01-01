@@ -1,3 +1,4 @@
+import asyncio
 from typing import Mapping, cast
 
 import pytest
@@ -173,6 +174,19 @@ class TestAssistantAgent:
         assert spans[-1].name == "agent.on_messages_stream"
         assert spans[-1].status.status_code == trace_api.StatusCode.OK
 
+    def test_successful_run_that_ends_the_program(
+        self, in_memory_span_exporter: InMemorySpanExporter
+    ) -> None:
+        from autogen_agentchat.agents import AssistantAgent
+        from autogen_ext.models.replay import ReplayChatCompletionClient
+
+        agent = AssistantAgent("agent", model_client=ReplayChatCompletionClient(["done"]))
+        asyncio.run(agent.run(task="Hello"))
+
+        (span,) = in_memory_span_exporter.get_finished_spans()
+        assert span.status.status_code == trace_api.StatusCode.OK
+        assert not span.events
+
     @pytest.mark.asyncio
     async def test_failed_agent(self, in_memory_span_exporter: InMemorySpanExporter) -> None:
         from autogen_agentchat.agents import AssistantAgent
@@ -214,7 +228,10 @@ class TestAssistantAgent:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["error", "complete", "close"])
+@pytest.mark.parametrize(
+    "outcome",
+    ["error", "cancel", "complete", "close", "error_after_response", "cancel_after_response"],
+)
 async def test_base_agent_status(
     outcome: str, in_memory_span_exporter: InMemorySpanExporter
 ) -> None:
@@ -235,6 +252,8 @@ async def test_base_agent_status(
         ) -> Response:
             if outcome == "error":
                 raise RuntimeError("agent failed")
+            if outcome == "cancel":
+                raise asyncio.CancelledError
             return Response(chat_message=TextMessage(content="done", source=self.name))
 
         async def on_reset(self, cancellation_token: CancellationToken) -> None:
@@ -246,14 +265,25 @@ async def test_base_agent_status(
         with pytest.raises(RuntimeError, match="agent failed"):
             await stream.__anext__()
         expected = trace_api.StatusCode.ERROR
+    elif outcome == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await stream.__anext__()
+        expected = trace_api.StatusCode.ERROR
     else:
         assert isinstance(await stream.__anext__(), Response)
+        expected = trace_api.StatusCode.OK
         if outcome == "close":
             await stream.aclose()
+        elif outcome == "cancel_after_response":
+            with pytest.raises(asyncio.CancelledError):
+                await stream.athrow(asyncio.CancelledError())
+        elif outcome == "error_after_response":
+            with pytest.raises(RuntimeError, match="agent failed"):
+                await stream.athrow(RuntimeError("agent failed"))
+            expected = trace_api.StatusCode.ERROR
         else:
             with pytest.raises(StopAsyncIteration):
                 await stream.__anext__()
-        expected = trace_api.StatusCode.OK
 
     (span,) = in_memory_span_exporter.get_finished_spans()
     assert span.status.status_code == expected
