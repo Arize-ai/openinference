@@ -371,6 +371,20 @@ describe("TypeSafeInstrumentation", () => {
     expect(JSON.stringify(attributes)).not.toContain("secret-");
   });
 
+  it("keeps score criteria echoed in the response off the span when hideInputs is set", async () => {
+    configure({ hideInputs: true });
+    const answer = { score: 1, legend: { 0: "secret-low", 1: "secret-high" } };
+    const response = { model: "m", answers: { severity: answer }, usage: {} };
+    const returned = await makeClient(response).client.systemOne(request);
+    const attributes = exporter.getFinishedSpans()[0].attributes;
+    expect(JSON.stringify(attributes)).not.toContain("secret-");
+    expect(JSON.parse(String(attributes["output.value"])).answers).toEqual({
+      severity: { score: 1 },
+    });
+    // The caller still receives the full response.
+    expect(returned).toEqual(response);
+  });
+
   it("respects environment-based masking", async () => {
     vi.stubEnv("OPENINFERENCE_HIDE_INPUTS", "true");
     configure();

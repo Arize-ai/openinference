@@ -63,6 +63,19 @@ function asString(value: unknown): string | undefined {
 }
 
 /**
+ * Drops each answer's `legend`, which repeats the request's score criteria.
+ */
+function omitLegends(result: unknown): unknown {
+  if (!isObjectWithStringKeys(result) || !isObjectWithStringKeys(result.answers)) return result;
+  const answers = Object.entries(result.answers).map(([name, answer]) => {
+    if (!isObjectWithStringKeys(answer)) return [name, answer];
+    const { legend: _legend, ...rest } = answer;
+    return [name, rest];
+  });
+  return { ...result, answers: Object.fromEntries(answers) };
+}
+
+/**
  * Builds OpenInference attributes for a parsed `systemOne` response.
  *
  * Serializes `result` onto `output.value`. When `result` is an object, also
@@ -70,11 +83,17 @@ function asString(value: unknown): string | undefined {
  * `usage` when those fields are present.
  *
  * @param result - The parsed `systemOne` response body.
+ * @param options - Masking options.
+ * @param options.hideInputs - Whether to keep request content that the response
+ * repeats off `output.value`.
  * @returns OpenInference output and decision response attributes.
  */
-function getResponseAttributes(result: unknown): Attributes {
+function getResponseAttributes(
+  result: unknown,
+  { hideInputs }: { hideInputs?: boolean } = {},
+): Attributes {
   const output = getOutputAttributes({
-    value: safelyJSONStringify(result) ?? "",
+    value: safelyJSONStringify(hideInputs ? omitLegends(result) : result) ?? "",
     mimeType: MimeType.JSON,
   });
   if (!isObjectWithStringKeys(result)) return output;

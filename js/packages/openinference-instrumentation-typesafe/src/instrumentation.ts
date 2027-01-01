@@ -238,7 +238,8 @@ export class TypeSafeInstrumentation extends InstrumentationBase<TypeSafeModule>
         return context.with(trace.setSpan(parent, span), () => {
           try {
             const promise = original.bind(this)(request, options);
-            return instrumentAPIPromise({ module, promise, span, recordError });
+            const { hideInputs } = instrumentation.traceConfig;
+            return instrumentAPIPromise({ module, promise, span, recordError, hideInputs });
           } catch (error) {
             recordError(error);
             throw error;
@@ -281,11 +282,13 @@ function instrumentAPIPromise<T>({
   promise,
   span,
   recordError,
+  hideInputs,
 }: {
   module: TypeSafeModule;
   promise: TypeSafe.APIPromise<T>;
   span: Span;
   recordError: (error: unknown) => void;
+  hideInputs?: boolean;
 }): TypeSafe.APIPromise<T> {
   const rawResponse = promise.asResponse();
   let recorded = false;
@@ -310,7 +313,7 @@ function instrumentAPIPromise<T>({
   const recordOnce = (result: unknown) => {
     if (recorded) return;
     recorded = true;
-    safelyRecord(() => span.setAttributes(getResponseAttributes(result)));
+    safelyRecord(() => span.setAttributes(getResponseAttributes(result, { hideInputs })));
   };
 
   const responsePromise = rawResponse.then(
