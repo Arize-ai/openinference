@@ -2071,8 +2071,12 @@ function mergeAnthropicUsage(
 interface AnthropicStreamState {
   /** The message of `message_start`, without its content */
   message?: Omit<Message, "content">;
-  /** The content blocks, by their stream `index` */
-  content: ContentBlock[];
+  /**
+   * The content blocks, by their stream `index`. A map, not an array: the server
+   * chooses the index, and a huge one would make a sparse array that takes
+   * minutes to walk.
+   */
+  content: Map<number, ContentBlock>;
   /**
    * The raw JSON chunks streamed so far for the input of each tool call not
    * yet stopped, by block index. They are joined and parsed once, when the
@@ -2145,7 +2149,7 @@ function applyAnthropicContentBlockStart({
   state: AnthropicStreamState;
 }) {
   const contentBlock = chunk.content_block;
-  state.content[chunk.index] = { ...contentBlock };
+  state.content.set(chunk.index, { ...contentBlock });
   if (contentBlock.type === "fallback") {
     state.responseModel = contentBlock.to?.model ?? state.responseModel;
   }
@@ -2163,7 +2167,7 @@ function applyAnthropicContentBlockDelta({
   chunk: Extract<RawMessageStreamEvent, { type: "content_block_delta" }>;
   state: AnthropicStreamState;
 }) {
-  const block = state.content[chunk.index];
+  const block = state.content.get(chunk.index);
   const delta = chunk.delta;
   if (block == null) {
     return;
@@ -2195,11 +2199,13 @@ function applyAnthropicContentBlockDelta({
  * left the stream early, is kept as the raw JSON received.
  */
 function settleAnthropicToolInputs(state: AnthropicStreamState, index?: number) {
-  for (const [blockIndex, chunks] of state.partialInputs) {
-    if (index != null && blockIndex !== index) {
+  const blockIndexes = index != null ? [index] : [...state.partialInputs.keys()];
+  for (const blockIndex of blockIndexes) {
+    const chunks = state.partialInputs.get(blockIndex);
+    if (chunks == null) {
       continue;
     }
-    const block = state.content[blockIndex];
+    const block = state.content.get(blockIndex);
     if (block != null) {
       // No input JSON is an empty input, as in the SDK's own accumulation.
       const json = chunks.join("");
@@ -2231,6 +2237,16 @@ function parseToolInput(partialInput: string): unknown {
 }
 
 /**
+ * The content blocks received so far, in `index` order.
+ *
+ * @param state - The accumulated stream state.
+ * @returns The blocks, without gaps.
+ */
+function getAnthropicStreamContent(state: AnthropicStreamState): ContentBlock[] {
+  return [...state.content].sort(([a], [b]) => a - b).map(([, block]) => block);
+}
+
+/**
  * Rebuilds the message a stream delivered, as far as it was read.
  */
 function getAnthropicStreamMessage(state: AnthropicStreamState): Record<string, unknown> {
@@ -2251,7 +2267,7 @@ function getAnthropicStreamMessage(state: AnthropicStreamState): Record<string, 
   return {
     ...state.message,
     ...(state.responseModel != null && { model: state.responseModel }),
-    content: state.content.filter((block) => block != null),
+    content: getAnthropicStreamContent(state),
     ...state.messageDelta,
     usage: { ...startUsage, ...state.deltaUsageReport },
   };
@@ -2266,7 +2282,7 @@ function getAnthropicStreamAttributes(
   traceConfig: TraceConfig,
 ): Attributes {
   settleAnthropicToolInputs(state);
-  const content = state.content.filter((block) => block != null);
+  const content = getAnthropicStreamContent(state);
   const message = getAnthropicStreamMessage(state);
   const attributes: Attributes = {
     ...getAnthropicOutputMessagesAttributes(
@@ -2314,7 +2330,7 @@ function getAnthropicStreamAttributes(
  */
 function createAnthropicStreamState(): AnthropicStreamState {
   return {
-    content: [],
+    content: new Map(),
     partialInputs: new Map(),
     messageDelta: {},
     deltaUsageReport: {},
@@ -2343,7 +2359,7 @@ function applyAnthropicStreamEvent({
     if (Array.isArray(content)) {
       content.forEach((block, index) => {
         if (block != null && typeof block === "object") {
-          state.content[index] = { ...block };
+          state.content.set(index, { ...block });
         }
       });
     }
