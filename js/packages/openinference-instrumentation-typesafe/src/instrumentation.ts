@@ -275,6 +275,7 @@ export class TypeSafeInstrumentation extends InstrumentationBase<TypeSafeModule>
  * @param args.promise - The original `APIPromise` returned by `systemOne`.
  * @param args.span - The active OpenInference span for this call.
  * @param args.recordError - Records the failure on `span` and ends it.
+ * @param args.hideInputs - Whether to keep request content off `output.value`.
  * @returns An `APIPromise` with the same public API as `args.promise`.
  */
 function instrumentAPIPromise<T>({
@@ -313,7 +314,7 @@ function instrumentAPIPromise<T>({
   const recordOnce = (result: unknown) => {
     if (recorded) return;
     recorded = true;
-    safelyRecord(() => span.setAttributes(getResponseAttributes(result, { hideInputs })));
+    safelyRecord(() => span.setAttributes(getResponseAttributes({ result, hideInputs })));
   };
 
   const responsePromise = rawResponse.then(
