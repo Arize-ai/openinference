@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from abc import ABC
@@ -210,16 +211,23 @@ class _AssistantAgentOnMessagesStreamWrapper(_WithTracer):
                 name=span_name,
                 attributes=attributes,
             )
-            span.set_status(trace_api.StatusCode.OK)
             token = context_api.attach(context_api.set_value(_SPAN_KEY, span))
+            received_response = False
             try:
                 async for event in generator:
+                    received_response = isinstance(event, Response)
                     yield event
-            except GeneratorExit:
-                raise
+                span.set_status(trace_api.StatusCode.OK)
             except BaseException as exception:
-                span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
-                span.record_exception(exception)
+                if received_response and isinstance(
+                    exception, (GeneratorExit, asyncio.CancelledError)
+                ):
+                    # on_messages() returns at the response. The event loop closes this generator
+                    # later, or cancels that close when the program ends first.
+                    span.set_status(trace_api.StatusCode.OK)
+                elif not isinstance(exception, GeneratorExit):
+                    span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
+                    span.record_exception(exception)
                 raise
             finally:
                 span.end()
@@ -263,16 +271,23 @@ class _BaseChatAgentOnMessagesStreamWrapper(_WithTracer):
                 name=span_name,
                 attributes=attributes,
             )
-            span.set_status(trace_api.StatusCode.OK)
             token = context_api.attach(context_api.set_value(_SPAN_KEY, span))
+            received_response = False
             try:
                 async for event in generator:
+                    received_response = isinstance(event, Response)
                     yield event
-            except GeneratorExit:
-                raise
+                span.set_status(trace_api.StatusCode.OK)
             except BaseException as exception:
-                span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
-                span.record_exception(exception)
+                if received_response and isinstance(
+                    exception, (GeneratorExit, asyncio.CancelledError)
+                ):
+                    # on_messages() returns at the response. The event loop closes this generator
+                    # later, or cancels that close when the program ends first.
+                    span.set_status(trace_api.StatusCode.OK)
+                elif not isinstance(exception, GeneratorExit):
+                    span.set_status(trace_api.Status(trace_api.StatusCode.ERROR, str(exception)))
+                    span.record_exception(exception)
                 raise
             finally:
                 span.end()
@@ -408,7 +423,6 @@ class _AssistantAgentExecuteToolCallWrapper(_WithTracer):
         ) as span:
             try:
                 tool_call_result, function_execution_result = await wrapped(*args, **kwargs)
-                span.set_status(trace_api.StatusCode.OK)
 
                 # Set output attributes
                 if hasattr(function_execution_result, "content"):
@@ -436,6 +450,8 @@ class _AssistantAgentExecuteToolCallWrapper(_WithTracer):
                     span.set_status(
                         trace_api.Status(trace_api.StatusCode.ERROR, "Tool execution failed")
                     )
+                else:
+                    span.set_status(trace_api.StatusCode.OK)
 
                 return tool_call_result, function_execution_result
 
