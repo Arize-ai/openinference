@@ -352,6 +352,26 @@ def test_trace_config_hides_inputs_and_outputs(
     assert attrs[SpanAttributes.DECISION_TOKEN_COUNT_OUTPUT] == 65
 
 
+def test_hide_inputs_drops_score_criteria_echoed_in_the_response(
+    in_memory_span_exporter: InMemorySpanExporter,
+    client: TypeSafeClient,
+    tracer_provider: Any,
+) -> None:
+    TypeSafeAIInstrumentor().uninstrument()  # type: ignore[no-untyped-call,unused-ignore]
+    TypeSafeAIInstrumentor().instrument(  # type: ignore[no-untyped-call,unused-ignore]
+        tracer_provider=tracer_provider,
+        config=TraceConfig(hide_inputs=True),
+    )
+    response = client.system_one(STATE, QUESTIONS)
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    answers = json.loads(str(_attrs(span)[SpanAttributes.OUTPUT_VALUE]))["answers"]
+    assert "legend" not in answers["urgency"]
+    assert answers["urgency"]["score"] == 1.96
+    # The caller still receives the full response.
+    assert getattr(response.answers["urgency"], "legend", None)
+
+
 def test_trace_config_hides_llm_invocation_parameters(
     in_memory_span_exporter: InMemorySpanExporter,
     client: TypeSafeClient,

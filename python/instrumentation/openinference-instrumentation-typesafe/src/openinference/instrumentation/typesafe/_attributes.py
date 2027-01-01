@@ -130,20 +130,25 @@ def get_request_attributes(
     }
 
 
-def get_response_attributes(response: Any) -> Dict[str, AttributeValue]:
+def get_response_attributes(
+    response: Any, *, hide_inputs: bool = False
+) -> Dict[str, AttributeValue]:
     """Returns the span attributes derived from a ``SystemOneResponse``.
 
     Args:
         response: The response object returned by ``system_one``.
+        hide_inputs: Whether to keep request content that the response repeats off
+            ``output.value``.
 
     Returns:
         ``output.value``, the resolved response model name, and token counts.
     """
     model = getattr(response, "model", None)
     usage = getattr(response, "usage", None)
+    answers = _to_builtins(getattr(response, "answers", {}))
     body: Dict[str, Any] = {
         "model": model,
-        "answers": _to_builtins(getattr(response, "answers", {})),
+        "answers": _omit_legends(answers) if hide_inputs else answers,
         "usage": _to_builtins(usage),
     }
     return {
@@ -152,6 +157,26 @@ def get_response_attributes(response: Any) -> Dict[str, AttributeValue]:
             token_count=_get_token_count(usage),
         ),
         **get_output_attributes(body, mime_type=OpenInferenceMimeTypeValues.JSON),
+    }
+
+
+def _omit_legends(answers: Any) -> Any:
+    """Drops each answer's ``legend``, which repeats the request's score criteria.
+
+    Args:
+        answers: The response's answers as builtins.
+
+    Returns:
+        A copy of the answers without any ``legend``, or ``answers`` unchanged when it is not a
+        mapping.
+    """
+    if not isinstance(answers, dict):
+        return answers
+    return {
+        name: {k: v for k, v in answer.items() if k != "legend"}
+        if isinstance(answer, dict)
+        else answer
+        for name, answer in answers.items()
     }
 
 
