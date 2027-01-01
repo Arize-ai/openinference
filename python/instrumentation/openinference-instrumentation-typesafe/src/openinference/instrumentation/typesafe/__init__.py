@@ -60,12 +60,14 @@ class TypeSafeAIInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-igno
         wrap_function_wrapper(
             _MODULE,
             "TypeSafeClient.system_one",
-            _SystemOneWrapper(tracer=self._tracer, span_name="TypeSafeClient"),
+            _SystemOneWrapper(tracer=self._tracer, span_name="TypeSafeClient", config=config),
         )
         wrap_function_wrapper(
             _MODULE,
             "AsyncTypeSafeClient.system_one",
-            _AsyncSystemOneWrapper(tracer=self._tracer, span_name="AsyncTypeSafeClient"),
+            _AsyncSystemOneWrapper(
+                tracer=self._tracer, span_name="AsyncTypeSafeClient", config=config
+            ),
         )
 
     def _uninstrument(self, **kwargs: Any) -> None:

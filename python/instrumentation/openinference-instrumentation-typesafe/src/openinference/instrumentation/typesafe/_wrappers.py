@@ -7,7 +7,11 @@ from opentelemetry import context as context_api
 from opentelemetry.trace import Span, Status, StatusCode
 from opentelemetry.util.types import AttributeValue
 
-from openinference.instrumentation import OITracer
+from openinference.instrumentation import (
+    OITracer,
+    TraceConfig,
+    get_current_trace_config,
+)
 from openinference.instrumentation.typesafe._attributes import (
     get_request_attributes,
     get_response_attributes,
@@ -17,12 +21,13 @@ logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
 
-def _finish(span: Span, response: Any) -> None:
+def _finish(span: Span, response: Any, config: TraceConfig) -> None:
     """Records the response attributes and marks the span ``OK``."""
     # Sampled-out spans discard every attribute, so skip the serialization entirely.
     if span.is_recording():
         try:
-            span.set_attributes(get_response_attributes(response))
+            hide_inputs = bool(get_current_trace_config(config).hide_inputs)
+            span.set_attributes(get_response_attributes(response, hide_inputs=hide_inputs))
         except Exception:
             logger.exception("Failed to extract response attributes")
     span.set_status(Status(StatusCode.OK))
@@ -37,8 +42,9 @@ def _fail(span: Span, exception: BaseException) -> None:
 class _WithTracer:
     """Base class for the sync and async ``system_one`` wrappers."""
 
-    def __init__(self, tracer: OITracer, span_name: str) -> None:
+    def __init__(self, tracer: OITracer, span_name: str, config: TraceConfig) -> None:
         self._tracer = tracer
+        self._config = config
         self._span_name = span_name
         self._signature: Optional[Signature] = None
 
@@ -104,7 +110,7 @@ class _SystemOneWrapper(_WithTracer):
             except BaseException as exception:
                 _fail(span, exception)
                 raise
-            _finish(span, response)
+            _finish(span, response, self._config)
             return response
 
 
@@ -124,5 +130,5 @@ class _AsyncSystemOneWrapper(_WithTracer):
             except BaseException as exception:
                 _fail(span, exception)
                 raise
-            _finish(span, response)
+            _finish(span, response, self._config)
             return response
