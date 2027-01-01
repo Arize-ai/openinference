@@ -37,6 +37,8 @@ import {
   getToolAttributes,
   OITracer,
   safelyJSONStringify,
+  isDefined,
+  isNullish,
 } from "@arizeai/openinference-core";
 import {
   LLMProvider,
@@ -2199,10 +2201,10 @@ function applyAnthropicContentBlockDelta({
  * left the stream early, is kept as the raw JSON received.
  */
 function settleAnthropicToolInputs(state: AnthropicStreamState, index?: number) {
-  const blockIndexes = index != null ? [index] : [...state.partialInputs.keys()];
+  const blockIndexes = isDefined(index) ? [index] : [...state.partialInputs.keys()];
   for (const blockIndex of blockIndexes) {
     const chunks = state.partialInputs.get(blockIndex);
-    if (chunks == null) {
+    if (isNullish(chunks)) {
       continue;
     }
     const block = state.content.get(blockIndex);
@@ -2243,7 +2245,9 @@ function parseToolInput(partialInput: string): unknown {
  * @returns The blocks, without gaps.
  */
 function getAnthropicStreamContent(state: AnthropicStreamState): ContentBlock[] {
-  return [...state.content].sort(([a], [b]) => a - b).map(([, block]) => block);
+  return [...state.content]
+    .sort(([leftIndex], [rightIndex]) => leftIndex - rightIndex)
+    .map(([, block]) => block);
 }
 
 /**
