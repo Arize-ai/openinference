@@ -49,7 +49,12 @@ from opentelemetry.util.types import AttributeValue
 from typing_extensions import NotRequired, TypeGuard
 from wrapt import ObjectProxy
 
-from openinference.instrumentation import get_attributes_from_context, safe_json_dumps
+from openinference.instrumentation import (
+    REDACTED_VALUE,
+    TraceConfig,
+    get_attributes_from_context,
+    safe_json_dumps,
+)
 from openinference.semconv.trace import (
     DocumentAttributes,
     EmbeddingAttributes,
@@ -238,6 +243,25 @@ class OpenInferenceTracer(BaseTracer):
     def _persist_run(self, run: Run) -> None:
         pass
 
+    def _end_abandoned_run(self, run_id: Optional[UUID], error: BaseException) -> None:
+        """
+        Ends a run that LangChain has left open, such as an async chat model, tool or retriever
+        call that was cancelled, for which some versions of LangChain send no end or error
+        callback: the run and its inputs would stay in the tracer, and its span would never be
+        exported. A run that has already ended is left alone.
+        """
+        if run_id is None or (run := self.run_map.get(str(run_id))) is None:
+            return
+        on_error = {
+            "llm": self.on_llm_error,
+            "tool": self.on_tool_error,
+            "retriever": self.on_retriever_error,
+        }.get(run.run_type, self.on_chain_error)
+        try:
+            on_error(error, run_id=run_id)
+        except Exception:
+            logger.exception("Failed to end an abandoned run.")
+
     def on_llm_error(self, error: BaseException, *args: Any, run_id: UUID, **kwargs: Any) -> Run:
         if span := self._spans_by_run.get(run_id):
             _record_exception(span, error)
@@ -329,12 +353,20 @@ def _update_span(span: Span, run: Run) -> None:
     )
     span.set_attribute(OPENINFERENCE_SPAN_KIND, span_kind.value)
     span.set_attributes(dict(get_attributes_from_context()))
+    # Masking goes by attribute key, but a prompt run outputs the model input it renders, and
+    # a parser run takes in the model output it parses, so those are hidden here.
+    config = getattr(span, "_self_config", None)
+    run_type = run.run_type.lower()
+    hide_input = isinstance(config, TraceConfig) and config.hide_outputs and run_type == "parser"
+    hide_output = isinstance(config, TraceConfig) and config.hide_inputs and run_type == "prompt"
     span.set_attributes(
         dict(
             _flatten(
                 chain(
-                    _as_input(_convert_io(run.inputs)),
-                    _as_output(_convert_io(run.outputs)),
+                    _as_input(iter((REDACTED_VALUE,)) if hide_input else _convert_io(run.inputs)),
+                    _as_output(
+                        iter((REDACTED_VALUE,)) if hide_output else _convert_io(run.outputs)
+                    ),
                     _prompts(run.inputs),
                     _input_messages(run.inputs),
                     _output_messages(run.outputs),
@@ -387,13 +419,18 @@ def _flatten(key_values: Iterable[Tuple[str, Any]]) -> Iterator[Tuple[str, Attri
     for key, value in key_values:
         if value is None:
             continue
-        if isinstance(value, Mapping):
-            for sub_key, sub_value in _flatten(value.items()):
-                yield f"{key}.{sub_key}", sub_value
-        elif isinstance(value, List) and any(isinstance(item, Mapping) for item in value):
+        if key in _FLATTENED_LISTS and isinstance(value, List):
             for index, sub_mapping in enumerate(value):
-                for sub_key, sub_value in _flatten(sub_mapping.items()):
-                    yield f"{key}.{index}.{sub_key}", sub_value
+                if isinstance(sub_mapping, Mapping):
+                    for sub_key, sub_value in _flatten(sub_mapping.items()):
+                        yield f"{key}.{index}.{sub_key}", sub_value
+        elif isinstance(value, Mapping) or (
+            isinstance(value, List) and any(isinstance(item, Mapping) for item in value)
+        ):
+            # Any other nested value comes from run data, whose keys are not ours: copying
+            # them into attribute names lets one long key above many leaves cost memory
+            # quadratic in the size of the data, so the value is recorded as one string.
+            yield key, safe_json_dumps(value)
         else:
             if isinstance(value, Enum):
                 value = value.value
@@ -1691,6 +1728,12 @@ TOOL_JSON_SCHEMA = ToolAttributes.TOOL_JSON_SCHEMA
 LLM_TOOLS = SpanAttributes.LLM_TOOLS
 LLM_SYSTEM = SpanAttributes.LLM_SYSTEM
 LLM_PROVIDER = SpanAttributes.LLM_PROVIDER
+
+# Lists of mappings that this module builds from semantic-convention keys, and so the only
+# values `_flatten` expands into indexed attribute names.
+_FLATTENED_LISTS = frozenset(
+    (LLM_INPUT_MESSAGES, LLM_OUTPUT_MESSAGES, MESSAGE_TOOL_CALLS, RETRIEVAL_DOCUMENTS)
+)
 
 _NA = None
 
