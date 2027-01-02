@@ -1612,6 +1612,54 @@ def test_dummy_lm_instrumentation(
     )
 
 
+def test_tool_call_with_a_keyword_argument_named_method_runs_the_tool(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    def check_payment(order_id: str, method: str = "card") -> str:
+        """Check how an order was paid."""
+        return f"{order_id}:{method}"
+
+    assert dspy.Tool(check_payment)(order_id="o1", method="voucher") == "o1:voucher"
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.name == "check_payment.__call__"
+    attributes = _span_attributes(span)
+    assert attributes.pop(OPENINFERENCE_SPAN_KIND) == TOOL
+    assert isinstance(input_value := attributes.pop(INPUT_VALUE), str)
+    assert json.loads(input_value) == {"kwargs": {"order_id": "o1", "method": "voucher"}}
+    assert attributes.pop(INPUT_MIME_TYPE) == JSON
+    assert isinstance(output_value := attributes.pop(OUTPUT_VALUE), str)
+    assert json.loads(output_value) == "o1:voucher"
+    assert attributes.pop(OUTPUT_MIME_TYPE) == JSON
+    assert not attributes
+
+
+def test_module_call_with_a_keyword_argument_named_method_runs_forward(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    class CheckPayment(dspy.Module):  # type: ignore[misc]
+        def forward(self, order_id: str, method: str = "card") -> dspy.Prediction:
+            return dspy.Prediction(answer=f"{order_id}:{method}")
+
+    assert CheckPayment()(order_id="o1", method="voucher").answer == "o1:voucher"
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.name == "CheckPayment.forward"
+    attributes = _span_attributes(span)
+    assert attributes.pop(OPENINFERENCE_SPAN_KIND) == CHAIN
+    assert isinstance(input_value := attributes.pop(INPUT_VALUE), str)
+    assert json.loads(input_value) == {"order_id": "o1", "method": "voucher"}
+    assert attributes.pop(INPUT_MIME_TYPE) == JSON
+    assert isinstance(output_value := attributes.pop(OUTPUT_VALUE), str)
+    assert json.loads(output_value) == {"answer": "o1:voucher"}
+    assert attributes.pop(OUTPUT_MIME_TYPE) == JSON
+    assert not attributes
+
+
 def test_uninstrument() -> None:
     from dspy import LM, Adapter, ColBERTv2, Module, Predict, Retrieve, Tool
     from dspy.utils import DummyLM

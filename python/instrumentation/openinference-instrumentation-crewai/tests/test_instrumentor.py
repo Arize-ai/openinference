@@ -193,6 +193,41 @@ def test_tool_decorator_run_emits_tool_span(
     _assert_multiply_tool_span(tool_spans[0])
 
 
+def test_tool_run_with_a_keyword_argument_named_method_runs_the_tool(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """A tool parameter named ``method`` must reach the tool."""
+    from crewai.tools import tool  # type: ignore[import-untyped, unused-ignore]
+
+    @tool("check_payment")
+    def check_payment(order_id: str, method: str = "card") -> str:
+        """Check how an order was paid."""
+        return f"{order_id}:{method}"
+
+    assert check_payment.run(order_id="o1", method="voucher") == "o1:voucher"
+
+    tool_spans = get_spans_by_kind(
+        in_memory_span_exporter.get_finished_spans(),
+        OpenInferenceSpanKindValues.TOOL.value,
+    )
+    assert len(tool_spans) == 1
+    attributes = dict(tool_spans[0].attributes or {})
+    assert attributes.pop(OPENINFERENCE_SPAN_KIND) == OpenInferenceSpanKindValues.TOOL.value
+    assert attributes.pop(TOOL_NAME) == "check_payment"
+    assert "Check how an order was paid." in str(attributes.pop(TOOL_DESCRIPTION))
+    parameters = json.loads(str(attributes.pop(TOOL_PARAMETERS)))
+    assert set(parameters["properties"]) == {"order_id", "method"}
+    assert json.loads(str(attributes.pop(INPUT_VALUE))) == {"order_id": "o1", "method": "voucher"}
+    assert attributes.pop(INPUT_MIME_TYPE) == JSON
+    assert attributes.pop(OUTPUT_VALUE) == "o1:voucher"
+    assert attributes.pop(OUTPUT_MIME_TYPE) == "text/plain"
+    assert attributes.pop("tool.description_updated") is False
+    assert attributes.pop("tool.cache_function") in {"<lambda>", "_default_cache_function"}
+    assert attributes.pop("tool.result_as_answer") is False
+    assert attributes.pop("tool.current_usage_count") == 0
+    assert not attributes
+
+
 def test_nested_tool_run_on_different_instance_emits_both_spans(
     in_memory_span_exporter: InMemorySpanExporter,
 ) -> None:
