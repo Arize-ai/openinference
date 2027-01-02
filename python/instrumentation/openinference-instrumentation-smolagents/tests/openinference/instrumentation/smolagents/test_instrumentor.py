@@ -1164,6 +1164,55 @@ class TestTools:
         }
         assert not attributes
 
+    def test_tool_invocation_with_a_keyword_argument_named_method_runs_the_tool(
+        self, in_memory_span_exporter: InMemorySpanExporter
+    ) -> None:
+        class CheckPaymentTool(Tool):  # type: ignore[misc]
+            name = "check_payment"
+            description = "Check how an order was paid"
+            inputs = {
+                "order_id": {"type": "string", "description": "The order to check"},
+                "method": {
+                    "type": "string",
+                    "description": "The payment method",
+                    "nullable": True,
+                },
+            }
+            output_type = "string"
+
+            def forward(self, order_id: str, method: str = "card") -> str:
+                return f"{order_id}:{method}"
+
+        result = CheckPaymentTool()(order_id="o1", method="voucher")
+        assert result == "o1:voucher"
+
+        spans = in_memory_span_exporter.get_finished_spans()
+        assert len(spans) == 1
+        span = spans[0]
+        attributes = dict(span.attributes or {})
+
+        assert attributes.pop(OPENINFERENCE_SPAN_KIND) == TOOL
+        assert isinstance(input_value := attributes.pop(INPUT_VALUE), str)
+        assert json.loads(input_value) == {
+            "args": [],
+            "sanitize_inputs_outputs": False,
+            "kwargs": {"order_id": "o1", "method": "voucher"},
+        }
+        assert attributes.pop(OUTPUT_VALUE) == "o1:voucher"
+        assert attributes.pop(OUTPUT_MIME_TYPE) == TEXT
+        assert attributes.pop(TOOL_NAME) == "check_payment"
+        assert attributes.pop(TOOL_DESCRIPTION) == "Check how an order was paid"
+        assert isinstance(tool_parameters := attributes.pop(TOOL_PARAMETERS), str)
+        assert json.loads(tool_parameters) == {
+            "order_id": {"type": "string", "description": "The order to check"},
+            "method": {
+                "type": "string",
+                "description": "The payment method",
+                "nullable": True,
+            },
+        }
+        assert not attributes
+
     def test_tool_invocation_returning_dict_has_expected_attributes(
         self, in_memory_span_exporter: InMemorySpanExporter
     ) -> None:
