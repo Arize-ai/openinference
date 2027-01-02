@@ -389,7 +389,11 @@ def _parse_model_output_stream(output: Any) -> Dict[str, Any]:
                     if function_obj:
                         if _get_attr(function_obj, "name"):
                             entry["function"]["name"] = _get_attr(function_obj, "name")
-                        entry["function"]["arguments"] += _get_attr(function_obj, "arguments") or ""
+                        fragment = _get_attr(function_obj, "arguments") or ""
+                        if not isinstance(fragment, str):
+                            # Some OpenAI-compatible endpoints stream arguments as an object.
+                            fragment = safe_json_dumps(fragment)
+                        entry["function"]["arguments"] += fragment
                 else:
                     # Anthropic / Gemini send complete tool call in one chunk
                     if _get_attr(tool_call, "id"):
@@ -541,7 +545,8 @@ class _ModelWrapper:
         kwargs: Mapping[str, Any],
     ) -> Any:
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
-            return wrapped(*args, **kwargs)
+            yield from wrapped(*args, **kwargs)
+            return
 
         arguments = _bind_arguments(wrapped, *args, **kwargs)
         model = instance
@@ -620,7 +625,7 @@ class _ModelWrapper:
         kwargs: Mapping[str, Any],
     ) -> Any:
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
-            return wrapped(*args, **kwargs)
+            return await wrapped(*args, **kwargs)
 
         arguments = _bind_arguments(wrapped, *args, **kwargs)
 

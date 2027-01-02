@@ -263,10 +263,10 @@ class _FunctionCallWrapper:
             raise
         finally:
             # On early close, close the tool's generator first so the spans it still
-            # holds open detach before the tool span does.
-            close = getattr(result, "close", None)
-            if close is not None:
-                close()
+            # holds open detach before the tool span does. Only a generator belongs to
+            # this call: other iterators (a cursor, a file) are owned by the application.
+            if isinstance(result, GeneratorType):
+                result.close()
             if threading.current_thread() is initial_thread:
                 self._activation.detach(ctx_token)
             span.set_attributes(dict(_output_value_and_mime_type_for_tool_span(function_result)))
@@ -301,9 +301,8 @@ class _FunctionCallWrapper:
             span.record_exception(e)
             raise
         finally:
-            aclose = getattr(result, "aclose", None)
-            if aclose is not None:
-                await aclose()
+            if isinstance(result, AsyncGeneratorType):
+                await result.aclose()
             if asyncio.current_task() is initial_task:
                 self._activation.detach(ctx_token)
             span.set_attributes(dict(_output_value_and_mime_type_for_tool_span(function_result)))
