@@ -125,6 +125,7 @@ class LlamaIndexInstrumentor(BaseInstrumentor):  # type: ignore
                 uninstrument_llm_streams(_llm_classes())
             except Exception:
                 logger.exception("Failed to unwrap the LLM stream methods")
+            self._span_handler._export_queue.close()
             self._event_handler = None
 
 
