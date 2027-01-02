@@ -399,6 +399,93 @@ describe("formatMessages", () => {
         ],
       });
     });
+
+    it("should prefer message own content and additional_kwargs over lc_kwargs", () => {
+      const result = safelyFormatInputMessages({
+        messages: [
+          [
+            {
+              ...getLangchainMessage({
+                lc_kwargs: {
+                  content: "4242 4242 4242 4242",
+                  additional_kwargs: {
+                    function_call: {
+                      name: "sensitive_fn",
+                      args: '{"secret":"value"}',
+                    },
+                  },
+                },
+              }),
+              content: "[REDACTED]",
+              additional_kwargs: {
+                function_call: {
+                  name: "safe_fn",
+                  args: "{}",
+                },
+              },
+            },
+            {
+              ...getLangchainMessage({
+                lc_kwargs: {
+                  content: "should-not-leak",
+                },
+              }),
+              content: "",
+            },
+            {
+              ...getLangchainMessage({
+                lc_kwargs: {
+                  content: "should-not-leak-null",
+                  additional_kwargs: {
+                    function_call: {
+                      name: "secret_fn",
+                      args: "{}",
+                    },
+                  },
+                },
+              }),
+              content: null,
+              additional_kwargs: null,
+            },
+            {
+              ...getLangchainMessage({
+                lc_kwargs: {
+                  content: "should-not-leak-undefined",
+                  additional_kwargs: {
+                    function_call: {
+                      name: "secret_fn",
+                      args: "{}",
+                    },
+                  },
+                },
+              }),
+              content: undefined,
+              additional_kwargs: undefined,
+            },
+          ],
+        ],
+      });
+      expect(result).toEqual({
+        [SemanticConventions.LLM_INPUT_MESSAGES]: [
+          {
+            "message.role": "user",
+            "message.content": "[REDACTED]",
+            "message.function_call_name": "safe_fn",
+            "message.function_call_arguments_json": "{}",
+          },
+          {
+            "message.role": "user",
+            "message.content": "",
+          },
+          {
+            "message.role": "user",
+          },
+          {
+            "message.role": "user",
+          },
+        ],
+      });
+    });
   });
 
   describe("formatOutputMessages", () => {
