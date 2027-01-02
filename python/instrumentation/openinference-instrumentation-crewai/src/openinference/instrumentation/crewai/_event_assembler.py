@@ -15,9 +15,12 @@ from opentelemetry.context import Context
 from openinference.instrumentation import (
     OITracer,
     get_attributes_from_context,
-    get_output_attributes,
 )
-from openinference.instrumentation.crewai._wrappers import _flatten
+from openinference.instrumentation.crewai._wrappers import (
+    _flatten,
+    _get_output_attributes,
+    _hides_inputs,
+)
 from openinference.semconv.trace import (
     OpenInferenceSpanKindValues,
     SpanAttributes,
@@ -28,6 +31,14 @@ logger.addHandler(logging.NullHandler())
 
 _MAX_BUFFERED_EVENT_ENTRIES = 1024
 _MAX_OPEN_ENTRY_AGE_SECONDS = 300.0
+
+# Events that start a whole run. CrewAI takes their parent from a context-local
+# scope stack, which keeps the started ids of a run that was cancelled
+# (`asyncio.CancelledError` skips CrewAI's end events), so the next run in the
+# same task names the cancelled run's still-open span as its parent.
+_RUN_STARTING_EVENT_TYPES = frozenset(
+    {"crew_kickoff_started", "flow_started", "lite_agent_execution_started"}
+)
 
 
 @dataclass(frozen=True)
@@ -66,6 +77,7 @@ class _SpanEntry:
     context_attributes: dict[str, Any]
     opened_at_monotonic: float
     agent_hint_keys: Optional[_AgentHintKeys] = None
+    hide_inputs: bool = False
 
 
 @dataclass
@@ -109,6 +121,7 @@ class CrewAIEventAssembler:
 
     def start_span(self, event: Any, spec: _SpanStartSpec) -> None:
         context_attributes = dict(get_attributes_from_context())
+        hide_inputs = _hides_inputs(self._tracer)
 
         def start(parent_context: Context) -> None:
             span_attributes = dict(
@@ -144,6 +157,7 @@ class CrewAIEventAssembler:
                     context_attributes=context_attributes,
                     opened_at_monotonic=self._now_monotonic(),
                     agent_hint_keys=agent_hint_keys,
+                    hide_inputs=hide_inputs,
                 )
                 self._spans[event_id] = span_entry
                 pending_end = self._pending_ends.pop(event_id, None)
@@ -301,7 +315,7 @@ class CrewAIEventAssembler:
             else:
                 span.set_status(trace_api.StatusCode.OK)
                 if spec.output is not None:
-                    span.set_attributes(dict(get_output_attributes(spec.output)))
+                    span.set_attributes(_get_output_attributes(spec.output, entry.hide_inputs))
             if spec.attributes:
                 span.set_attributes(spec.attributes)
             if entry.context_attributes:
@@ -574,9 +588,31 @@ class CrewAIEventAssembler:
                         exc_info=True,
                     )
 
+    @staticmethod
+    def _is_from_another_trace(
+        event: Any, parent_context: Context, caller_context: Context
+    ) -> bool:
+        """
+        A run that starts under a span of the caller's stays in the caller's trace. If
+        the parent CrewAI names for it sits in another trace, that parent is left over
+        from an earlier run (see `_RUN_STARTING_EVENT_TYPES`).
+        """
+        if str(getattr(event, "type", "") or "") not in _RUN_STARTING_EVENT_TYPES:
+            return False
+        caller_span_context = trace_api.get_current_span(caller_context).get_span_context()
+        if not caller_span_context.is_valid:
+            return False
+        parent_span_context = trace_api.get_current_span(parent_context).get_span_context()
+        return parent_span_context.trace_id != caller_span_context.trace_id
+
     def _with_resolved_parent_context(
-        self, event: Any, callback: Callable[[Context], None]
+        self,
+        event: Any,
+        callback: Callable[[Context], None],
+        caller_context: Optional[Context] = None,
     ) -> None:
+        if caller_context is None:
+            caller_context = context_api.get_current()
         parent_event_id = getattr(event, "parent_event_id", None)
         if not parent_event_id:
             if (fallback_context := self._get_fallback_parent_context(event)) is not None:
@@ -586,10 +622,13 @@ class CrewAIEventAssembler:
             return
 
         if (parent_context := self._get_context_for_event(parent_event_id)) is not None:
+            if self._is_from_another_trace(event, parent_context, caller_context):
+                callback(caller_context)
+                return
             callback(parent_context)
             return
 
         def retry() -> None:
-            self._with_resolved_parent_context(event, callback)
+            self._with_resolved_parent_context(event, callback, caller_context)
 
         self._queue_pending_start(parent_event_id, retry)

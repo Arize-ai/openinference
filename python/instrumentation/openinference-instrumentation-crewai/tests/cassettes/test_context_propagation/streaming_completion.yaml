@@ -1,0 +1,40 @@
+interactions:
+- request:
+    body: '{"messages":[],"model":"gpt-4.1-nano","stream":true}'
+    headers: {}
+    method: POST
+    uri: https://api.openai.com/v1/chat/completions
+  response:
+    body:
+      string: 'data: {"id": "chatcmpl-stream1", "object": "chat.completion.chunk", "created": 1772670250,
+        "model": "gpt-4.1-nano-2025-04-14", "service_tier": "default", "system_fingerprint": "fp_bd6a3c7cbd",
+        "choices": [{"index": 0, "delta": {"role": "assistant", "content": "", "refusal": null}, "logprobs":
+        null, "finish_reason": null}]}
+
+
+        data: {"id": "chatcmpl-stream1", "object": "chat.completion.chunk", "created": 1772670250, "model":
+        "gpt-4.1-nano-2025-04-14", "service_tier": "default", "system_fingerprint": "fp_bd6a3c7cbd", "choices":
+        [{"index": 0, "delta": {"content": "2 + 2"}, "logprobs": null, "finish_reason": null}]}
+
+
+        data: {"id": "chatcmpl-stream1", "object": "chat.completion.chunk", "created": 1772670250, "model":
+        "gpt-4.1-nano-2025-04-14", "service_tier": "default", "system_fingerprint": "fp_bd6a3c7cbd", "choices":
+        [{"index": 0, "delta": {"content": " equals 4."}, "logprobs": null, "finish_reason": null}]}
+
+
+        data: {"id": "chatcmpl-stream1", "object": "chat.completion.chunk", "created": 1772670250, "model":
+        "gpt-4.1-nano-2025-04-14", "service_tier": "default", "system_fingerprint": "fp_bd6a3c7cbd", "choices":
+        [{"index": 0, "delta": {}, "logprobs": null, "finish_reason": "stop"}]}
+
+
+        data: [DONE]
+
+
+        '
+    headers:
+      content-type:
+      - text/event-stream; charset=utf-8
+    status:
+      code: 200
+      message: OK
+version: 1

@@ -3,7 +3,9 @@ from __future__ import annotations
 import contextvars
 import json
 import logging
+import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from enum import Enum
 from inspect import signature
 from typing import (
@@ -16,7 +18,6 @@ from typing import (
     Mapping,
     Optional,
     Tuple,
-    cast,
 )
 
 from opentelemetry import context as context_api
@@ -24,8 +25,11 @@ from opentelemetry import trace as trace_api
 from opentelemetry.util.types import AttributeValue
 
 from openinference.instrumentation import (
+    REDACTED_VALUE,
     OITracer,
+    TraceConfig,
     get_attributes_from_context,
+    get_current_trace_config,
     get_input_attributes,
     get_output_attributes,
     safe_json_dumps,
@@ -87,29 +91,97 @@ class SafeJSONEncoder(json.JSONEncoder):
             return repr(o)
 
 
-# Prefer CrewAI's own Pydantic serialization so span input tracks the agent schema
-# that callers see, but trim fields that are cyclic, runtime-only, or not JSON-safe.
-_AGENT_MODEL_DUMP_EXCLUDE: Dict[str, Any] = {
-    # Cyclic graph back to the crew/task graph.
-    "crew": True,
-    # Runtime model/client objects rather than declarative agent input.
-    "llm": True,
-    "function_calling_llm": True,
-    # Executor state includes live objects that are not useful in telemetry.
-    "agent_executor": True,
-    "executor_class": True,
-    "tools_handler": True,
-    # Callback and guardrail hooks are runtime callables/configuration, not user input.
-    "callbacks": True,
-    "step_callback": True,
-    "guardrail": True,
-    # BaseTool embeds class/function objects by default, which do not survive JSON
-    # serialization and add noise to the span payload.
-    "tools": {"__all__": {"args_schema": True, "cache_function": True}},
-}
+def _hides_inputs(tracer: Any) -> bool:
+    config = getattr(tracer, "_self_config", None)
+    if not isinstance(config, TraceConfig):
+        return False
+    return bool(get_current_trace_config(config).hide_inputs)
 
 
-def _serialize_agent_input_fallback(agent: Any) -> Dict[str, Any]:
+# Fields of CrewAI's result objects that repeat what went into the call: the
+# interpolated task description and expected output, the task name (which falls back
+# to the description), a summary of the description, the agent's interpolated role,
+# and the LLM messages, which hold the system prompt and the user's input.
+_RESULT_INPUT_FIELDS = (
+    "description",
+    "expected_output",
+    "name",
+    "summary",
+    "agent",
+    "agent_role",
+    "messages",
+)
+
+_RESULT_TYPES = ("TaskOutput", "CrewOutput", "LiteAgentOutput")
+
+
+def _is_crewai_result(value: Any) -> bool:
+    value_type = type(value)
+    return value_type.__name__ in _RESULT_TYPES and value_type.__module__.startswith("crewai.")
+
+
+def _without_input_fields(result: Any) -> Any:
+    # Only the result object's own fields and those of a crew's task outputs are
+    # dropped; the application's structured output (`pydantic`, `json_dict`) is kept.
+    if not isinstance(result, Mapping):
+        return result
+    trimmed = {key: value for key, value in result.items() if key not in _RESULT_INPUT_FIELDS}
+    tasks_output = trimmed.get("tasks_output")
+    if isinstance(tasks_output, list):
+        trimmed["tasks_output"] = [_without_input_fields(task) for task in tasks_output]
+    return trimmed
+
+
+def _get_output_attributes(response: Any, hide_inputs: bool) -> Dict[str, AttributeValue]:
+    """
+    Output attributes for a CrewAI result. `TaskOutput`, `CrewOutput` and
+    `LiteAgentOutput` repeat the call's inputs, so when inputs are hidden those
+    fields are left out of `output.value`. Any other value is recorded as it is.
+    """
+    if hide_inputs and _is_crewai_result(response):
+        try:
+            dumped = response.model_dump(mode="json")
+        except Exception:
+            logger.debug("Failed to serialize CrewAI output", exc_info=True)
+            return dict(get_output_attributes(REDACTED_VALUE))
+        return dict(
+            get_output_attributes(
+                _without_input_fields(dumped), mime_type=OpenInferenceMimeTypeValues.JSON
+            )
+        )
+    return dict(get_output_attributes(response))
+
+
+def _get_agent_role(agent: Any, hide_inputs: bool = False) -> str:
+    """
+    The agent's role for span names and graph nodes. CrewAI interpolates kickoff inputs
+    into the role, so when inputs are hidden the role template it started from is used.
+    """
+    role = getattr(agent, "role", None)
+    if hide_inputs:
+        original_role = getattr(agent, "_original_role", None)
+        if isinstance(original_role, str) and original_role:
+            role = original_role
+    return str(role or "").strip()
+
+
+def _serialize_tool_input(tool: Any) -> Any:
+    # Record only what identifies the tool. `str(tool)` and `model_dump()` print every
+    # field of the tool, including credentials such as an `api_key` held on the tool.
+    name = getattr(tool, "name", None)
+    if name is None:
+        return type(tool).__name__
+    serialized_tool: Dict[str, Any] = {"name": str(name)}
+    description = getattr(tool, "description", None)
+    if description:
+        serialized_tool["description"] = str(description)
+    return serialized_tool
+
+
+def _serialize_agent_input(agent: Any) -> Dict[str, Any]:
+    # An allowlist rather than `model_dump()`: agents carry credentials in fields such as
+    # `mcps` (server headers and env), `embedder` (API keys) and fields that applications
+    # add on their own Agent subclasses, none of which belongs in a span.
     serialized_agent: Dict[str, Any] = {
         "role": str(getattr(agent, "role", "") or ""),
         "goal": str(getattr(agent, "goal", "") or ""),
@@ -128,41 +200,21 @@ def _serialize_agent_input_fallback(agent: Any) -> Dict[str, Any]:
     if agent_key is not None:
         serialized_agent["key"] = str(agent_key)
 
+    tools = getattr(agent, "tools", None)
+    if isinstance(tools, (list, tuple)):
+        serialized_agent["tools"] = [_serialize_tool_input(tool) for tool in tools]
+
     return serialized_agent
 
 
-def _serialize_agent_input(agent: Any) -> Dict[str, Any]:
-    model_dump = getattr(agent, "model_dump", None)
-    if callable(model_dump):
-        try:
-            # `mode="json"` normalizes values like UUIDs into JSON-safe primitives.
-            serialized_agent = cast(
-                Dict[str, Any],
-                model_dump(mode="json", exclude=_AGENT_MODEL_DUMP_EXCLUDE),
-            )
-            # Pydantic's exclude may not strip these from tool items in newer
-            # crewai versions (e.g. 1.14+) where BaseTool serializes args_schema
-            # as an instance field rather than a ClassVar. Post-process to ensure
-            # non-JSON-safe and noisy fields are always removed.
-            tools = serialized_agent.get("tools")
-            if isinstance(tools, list):
-                for tool in tools:
-                    if isinstance(tool, dict):
-                        tool.pop("args_schema", None)
-                        tool.pop("cache_function", None)
-            # `key` is useful for debugging span payloads, but is not guaranteed to be
-            # part of CrewAI's dumped schema across versions, so attach it explicitly.
-            agent_key = getattr(agent, "key", None)
-            if agent_key is not None:
-                serialized_agent["key"] = str(agent_key)
-            return serialized_agent
-        except Exception:
-            logger.debug("Failed to serialize CrewAI agent input via model_dump", exc_info=True)
-    return _serialize_agent_input_fallback(agent)
-
-
 def _serialize_input_argument(argument_name: str, argument_value: Any) -> Any:
-    if argument_name != "agent" or argument_value is None:
+    if argument_value is None:
+        return argument_value
+
+    if argument_name == "tools" and isinstance(argument_value, (list, tuple)):
+        return [_serialize_tool_input(tool) for tool in argument_value]
+
+    if argument_name != "agent":
         return argument_value
 
     if not all(hasattr(argument_value, attr) for attr in ("role", "goal", "backstory")):
@@ -172,7 +224,7 @@ def _serialize_input_argument(argument_name: str, argument_value: Any) -> Any:
         return _serialize_agent_input(argument_value)
     except Exception:
         logger.debug("Failed to serialize CrewAI agent input", exc_info=True)
-        return argument_value
+        return {"role": str(getattr(argument_value, "role", "") or "")}
 
 
 def _flatten(mapping: Optional[Mapping[str, Any]]) -> Iterator[Tuple[str, AttributeValue]]:
@@ -254,7 +306,7 @@ def _get_crew_name(crew: Any) -> str:
     return "Crew"
 
 
-def _get_flow_name(flow: Any) -> str:
+def _get_flow_name(flow: Any, hide_inputs: bool = False) -> str:
     """Generate a meaningful flow name for span naming."""
     # First try to use flow.name attribute (user-friendly name)
     if hasattr(flow, "name") and flow.name and flow.name.strip():
@@ -262,6 +314,11 @@ def _get_flow_name(flow: Any) -> str:
         # If it's not just the default "flow", use it
         if flow_name.lower() != "flow":
             return flow_name
+
+    # CrewAI takes the flow id from an `id` kickoff input, so it names the span only
+    # when inputs are recorded.
+    if hide_inputs:
+        return type(flow).__name__
 
     # Fallback to Flow with ID
     if hasattr(flow, "flow_id") and flow.flow_id is not None:
@@ -310,14 +367,16 @@ def _get_tool_span_name(instance: Any, wrapped: Callable[..., Any]) -> str:
         return str(base_method)
 
 
-def _get_execute_core_span_name(instance: Any, wrapped: Callable[..., Any], agent: Any) -> str:
+def _get_execute_core_span_name(
+    instance: Any, wrapped: Callable[..., Any], agent: Any, hide_inputs: bool = False
+) -> str:
     """Generate a meaningful task span name using agent role."""
     base_method = wrapped.__name__
 
     if not instance:
         return str(base_method)
 
-    agent_role = str(getattr(agent, "role", "") or "").strip()
+    agent_role = _get_agent_role(agent, hide_inputs)
     task_name = str(getattr(instance, "name", "") or "").strip()
 
     if agent_role and task_name:
@@ -329,12 +388,14 @@ def _get_execute_core_span_name(instance: Any, wrapped: Callable[..., Any], agen
     return base_method
 
 
-def _find_parent_agent(current_role: str, agents: List[Any]) -> Optional[str]:
+def _find_parent_agent(
+    current_role: str, agents: List[Any], hide_inputs: bool = False
+) -> Optional[str]:
     for i, a in enumerate(agents):
         if a.role == current_role and i != 0:
             parent_agent = agents[i - 1]
             if parent_agent.role:
-                return cast(str, parent_agent.role)
+                return _get_agent_role(parent_agent, hide_inputs)
     return None
 
 
@@ -368,7 +429,8 @@ class _ExecuteCoreWrapper:
             return wrapped(*args, **kwargs)
         # Enhanced task naming - use meaningful agent role instead of generic "Task._execute_core"
         agent = args[0] if args else kwargs.get("agent")
-        span_name = _get_execute_core_span_name(instance, wrapped, agent)
+        hide_inputs = _hides_inputs(self._tracer)
+        span_name = _get_execute_core_span_name(instance, wrapped, agent, hide_inputs)
         input_value = _get_input_value(wrapped, *args, **kwargs)
         with self._tracer.start_as_current_span(
             span_name,
@@ -388,18 +450,20 @@ class _ExecuteCoreWrapper:
             agent = args[0] if args else None
             # Conditionally set attributes for the agent, crew, and task
             if agent:
-                span.set_attribute(SpanAttributes.GRAPH_NODE_ID, agent.role)
+                span.set_attribute(
+                    SpanAttributes.GRAPH_NODE_ID, _get_agent_role(agent, hide_inputs)
+                )
                 crew = agent.crew
                 if crew:
                     span.set_attribute("crew_key", crew.key)
                     span.set_attribute("crew_id", str(crew.id))
 
                     # Find the current agent, the previous agent is the parent node
-                    parent_agent_role = _find_parent_agent(agent.role, crew.agents)
+                    parent_agent_role = _find_parent_agent(agent.role, crew.agents, hide_inputs)
                     if parent_agent_role:
                         span.set_attribute(SpanAttributes.GRAPH_NODE_PARENT_ID, parent_agent_role)
 
-                    if crew.share_crew:
+                    if crew.share_crew and not hide_inputs:
                         span.set_attribute("formatted_description", instance.description)
                         span.set_attribute("formatted_expected_output", instance.expected_output)
 
@@ -412,7 +476,7 @@ class _ExecuteCoreWrapper:
                 raise
 
             span.set_status(trace_api.StatusCode.OK)
-            span.set_attributes(dict(get_output_attributes(response)))
+            span.set_attributes(_get_output_attributes(response, hide_inputs))
             span.set_attributes(dict(get_attributes_from_context()))
         return response
 
@@ -434,12 +498,57 @@ class _ExecuteWithoutTimeoutContextDescriptor:
         if instance is None:
             return self
         ctx = contextvars.copy_context()
+        caller_thread_id = threading.get_ident()
         bound = self._original.__get__(instance, owner)
 
         def run_in_context(*args: Any, **kwargs: Any) -> Any:
+            # Called on the thread that looked the method up, the method runs in the
+            # caller's own context, so ContextVar changes it makes stay visible to the
+            # caller. Only a call on another thread needs the copied context.
+            if threading.get_ident() == caller_thread_id:
+                return bound(*args, **kwargs)
             return ctx.run(bound, *args, **kwargs)
 
         return run_in_context
+
+
+class _ContextPropagatingThreadPoolExecutor(ThreadPoolExecutor):
+    """
+    Stands in for `ThreadPoolExecutor` in CrewAI modules whose pool threads run
+    instrumented code (an in-loop `Flow.kickoff`, parallel native tool calls). Each
+    submitted call runs in a copy of the submitting thread's context, so
+    `suppress_tracing`, `using_trace_config` and the active span carry over.
+    """
+
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> "Future[Any]":
+        ctx = contextvars.copy_context()
+        return super().submit(ctx.run, fn, *args, **kwargs)
+
+
+def _create_chunk_generator_in_context(
+    wrapped: Callable[..., Any],
+    instance: Any,
+    args: Tuple[Any, ...],
+    kwargs: Mapping[str, Any],
+) -> Any:
+    """
+    Wraps CrewAI's `create_chunk_generator(state, run_func, output_holder)`, which runs
+    `run_func` (the streaming `kickoff`) on a new thread once the caller starts
+    iterating. `run_func` runs in the context of the `kickoff(stream=True)` call.
+    """
+    ctx = contextvars.copy_context()
+
+    def in_context(run_func: Callable[..., Any]) -> Callable[..., Any]:
+        def run_in_context(*run_args: Any, **run_kwargs: Any) -> Any:
+            return ctx.run(run_func, *run_args, **run_kwargs)
+
+        return run_in_context
+
+    if len(args) >= 2 and callable(args[1]):
+        args = (args[0], in_context(args[1]), *args[2:])
+    elif callable(kwargs.get("run_func")):
+        kwargs = {**kwargs, "run_func": in_context(kwargs["run_func"])}
+    return wrapped(*args, **kwargs)
 
 
 class _CrewKickoffWrapper:
@@ -472,16 +581,18 @@ class _CrewKickoffWrapper:
         ) as span:
             crew = instance
             inputs = kwargs.get("inputs", None) or (args[0] if args else None)
+            hide_inputs = _hides_inputs(self._tracer)
 
             if inputs is not None:
                 span.set_attributes(dict(get_input_attributes(inputs)))
                 # Extract Kickoff ID (Only available when using CrewAI AMP API)
-                if isinstance(inputs, dict) and "id" in inputs:
+                if isinstance(inputs, dict) and "id" in inputs and not hide_inputs:
                     span.set_attribute("kickoff_id", str(inputs["id"]))
 
             span.set_attribute("crew_key", crew.key)
             span.set_attribute("crew_id", str(crew.id))
-            span.set_attribute("crew_inputs", json.dumps(inputs) if inputs else "")
+            if not hide_inputs:
+                span.set_attribute("crew_inputs", json.dumps(inputs) if inputs else "")
             span.set_attribute(
                 "crew_agents",
                 json.dumps(
@@ -489,9 +600,13 @@ class _CrewKickoffWrapper:
                         {
                             "key": agent.key,
                             "id": str(agent.id),
-                            "role": agent.role,
-                            "goal": agent.goal,
-                            "backstory": agent.backstory,
+                            "role": _get_agent_role(agent, hide_inputs),
+                            # CrewAI interpolates kickoff inputs into the goal and backstory.
+                            **(
+                                {}
+                                if hide_inputs
+                                else {"goal": agent.goal, "backstory": agent.backstory}
+                            ),
                             "verbose?": agent.verbose,
                             "max_iter": agent.max_iter,
                             "max_rpm": agent.max_rpm,
@@ -508,13 +623,24 @@ class _CrewKickoffWrapper:
                     [
                         {
                             "id": str(task.id),
-                            "description": task.description,
-                            "expected_output": task.expected_output,
+                            # CrewAI interpolates kickoff inputs into the task text.
+                            **(
+                                {}
+                                if hide_inputs
+                                else {
+                                    "description": task.description,
+                                    "expected_output": task.expected_output,
+                                }
+                            ),
                             "async_execution?": task.async_execution,
                             "human_input?": task.human_input,
-                            "agent_role": task.agent.role if task.agent else "None",
+                            "agent_role": _get_agent_role(task.agent, hide_inputs)
+                            if task.agent
+                            else "None",
                             "agent_key": task.agent.key if task.agent else None,
-                            "context": [task.description for task in task.context]
+                            "context": None
+                            if hide_inputs
+                            else [task.description for task in task.context]
                             if isinstance(task.context, list)
                             else None,
                             "tools_names": [tool.name.casefold() for tool in task.tools or []],
@@ -531,7 +657,7 @@ class _CrewKickoffWrapper:
                 raise
             span.set_status(trace_api.StatusCode.OK)
 
-            span.set_attributes(dict(get_output_attributes(crew_output)))
+            span.set_attributes(_get_output_attributes(crew_output, hide_inputs))
             span.set_attributes(dict(get_attributes_from_context()))
         return crew_output
 
@@ -566,7 +692,8 @@ class _FlowKickoffWrapper:
         # emit dozens of internal node CHAIN spans per task.
         if getattr(instance, "suppress_flow_events", False):
             return wrapped(*args, **kwargs)
-        flow_name = _get_flow_name(instance)
+        hide_inputs = _hides_inputs(self._tracer)
+        flow_name = _get_flow_name(instance, hide_inputs)
         span_name = f"{flow_name}.kickoff"
         with self._tracer.start_as_current_span(
             span_name,
@@ -585,11 +712,12 @@ class _FlowKickoffWrapper:
 
             if inputs is not None:
                 span.set_attributes(dict(get_input_attributes(inputs)))
-                if isinstance(inputs, dict) and "id" in inputs:
+                if isinstance(inputs, dict) and "id" in inputs and not hide_inputs:
                     span.set_attribute("kickoff_id", str(inputs["id"]))
 
-            span.set_attribute("flow_id", str(flow.flow_id))
-            span.set_attribute("flow_inputs", json.dumps(inputs) if inputs else "")
+            if not hide_inputs:
+                span.set_attribute("flow_id", str(flow.flow_id))
+                span.set_attribute("flow_inputs", json.dumps(inputs) if inputs else "")
 
             # Signal to the async wrapper that the span already exists for this flow.
             # Store the flow_id (not a plain boolean) so that nested flows with different
@@ -605,7 +733,7 @@ class _FlowKickoffWrapper:
                 _flow_span_in_progress.reset(token)
 
             span.set_status(trace_api.StatusCode.OK)
-            span.set_attributes(dict(get_output_attributes(flow_output)))
+            span.set_attributes(_get_output_attributes(flow_output, hide_inputs))
             span.set_attributes(dict(get_attributes_from_context()))
         return flow_output
 
@@ -635,7 +763,8 @@ class _FlowKickoffAsyncWrapper:
         if _flow_span_in_progress.get() == str(instance.flow_id):
             return await wrapped(*args, **kwargs)
         # Enhanced flow naming - use meaningful flow name instead of generic "Flow.kickoff"
-        flow_name = _get_flow_name(instance)
+        hide_inputs = _hides_inputs(self._tracer)
+        flow_name = _get_flow_name(instance, hide_inputs)
         span_name = f"{flow_name}.kickoff"
         with self._tracer.start_as_current_span(
             span_name,
@@ -655,11 +784,12 @@ class _FlowKickoffAsyncWrapper:
             if inputs is not None:
                 span.set_attributes(dict(get_input_attributes(inputs)))
                 # Extract Kickoff ID (Only available when using CrewAI AMP API)
-                if isinstance(inputs, dict) and "id" in inputs:
+                if isinstance(inputs, dict) and "id" in inputs and not hide_inputs:
                     span.set_attribute("kickoff_id", str(inputs["id"]))
 
-            span.set_attribute("flow_id", str(flow.flow_id))
-            span.set_attribute("flow_inputs", json.dumps(inputs) if inputs else "")
+            if not hide_inputs:
+                span.set_attribute("flow_id", str(flow.flow_id))
+                span.set_attribute("flow_inputs", json.dumps(inputs) if inputs else "")
 
             try:
                 flow_output = await wrapped(*args, **kwargs)
@@ -669,7 +799,7 @@ class _FlowKickoffAsyncWrapper:
                 raise
             span.set_status(trace_api.StatusCode.OK)
 
-            span.set_attributes(dict(get_output_attributes(flow_output)))
+            span.set_attributes(_get_output_attributes(flow_output, hide_inputs))
             span.set_attributes(dict(get_attributes_from_context()))
         return flow_output
 
@@ -702,7 +832,8 @@ class _FlowExecuteMethodWrapper:
         method_name = args[0] if args else kwargs.get("method_name", "unknown")
         node_type = _get_flow_method_type(instance, method_name)
 
-        flow_name = _get_flow_name(instance)
+        hide_inputs = _hides_inputs(self._tracer)
+        flow_name = _get_flow_name(instance, hide_inputs)
         span_name = f"{flow_name}.{method_name}"
         with self._tracer.start_as_current_span(
             span_name,
@@ -722,7 +853,7 @@ class _FlowExecuteMethodWrapper:
             # response is tuple[Any, str | None] — first element is the actual result
             node_result = response[0] if isinstance(response, tuple) else response
             if node_result is not None:
-                span.set_attributes(dict(get_output_attributes(node_result)))
+                span.set_attributes(_get_output_attributes(node_result, hide_inputs))
             span.set_attributes(dict(get_attributes_from_context()))
         return response
 
@@ -745,7 +876,8 @@ class _AgentKickoffWrapper:
     ) -> Any:
         if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
             return wrapped(*args, **kwargs)
-        role = getattr(instance, "role", None)
+        hide_inputs = _hides_inputs(self._tracer)
+        role = _get_agent_role(instance, hide_inputs)
         span_name = f"{role}.kickoff" if role else "Agent.kickoff"
         input_value = _get_input_value(wrapped, *args, **kwargs)
         with self._tracer.start_as_current_span(
@@ -759,9 +891,9 @@ class _AgentKickoffWrapper:
             )
             if role:
                 span.set_attribute(SpanAttributes.GRAPH_NODE_ID, role)
-            if getattr(instance, "goal", None):
+            if getattr(instance, "goal", None) and not hide_inputs:
                 span.set_attribute("agent.goal", str(instance.goal))
-            if getattr(instance, "backstory", None):
+            if getattr(instance, "backstory", None) and not hide_inputs:
                 span.set_attribute("agent.backstory", str(instance.backstory))
             if getattr(instance, "tools", None):
                 try:
@@ -781,7 +913,7 @@ class _AgentKickoffWrapper:
             finally:
                 _agent_kickoff_active.reset(token)
             span.set_status(trace_api.StatusCode.OK)
-            span.set_attributes(dict(get_output_attributes(response)))
+            span.set_attributes(_get_output_attributes(response, hide_inputs))
             span.set_attributes(dict(get_attributes_from_context()))
         return response
 
