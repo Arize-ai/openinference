@@ -332,23 +332,33 @@ function parseMessage(messageData: Record<string, unknown>): LLMMessage {
     message[SemanticConventions.MESSAGE_ROLE] = maybeRole;
   }
 
-  const messageKwargs = messageData.lc_kwargs;
-  if (!isObject(messageKwargs)) {
-    return message;
-  }
-  const maybeContent = getContentFromMessageData(messageKwargs);
-  if (maybeContent != null) {
-    message[SemanticConventions.MESSAGE_CONTENT] = maybeContent;
-  } else if (Array.isArray(messageKwargs.content)) {
-    const contents = messageKwargs.content
-      .map(parseMessageContentBlock)
-      .filter((content): content is LLMMessageContent => content != null);
-    if (contents.length > 0) {
-      message[SemanticConventions.MESSAGE_CONTENTS] = contents;
+  // Prefer the message instance's own fields over lc_kwargs so in-place
+  // redactions (e.g. reassigning message.content or additional_kwargs) are respected.
+  const messageKwargs = isObject(messageData.lc_kwargs) ? messageData.lc_kwargs : undefined;
+  const hasOwnContent =
+    messageData.content !== undefined ||
+    Object.prototype.hasOwnProperty.call(messageData, "content");
+  const contentSource = hasOwnContent ? messageData : messageKwargs;
+  if (contentSource != null) {
+    const maybeContent = getContentFromMessageData(contentSource);
+    if (maybeContent != null) {
+      message[SemanticConventions.MESSAGE_CONTENT] = maybeContent;
+    } else if (Array.isArray(contentSource.content)) {
+      const contents = contentSource.content
+        .map(parseMessageContentBlock)
+        .filter((content): content is LLMMessageContent => content != null);
+      if (contents.length > 0) {
+        message[SemanticConventions.MESSAGE_CONTENTS] = contents;
+      }
     }
   }
 
-  const additionalKwargs = messageKwargs.additional_kwargs;
+  const hasOwnAdditionalKwargs =
+    messageData.additional_kwargs !== undefined ||
+    Object.prototype.hasOwnProperty.call(messageData, "additional_kwargs");
+  const additionalKwargs = hasOwnAdditionalKwargs
+    ? messageData.additional_kwargs
+    : messageKwargs?.additional_kwargs;
   if (!isObject(additionalKwargs)) {
     return message;
   }
