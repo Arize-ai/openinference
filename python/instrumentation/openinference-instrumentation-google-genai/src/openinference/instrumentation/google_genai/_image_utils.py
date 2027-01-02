@@ -1,5 +1,6 @@
 import base64
-from typing import Any
+from collections.abc import Collection, Mapping
+from typing import Any, TypeGuard
 
 from openinference.instrumentation import REDACTED_VALUE
 from openinference.instrumentation.config import is_base64_url
@@ -99,6 +100,12 @@ def _redact_images_with_change(
         )
     if isinstance(value, (bytes, bytearray, memoryview)):
         return base64.urlsafe_b64encode(value).decode("ascii"), False
+    if isinstance(value, Collection) and not isinstance(value, (str, Mapping)):
+        return _redact_images_with_change(
+            list(value),
+            hide_input_images=hide_input_images,
+            base64_image_max_length=base64_image_max_length,
+        )
     if not isinstance(value, dict):
         return value, False
 
@@ -114,16 +121,10 @@ def _redact_images_with_change(
                     values[key] = REDACTED_VALUE
                     changed = True
         else:
-            image_mime_type = (
-                mime_type
-                if isinstance(mime_type, str) and mime_type.startswith("image/")
-                else "image/png"
-                if value.get("type") == "image" and mime_type is None
-                else None
-            )
+            # a type "image" block without an image/* MIME type is measured as image/png
+            image_mime_type = mime_type if _is_image_mime_type(mime_type) else "image/png"
             if (
-                image_mime_type is not None
-                and (image_url_length := _get_image_url_length(values.get("data"), image_mime_type))
+                (image_url_length := _get_image_url_length(values.get("data"), image_mime_type))
                 is not None
                 and image_url_length > base64_image_max_length
                 and values.get("data") != REDACTED_VALUE
@@ -154,11 +155,12 @@ def _redact_images_with_change(
     return {key: item for key, (item, _) in dict_results.items()}, changed
 
 
+def _is_image_mime_type(mime_type: Any) -> TypeGuard[str]:
+    return isinstance(mime_type, str) and mime_type.lower().startswith("image/")
+
+
 def _is_image_container(value: dict[str, Any]) -> bool:
-    mime_type = value.get("mime_type")
-    if isinstance(mime_type, str) and mime_type.startswith("image/"):
-        return True
-    return value.get("type") == "image"
+    return _is_image_mime_type(value.get("mime_type")) or value.get("type") == "image"
 
 
 def _get_image_url_length(data: Any, mime_type: str) -> int | None:

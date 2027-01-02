@@ -3,7 +3,9 @@
 import asyncio
 import base64
 import json
+import sys
 import time
+import tracemalloc
 from contextlib import asynccontextmanager, suppress
 from typing import Any, AsyncIterator, Iterator, Optional, Sequence, Union
 
@@ -2736,3 +2738,236 @@ async def test_voice_sample_in_config_is_not_recorded(
         "response_modalities": ["AUDIO"],
         "speech_config": {"voice_config": {"replicated_voice_config": {"mime_type": "audio/wav"}}},
     }
+
+
+# ----- scanner findings: unbounded work and memory in the Live tracer (issue #4754) -----
+
+
+def _streamed_frames(*frames: dict[str, Any]) -> dict[str, Any]:
+    """Merges several `_streamed_call` frames into one message, as the server may send."""
+    return {
+        "toolCall": {
+            "functionCalls": [call for f in frames for call in f["toolCall"]["functionCalls"]]
+        }
+    }
+
+
+# ANT-2026-3BP955B0
+async def test_streamed_tool_call_pieces_do_not_copy_the_arguments_for_every_piece(
+    instrument: GoogleGenAIInstrumentor,
+    websocket: FakeWebSocket,
+    client: genai.Client,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    # A large argument is followed by one message that streams it on in many small pieces.
+    # Recording a piece must cost the size of the piece, not of everything received so far.
+    size, pieces = 100_000, 1_000
+    async with client.aio.live.connect(model=MODEL) as session:
+        await session.send_client_content(turns=_user("write"))
+        websocket.push(
+            {
+                "toolCall": {
+                    "functionCalls": [
+                        {
+                            "id": "call-1",
+                            "name": "get_weather",
+                            "args": {"text": "x" * size},
+                            "willContinue": True,
+                        }
+                    ]
+                }
+            },
+            _streamed_frames(
+                *[
+                    _streamed_call(jsonPath="$.text", stringValue="y", willContinue=True)
+                    for _ in range(pieces)
+                ]
+            ),
+        )
+        await session._receive()
+        tracemalloc.start()
+        try:
+            await session._receive()
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        websocket.push(_streamed_call(will_continue=False))
+        await session._receive()
+
+    tool = next(span for span in _spans(in_memory_span_exporter) if _kind(span) == "TOOL")
+    text = json.loads(str((tool.attributes or {})[SpanAttributes.INPUT_VALUE]))["text"]
+    assert text == "x" * size + "y" * pieces
+    # Recording a piece must not copy the whole argument, which would cost about
+    # size * pieces. The SDK's own parsing of the message peaks at about 20 * size.
+    assert peak < 50 * size, f"peak {peak / 1e6:.0f} MB while recording {pieces} pieces"
+
+
+# ANT-2026-E1R5GWCR
+async def test_streamed_tool_call_path_with_a_huge_list_index_does_not_pad_the_list(
+    instrument: GoogleGenAIInstrumentor,
+    websocket: FakeWebSocket,
+    client: genai.Client,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    async with client.aio.live.connect(model=MODEL) as session:
+        await session.send_client_content(turns=_user("rows"))
+        websocket.push(
+            _streamed_call(jsonPath="$.rows[5000000]", stringValue="x", willContinue=False)
+        )
+        await session._receive()
+        websocket.push(_text("done"), _turn_complete())
+        await _drain(session)
+
+    tool = next(span for span in _spans(in_memory_span_exporter) if _kind(span) == "TOOL")
+    recorded = str((tool.attributes or {}).get(SpanAttributes.INPUT_VALUE, ""))
+    # a 60-byte frame must not become a megabytes-long list of nulls
+    assert len(recorded) < 100_000, f"recorded {len(recorded):,} characters of arguments"
+
+
+# ANT-2026-E1R5GWCR
+async def test_streamed_tool_call_path_with_many_keys_does_not_recurse_per_key(
+    instrument: GoogleGenAIInstrumentor,
+    websocket: FakeWebSocket,
+    client: genai.Client,
+    in_memory_span_exporter: InMemorySpanExporter,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    path = "$" + ".k" * 20_000
+    async with client.aio.live.connect(model=MODEL) as session:
+        await session.send_client_content(turns=_user("deep"))
+        websocket.push(_streamed_call(jsonPath=path, stringValue="x", willContinue=False))
+        tracemalloc.start()
+        try:
+            with caplog.at_level("ERROR"):
+                await session._receive()
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+    # the path is 80 KB; each level of recursion copies the keys that remain
+    assert not [record for record in caplog.records if record.exc_info], caplog.text[-500:]
+    assert peak < 20_000_000, f"peak {peak / 1e6:.0f} MB for an 80 KB path"
+
+
+async def _push_and_receive(
+    session: live.AsyncSession, websocket: FakeWebSocket, *frames: dict[str, Any]
+) -> None:
+    websocket.push(*frames)
+    for _ in frames:
+        await session._receive()
+
+
+# ANT-2026-LVALOY3J
+@pytest.mark.parametrize("trigger", ["in_progress_turns", "new_tool_call_ids"])
+async def test_each_generation_of_a_long_interaction_does_not_record_the_whole_history(
+    trigger: str,
+    instrument: GoogleGenAIInstrumentor,
+    websocket: FakeWebSocket,
+    client: genai.Client,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    generations = 400
+    async with client.aio.live.connect(model=MODEL) as session:
+        await session.send_client_content(turns=_user("go"))
+        for number in range(generations):
+            if trigger == "in_progress_turns":
+                frames = [
+                    _text(f"word{number}"),
+                    {"serverContent": {"turnComplete": True, "interactionStatus": "IN_PROGRESS"}},
+                ]
+            else:
+                frames = [_tool_call(call_id=f"call-{number}")]
+            await _push_and_receive(session, websocket, *frames)
+
+    llms = [span for span in _spans(in_memory_span_exporter) if _kind(span) == "LLM"]
+    assert len(llms) >= generations - 1
+    messages = [
+        len(json.loads(str((span.attributes or {})[SpanAttributes.INPUT_VALUE]))["contents"])
+        for span in llms
+    ]
+    # Each generation records a bounded slice of the history, so the spans together stay
+    # linear in the number of generations rather than growing as generations ** 2 / 2.
+    assert max(messages) < generations // 4, f"{max(messages)} input messages on one span"
+
+
+# ANT-2026-Z1GT9K7F
+async def test_unanswered_non_blocking_calls_of_ended_interactions_are_not_kept_forever(
+    instrument: GoogleGenAIInstrumentor,
+    websocket: FakeWebSocket,
+    client: genai.Client,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    turns = 300
+    async with client.aio.live.connect(model=MODEL, config=NON_BLOCKING_CONFIG) as session:
+        for number in range(turns):
+            # the receive loop in the SDK's docs handles server_content first and never
+            # answers a call that arrives in the same message as turn_complete
+            call = _tool_call(call_id=f"call-{number}")
+            await _push_and_receive(session, websocket, {**call, **_turn_complete()})
+        finished = [
+            span for span in in_memory_span_exporter.get_finished_spans() if _kind(span) == "TOOL"
+        ]
+
+    # Unanswered calls of ended interactions are bounded: the oldest spans end before the
+    # session closes instead of all staying open with their arguments.
+    assert len(finished) > turns // 2, f"{len(finished)} of {turns} tool spans ended"
+
+
+class _LineCounter:
+    """Counts the line events of every function defined in one module while it is active."""
+
+    def __init__(self, filename_suffix: str) -> None:
+        self._suffix = filename_suffix
+        self.lines = 0
+
+    def _local(self, frame: Any, event: str, arg: Any) -> Any:
+        if event == "line":
+            self.lines += 1
+        return self._local
+
+    def _global(self, frame: Any, event: str, arg: Any) -> Any:
+        return self._local if frame.f_code.co_filename.endswith(self._suffix) else None
+
+    def __enter__(self) -> "_LineCounter":
+        self._previous = sys.gettrace()
+        sys.settrace(self._global)
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        sys.settrace(self._previous)
+
+
+# ANT-2026-9Z6Y3TP9
+async def test_matching_streamed_calls_does_not_walk_every_open_call(
+    instrument: GoogleGenAIInstrumentor,
+    websocket: FakeWebSocket,
+    client: genai.Client,
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    # Calls that will continue keep the generation open, so they pile up. Each new call
+    # is matched against the open ones; the work for a message must grow with its own
+    # size, not with the number of calls that are open.
+    per_message = 1_000
+
+    def message(first: int) -> dict[str, Any]:
+        return _streamed_frames(
+            *[
+                _streamed_call(call_id=f"call-{first + index}", jsonPath="$.a", stringValue="x")
+                for index in range(per_message)
+            ]
+        )
+
+    async with client.aio.live.connect(model=MODEL) as session:
+        await session.send_client_content(turns=_user("many"))
+        websocket.push(message(0), message(per_message))
+        with _LineCounter("_live.py") as first:
+            await session._receive()
+        with _LineCounter("_live.py") as second:
+            await session._receive()
+
+    # The second message has as many calls as the first, which met no open call. Matching
+    # in constant time costs the same; scanning the open calls costs dozens of times more.
+    assert second.lines < 3 * first.lines, (
+        f"{second.lines:,} lines run for {per_message} calls against {per_message} open ones, "
+        f"{first.lines:,} for the same number against none"
+    )

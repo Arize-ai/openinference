@@ -11,8 +11,8 @@ response object and returns a flat mapping of OpenInference span attributes.
 """
 
 import logging
+from collections.abc import Collection as AbcCollection
 from collections.abc import Mapping as AbcMapping
-from collections.abc import Sequence as AbcSequence
 from typing import Any, Dict, Mapping, Optional
 
 from opentelemetry.util.types import AttributeValue
@@ -57,7 +57,7 @@ def _to_builtins(value: Any) -> Any:
             logger.exception("Failed to dump %r", type(value))
     if isinstance(value, AbcMapping):
         return {str(k): _to_builtins(v) for k, v in value.items()}
-    if isinstance(value, AbcSequence) and not isinstance(value, (str, bytes)):
+    if isinstance(value, AbcCollection) and not isinstance(value, (str, bytes)):
         return [_to_builtins(v) for v in value]
     return str(value)
 

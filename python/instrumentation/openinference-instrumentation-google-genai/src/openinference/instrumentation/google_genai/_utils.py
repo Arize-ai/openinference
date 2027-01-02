@@ -18,7 +18,8 @@ from typing import (
 from opentelemetry import trace as trace_api
 from opentelemetry.util.types import AttributeValue
 
-from openinference.instrumentation import safe_json_dumps
+from openinference.instrumentation import REDACTED_VALUE, TraceConfig, safe_json_dumps
+from openinference.instrumentation.google_genai._image_utils import _redact_images_with_change
 from openinference.instrumentation.google_genai._with_span import _WithSpan
 from openinference.semconv.trace import (
     ImageAttributes,
@@ -127,6 +128,31 @@ def _io_value_and_type(obj: Any) -> _ValueAndType:
     return _ValueAndType(str(obj), OpenInferenceMimeTypeValues.TEXT)
 
 
+def _mask_automatic_function_calling_history(
+    response_tree: dict[str, Any],
+    config: TraceConfig,
+) -> bool:
+    """Mask the response's AFC history as input in place and return whether it changed.
+
+    The SDK seeds the history with the request contents, followed by the tool calls
+    and tool results of its automatic function calling loop.
+    """
+    if not (history := response_tree.get("automatic_function_calling_history")):
+        return False
+    if config.hide_inputs:
+        response_tree["automatic_function_calling_history"] = REDACTED_VALUE
+        return True
+    if config.hide_input_images:
+        redacted, changed = _redact_images_with_change(
+            history,
+            hide_input_images=True,
+            base64_image_max_length=int(config.base64_image_max_length or 0),
+        )
+        response_tree["automatic_function_calling_history"] = redacted
+        return changed
+    return False
+
+
 def _as_input_attributes(
     value_and_type: Optional[_ValueAndType],
 ) -> Iterator[tuple[str, AttributeValue]]:
@@ -208,8 +234,8 @@ def _get_attributes_from_inline_data(
 ) -> Iterator[Tuple[str, AttributeValue]]:
     mime_type = get_attribute(inline_data, "mime_type")
     if (
-        mime_type
-        and "image" in mime_type
+        isinstance(mime_type, str)
+        and "image" in (mime_type := mime_type.lower())
         and (data := get_attribute(inline_data, "data")) is not None
     ):
         prefix = f"{MessageAttributes.MESSAGE_CONTENTS}.{content_index}."

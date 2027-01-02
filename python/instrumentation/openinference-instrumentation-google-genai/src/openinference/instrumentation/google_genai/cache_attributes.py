@@ -33,6 +33,14 @@ def get_attributes_from_request(
     # yield the span_kind, in case there is an error below
     yield from get_span_kind_attributes("chain").items()
     params = dict(request_parameters)
+    # http_options can carry per-call credentials (auth headers, proxy URLs)
+    cache_config: Any = params.get("config")
+    if isinstance(cache_config, Mapping):
+        params["config"] = {
+            k: v for k, v in cache_config.items() if k not in ("http_options", "httpOptions")
+        }
+    elif getattr(cache_config, "http_options", None) is not None:
+        params["config"] = cache_config.model_copy(update={"http_options": None})
     if config is not None:
         params = redact_images_from_request_parameters(
             params,

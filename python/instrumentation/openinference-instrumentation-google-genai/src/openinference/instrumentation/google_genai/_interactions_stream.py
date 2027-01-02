@@ -15,6 +15,7 @@ from typing import (
 from opentelemetry import trace as trace_api
 from wrapt import ObjectProxy
 
+from openinference.instrumentation import TraceConfig
 from openinference.instrumentation.google_genai._utils import get_attribute
 from openinference.instrumentation.google_genai._with_span import _WithSpan
 from openinference.instrumentation.google_genai.interactions_attributes import (
@@ -34,6 +35,7 @@ class _InteractionsStream(ObjectProxy):  # type: ignore[misc,name-defined,type-a
         "_with_span",
         "_is_finished",
         "request_parameters",
+        "_config",
     )
 
     def __init__(
@@ -41,16 +43,21 @@ class _InteractionsStream(ObjectProxy):  # type: ignore[misc,name-defined,type-a
         stream: Iterator["InteractionSSEEvent"],
         with_span: _WithSpan,
         request_parameters: Mapping[str, Any],
+        config: TraceConfig | None = None,
     ) -> None:
         super().__init__(stream)
         self._response_accumulator = _InteractionAccumulator()
         self.request_parameters = request_parameters
         self._with_span = with_span
+        self._config = config
 
     def __iter__(self) -> Iterator["InteractionSSEEvent"]:
         try:
             for item in self.__wrapped__:
-                self._response_accumulator.process_chunk(item)
+                try:
+                    self._response_accumulator.process_chunk(item)
+                except Exception:
+                    logger.exception("Failed to accumulate interactions stream event")
                 yield item
         except GeneratorExit:
             # the caller stopped iterating early (break, close(), or the iterator was
@@ -75,7 +82,10 @@ class _InteractionsStream(ObjectProxy):  # type: ignore[misc,name-defined,type-a
     async def __aiter__(self) -> AsyncIterator["InteractionSSEEvent"]:
         try:
             async for item in self.__wrapped__:
-                self._response_accumulator.process_chunk(item)
+                try:
+                    self._response_accumulator.process_chunk(item)
+                except Exception:
+                    logger.exception("Failed to accumulate interactions stream event")
                 yield item
         except GeneratorExit:
             # the caller stopped iterating early (break, close(), or the iterator was
@@ -154,7 +164,7 @@ class _InteractionsStream(ObjectProxy):  # type: ignore[misc,name-defined,type-a
             return
         self._with_span.set_attributes(
             get_attributes_from_response(
-                self.request_parameters, self._response_accumulator.result()
+                self.request_parameters, self._response_accumulator.result(), self._config
             )
         )
         self._with_span.finish_tracing(status=status)
@@ -178,14 +188,14 @@ class _InteractionAccumulator:
         event_type = get_attribute(event, "event_type")
 
         if event_type == "interaction.created":
-            self._interaction = event.interaction
+            self._interaction = event.interaction.model_copy(deep=True)
 
         elif event_type == "interaction.status_update":
             if self._interaction:
                 self._interaction.status = event.status
 
         elif event_type == "step.start":
-            self._set_indexed_item(self._steps, event.index, event.step)
+            self._set_indexed_item(self._steps, event.index, event.step.model_copy(deep=True))
 
         elif event_type == "step.delta":
             self._process_step_delta(event.index, event.delta)
@@ -201,10 +211,8 @@ class _InteractionAccumulator:
                 if (role := get_attribute(event.interaction, "role")) is not None:
                     self._interaction.role = role
                 self._interaction.usage = event.interaction.usage
-                self._assign_accumulated_items()
             else:
-                self._interaction = event.interaction
-                self._assign_accumulated_items()
+                self._interaction = event.interaction.model_copy(deep=True)
 
     def _set_indexed_item(self, items: list[Any], index: int, item: Any) -> None:
         while len(items) <= index:

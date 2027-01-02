@@ -36,6 +36,7 @@ from openinference.instrumentation.google_genai._utils import (
     _get_attributes_from_file_data,
     _get_attributes_from_inline_data,
     _get_token_count_attributes_from_usage_metadata,
+    _mask_automatic_function_calling_history,
     _ValueAndType,
 )
 from openinference.instrumentation.google_genai._with_span import _WithSpan
@@ -58,8 +59,6 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
     __slots__ = (
         "_response_accumulator",
         "_with_span",
-        "_request_scope",
-        "_request_captured",
         "_config",
         "_events",
         "_async_events",
@@ -69,25 +68,18 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
         self,
         stream: Iterator["GenerateContentResponse"],
         with_span: _WithSpan,
-        request_scope: CapturedRequestScope | None = None,
         config: TraceConfig | None = None,
     ) -> None:
         super().__init__(stream)
         self._response_accumulator = _ResponseAccumulator()
         self._with_span = with_span
-        self._request_scope = request_scope
-        self._request_captured = False
         self._config = config
         # Iterators for next() and anext(); a for loop still gets its own, so a
         # break there ends the span as before.
         self._events: Iterator["GenerateContentResponse"] | None = None
         self._async_events: AsyncIterator["GenerateContentResponse"] | None = None
 
-    def _capture_request_once(self) -> None:
-        """Read captured request from ContextVar on first iteration and set on span."""
-        if self._request_captured:
-            return
-        self._request_captured = True
+    def _set_captured_request_attributes(self) -> None:
         try:
             self._with_span.set_attributes(dict(get_input_attributes(self._config)))
             self._with_span.set_attributes(dict(get_tool_attributes()))
@@ -97,16 +89,43 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
                 )
         except Exception:
             logger.exception("Failed to capture request attributes from stream")
-        finally:
-            if self._request_scope is not None:
-                self._request_scope.__exit__(None, None, None)
-                self._request_scope = None
+
+    # The SDK sends the request during the first read, which may happen in another
+    # thread or task than the call that created the stream, so the capture scope is
+    # opened and closed within that read.
+    def _chunks(self) -> Iterator["GenerateContentResponse"]:
+        iterator = iter(self.__wrapped__)
+        with CapturedRequestScope():
+            try:
+                item = next(iterator)
+            except StopIteration:
+                return
+            finally:
+                self._set_captured_request_attributes()
+        yield item
+        for item in iterator:
+            yield item
+
+    async def _async_chunks(self) -> AsyncIterator["GenerateContentResponse"]:
+        iterator = self.__wrapped__.__aiter__()
+        with CapturedRequestScope():
+            try:
+                item = await iterator.__anext__()
+            except StopAsyncIteration:
+                return
+            finally:
+                self._set_captured_request_attributes()
+        yield item
+        async for item in iterator:
+            yield item
 
     def __iter__(self) -> Iterator["GenerateContentResponse"]:
         try:
-            for item in self.__wrapped__:
-                self._capture_request_once()
-                self._response_accumulator.process_chunk(item)
+            for item in self._chunks():
+                try:
+                    self._response_accumulator.process_chunk(item)
+                except Exception:
+                    logger.exception("Failed to accumulate stream chunk")
                 yield item
         except GeneratorExit:
             # the caller stopped iterating early (break, close(), or the iterator was
@@ -130,9 +149,11 @@ class _Stream(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ig
 
     async def __aiter__(self) -> AsyncIterator["GenerateContentResponse"]:
         try:
-            async for item in self.__wrapped__:
-                self._capture_request_once()
-                self._response_accumulator.process_chunk(item)
+            async for item in self._async_chunks():
+                try:
+                    self._response_accumulator.process_chunk(item)
+                except Exception:
+                    logger.exception("Failed to accumulate stream chunk")
                 yield item
         except GeneratorExit:
             # the caller stopped iterating early (break, close(), or the iterator was
@@ -184,7 +205,6 @@ class _SyncStream(_Stream):
                 self._events.close()  # type: ignore[attr-defined]
             else:
                 # Closed before it was read: no generator to close, so end the span here.
-                self._capture_request_once()
                 self._finish_tracing()
         finally:
             self.__wrapped__.close()
@@ -203,7 +223,6 @@ class _AsyncStream(_Stream):
             if self._async_events is not None:
                 await self._async_events.aclose()  # type: ignore[attr-defined]
             else:
-                self._capture_request_once()
                 self._finish_tracing()
         finally:
             await self.__wrapped__.aclose()
@@ -229,6 +248,8 @@ class _ResponseAccumulator:
             ),
             usage_metadata=_DictReplace(),
             model_version=_SimpleStringReplace(),
+            # a snapshot of the whole conversation, repeated on every chunk
+            automatic_function_calling_history=_ListReplace(),
         )
 
     def process_chunk(self, chunk: "GenerateContentResponse") -> None:
@@ -265,6 +286,7 @@ class _ResponseExtractor:
                 # Always serialize the walked tree: besides redacting oversized images,
                 # it base64-encodes inline bytes that safe_json_dumps would otherwise
                 # render as a Python bytes repr.
+                _mask_automatic_function_calling_history(result, self._config)
                 redacted, _ = redact_images_from_output_value(
                     result,
                     base64_image_max_length=int(self._config.base64_image_max_length or 0),
@@ -410,8 +432,8 @@ class _ResponseExtractor:
 class _ValuesAccumulator:
     __slots__ = ("_values",)
 
-    def __init__(self, **values: Any) -> None:
-        self._values: dict[str, Any] = values
+    def __init__(self, values: Optional[Mapping[str, Any]] = None, /, **declared: Any) -> None:
+        self._values: dict[str, Any] = {**(values or {}), **declared}
 
     def __iter__(self) -> Iterator[tuple[str, Any]]:
         for key, value in self._values.items():
@@ -431,6 +453,9 @@ class _ValuesAccumulator:
             elif isinstance(value, _DictReplace):
                 if dict_value := dict(value):
                     yield key, dict_value
+            elif isinstance(value, _ListReplace):
+                if list_value := list(value):
+                    yield key, list_value
             else:
                 yield key, value
 
@@ -455,6 +480,9 @@ class _ValuesAccumulator:
             elif isinstance(self_value, _DictReplace):
                 if isinstance(value, Mapping):
                     self_value += value
+            elif isinstance(self_value, _ListReplace):
+                if isinstance(value, list):
+                    self_value += value
             elif isinstance(self_value, List) and isinstance(value, Iterable):
                 self_value.extend(value)
             else:
@@ -464,7 +492,7 @@ class _ValuesAccumulator:
                 continue
             value = deepcopy(value)
             if isinstance(value, Mapping):
-                value = _ValuesAccumulator(**value)
+                value = _ValuesAccumulator(value)
             self._values[key] = value  # new entry
         return self
 
@@ -633,4 +661,21 @@ class _DictReplace:
             self._val = dict(value)  # First chunk
         else:
             self._val.update(value)  # Merge subsequent chunks
+        return self
+
+
+class _ListReplace:
+    __slots__ = ("_val",)
+
+    def __init__(self) -> None:
+        self._val: Optional[list[Any]] = None
+
+    def __iter__(self) -> Iterator[Any]:
+        if self._val is not None:
+            yield from self._val
+
+    def __iadd__(self, value: Optional[list[Any]]) -> "_ListReplace":
+        if not value:
+            return self
+        self._val = list(value)
         return self

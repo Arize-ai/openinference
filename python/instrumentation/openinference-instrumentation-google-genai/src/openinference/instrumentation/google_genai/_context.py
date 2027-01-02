@@ -34,13 +34,13 @@ _UNSET = object()
 _captured_request: ContextVar[dict[str, Any] | None] = ContextVar("_captured_request")
 
 
-_CAMEL_TO_SNAKE_RE1 = re.compile(r"([A-Z]+)([A-Z][a-z])")
+_CAMEL_TO_SNAKE_RE1 = re.compile(r"(?<=[A-Z])(?=[A-Z][a-z])")
 _CAMEL_TO_SNAKE_RE2 = re.compile(r"([a-z0-9])([A-Z])")
 
 
 def _camel_to_snake(name: str) -> str:
     """Convert camelCase to snake_case."""
-    s1 = _CAMEL_TO_SNAKE_RE1.sub(r"\1_\2", name)
+    s1 = _CAMEL_TO_SNAKE_RE1.sub("_", name)
     return _CAMEL_TO_SNAKE_RE2.sub(r"\1_\2", s1).lower()
 
 
