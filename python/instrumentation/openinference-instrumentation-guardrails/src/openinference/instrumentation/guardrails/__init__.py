@@ -1,8 +1,9 @@
 import contextvars
 import logging
 from importlib import import_module, metadata
-from typing import Any, Collection
+from typing import Any, Callable, Collection, Mapping, Tuple
 
+import opentelemetry.context as context_api
 from opentelemetry import trace as trace_api
 from opentelemetry.instrumentation.instrumentor import (  # type: ignore[import-untyped,unused-ignore]
     BaseInstrumentor,
@@ -12,9 +13,11 @@ from wrapt import ObjectProxy, wrap_function_wrapper
 
 from openinference.instrumentation import OITracer, TraceConfig
 from openinference.instrumentation.guardrails._wrap_guard_call import (
+    _GuardrailsTracer,
     _ParseCallableWrapper,
     _PostValidationWrapper,
     _PromptCallableWrapper,
+    _TraceValidatorResultWrapper,
 )
 from openinference.instrumentation.guardrails.version import __version__
 
@@ -25,6 +28,7 @@ _instruments = ("guardrails-ai>=0.4.5,<0.5.1",)
 _VALIDATION_MODULE = "guardrails.validator_service"
 _LLM_PROVIDERS_MODULE = "guardrails.llm_providers"
 _RUNNER_MODULE = "guardrails.run"
+_TELEMETRY_MODULE = "guardrails.utils.telemetry_utils"
 
 
 class _Contextvars(ObjectProxy):  # type: ignore[misc,name-defined,type-arg,unused-ignore]
@@ -45,6 +49,7 @@ class GuardrailsInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-igno
         "_original_guardrails_runner_step",
         "_original_guardrails_validation_after_run",
         "_original_guard_from_constructors",
+        "_original_trace_validator_result",
     )
 
     def instrumentation_dependencies(self) -> Collection[str]:
@@ -75,12 +80,37 @@ class GuardrailsInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-igno
             name: gd.guard.Guard.__dict__[f"from_{name}"]
             for name in ("pydantic", "string", "rail_string", "rail")
         }
+        guardrails_tracer = _GuardrailsTracer(self._tracer, config)
+
+        def guard_from_constructor_wrapper(
+            wrapped: Callable[..., Any],
+            instance: Any,
+            args: Tuple[Any, ...],
+            kwargs: Mapping[str, Any],
+        ) -> Any:
+            # Given a tracer, Guardrails saves the context current at construction and parents
+            # later guard spans to it when no span is current, so build the Guard under an empty
+            # context to keep later calls out of the trace that built it.
+            token = context_api.attach(context_api.Context())
+            try:
+                return wrapped(*args, **{**kwargs, "tracer": guardrails_tracer})
+            finally:
+                context_api.detach(token)
+
         for name in ("pydantic", "string", "rail_string", "rail"):
             wrap_function_wrapper(
                 "guardrails.guard",
                 f"Guard.from_{name}",
-                lambda f, _, args, kwargs: f(*args, **{**kwargs, "tracer": self._tracer}),
+                guard_from_constructor_wrapper,
             )
+
+        telemetry_module = import_module(_TELEMETRY_MODULE)
+        self._original_trace_validator_result = telemetry_module.trace_validator_result
+        wrap_function_wrapper(
+            _TELEMETRY_MODULE,
+            "trace_validator_result",
+            _TraceValidatorResultWrapper(config=config),
+        )
 
         runner_module = import_module(_RUNNER_MODULE)
         self._original_guardrails_runner_step = runner_module.Runner.step
@@ -106,7 +136,7 @@ class GuardrailsInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-igno
         self._original_guardrails_validation_after_run = (
             validation_module.ValidatorServiceBase.after_run_validator
         )
-        post_validator_wrapper = _PostValidationWrapper(tracer=self._tracer)  # type: ignore[arg-type]
+        post_validator_wrapper = _PostValidationWrapper(tracer=self._tracer, config=config)  # type: ignore[arg-type]
         wrap_function_wrapper(
             _VALIDATION_MODULE,
             "ValidatorServiceBase.after_run_validator",
@@ -134,6 +164,13 @@ class GuardrailsInstrumentor(BaseInstrumentor):  # type: ignore[misc,unused-igno
                 self._original_guardrails_validation_after_run
             )
             self._original_guardrails_validation_after_run = None
+
+        if self._original_trace_validator_result is not None:
+            telemetry_module = import_module(_TELEMETRY_MODULE)
+            setattr(
+                telemetry_module, "trace_validator_result", self._original_trace_validator_result
+            )
+            self._original_trace_validator_result = None
 
         if wrapped := getattr(gd.guard.contextvars, "__wrapped__", None):
             gd.guard.contextvars = wrapped
