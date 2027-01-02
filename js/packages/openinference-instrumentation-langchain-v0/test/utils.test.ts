@@ -1080,4 +1080,44 @@ describe("formatMetadata", () => {
 
     expect(safelyFormatMetadata(run)).toEqual(expected);
   });
+
+  it("should bound exponential shared-reference graphs and binary buffers in formatMetadata", () => {
+    let bomb: unknown = { leaf: "x" };
+    for (let i = 0; i < 25; i += 1) {
+      bomb = [bomb, bomb];
+    }
+    const run = getLangchainRun({
+      extra: {
+        metadata: {
+          bomb,
+          raw: Buffer.alloc(1024),
+          bytes: new Uint8Array(512),
+        },
+      },
+    });
+    const result = safelyFormatMetadata(run);
+    expect(result).not.toBeNull();
+    expect(result?.metadata).toContain("[Truncated: node limit exceeded]");
+    expect(result?.metadata).toContain("[Binary Buffer (1024 bytes)]");
+    expect(result?.metadata).toContain("[Binary Uint8Array (512 bytes)]");
+  });
+
+  it("should not call toJSON on an exponential DAG object", () => {
+    let bomb: unknown = { leaf: "x" };
+    for (let i = 0; i < 25; i += 1) {
+      bomb = [bomb, bomb];
+    }
+    let called = false;
+    const msg = {
+      artifact: bomb,
+      toJSON() {
+        called = true;
+        return { expanded: this.artifact };
+      },
+    };
+    const run = getLangchainRun({ extra: { metadata: { msg } } });
+    const result = safelyFormatMetadata(run);
+    expect(called).toBe(false);
+    expect(result?.metadata).toContain("[Truncated: node limit exceeded]");
+  });
 });
