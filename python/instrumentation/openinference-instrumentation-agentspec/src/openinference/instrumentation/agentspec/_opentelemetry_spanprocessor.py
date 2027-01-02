@@ -81,7 +81,10 @@ def _flatten_attribute_dict(attribute: Dict[str, Any]) -> Dict[str, Any]:
             # as a separate entry with name `attribute_name.key`
             for inner_key, inner_value in _flatten_attribute_dict(value).items():
                 flattened_attribute[f"{key}.{inner_key}"] = inner_value
-        else:
+        elif value is not None:
+            # None is not a value OpenTelemetry accepts, and serializing it would record
+            # the string "null", e.g. `llm.input_messages.0.message.id` for a message
+            # that carries no id.
             flattened_attribute[key] = value
     return flattened_attribute
 
