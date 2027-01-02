@@ -42,8 +42,201 @@ const onError = (message: string) => (error: unknown) => {
   );
 };
 
+const MAX_SERIALIZED_NODES = 10_000;
+const MAX_SERIALIZED_DEPTH = 64;
+const MAX_SERIALIZED_CHARS = 1_000_000;
+
+/**
+ * Checks whether an object graph stays within node/depth budgets when walked
+ * by path (without calling `toJSON`). Prevents `Serializable.toJSON()` from
+ * expanding exponential YAML alias bombs before the bounded serializer runs.
+ * @param root - Root object to inspect.
+ * @returns True if path-expansion stays within budget and has no cycles.
+ */
+function isWithinSerializationBudget(root: object, budget: { remaining: number }): boolean {
+  const active = new WeakSet<object>();
+
+  const walk = (val: unknown, depth: number): boolean => {
+    if (val === null || typeof val !== "object") {
+      return true;
+    }
+    if (ArrayBuffer.isView(val) || val instanceof ArrayBuffer || val instanceof Date) {
+      return true;
+    }
+    budget.remaining -= 1;
+    if (budget.remaining < 0 || depth > MAX_SERIALIZED_DEPTH || active.has(val)) {
+      return false;
+    }
+    active.add(val);
+    try {
+      if (Array.isArray(val)) {
+        if (val.length > budget.remaining) {
+          return false;
+        }
+        for (let i = 0; i < val.length; i += 1) {
+          if (!walk(val[i], depth + 1)) {
+            return false;
+          }
+        }
+        return true;
+      }
+      for (const entry of Object.values(val)) {
+        if (!walk(entry, depth + 1)) {
+          return false;
+        }
+      }
+      return true;
+    } finally {
+      active.delete(val);
+    }
+  };
+
+  return walk(root, 0);
+}
+
+function formatBinaryPlaceholder(val: object): string | null {
+  if (ArrayBuffer.isView(val)) {
+    const label = Buffer.isBuffer(val) ? "Buffer" : val.constructor?.name || "TypedArray";
+    return JSON.stringify(`[Binary ${label} (${val.byteLength} bytes)]`);
+  }
+  if (val instanceof ArrayBuffer) {
+    return JSON.stringify(`[Binary ArrayBuffer (${val.byteLength} bytes)]`);
+  }
+  return null;
+}
+
+/**
+ * Serializes a value to JSON while bounding visited nodes, nesting depth,
+ * and total output characters. Prevents exponential YAML alias expansion and
+ * byte-by-byte binary buffer expansion from exhausting the heap or stalling
+ * the event loop.
+ * @param value - Value to serialize.
+ * @returns JSON string representation, or undefined when not JSON-serializable.
+ */
+function boundedJSONStringify(value: unknown): string | undefined {
+  let visitedNodes = 0;
+  let totalChars = 0;
+  let charLimitHit = false;
+  const precheckBudget = { remaining: MAX_SERIALIZED_NODES };
+  const out: string[] = [];
+  const active = new WeakSet<object>();
+
+  const pushRaw = (chunk: string): void => {
+    totalChars += chunk.length;
+    out.push(chunk);
+  };
+
+  const pushLeaf = (chunk: string): void => {
+    if (charLimitHit || totalChars + chunk.length > MAX_SERIALIZED_CHARS) {
+      charLimitHit = true;
+      pushRaw('"[Truncated: char limit exceeded]"');
+      return;
+    }
+    pushRaw(chunk);
+  };
+
+  const writeArray = (arr: unknown[], depth: number): void => {
+    pushRaw("[");
+    for (let i = 0; i < arr.length; i += 1) {
+      if (i > 0) {
+        pushRaw(",");
+      }
+      if (!write(arr[i], depth + 1, String(i))) {
+        pushRaw("null");
+      }
+    }
+    pushRaw("]");
+  };
+
+  const writeObject = (obj: object, depth: number): void => {
+    pushRaw("{");
+    let wroteAny = false;
+    for (const [k, entry] of Object.entries(obj)) {
+      const beforeLen = out.length;
+      const beforeChars = totalChars;
+      if (wroteAny) {
+        pushRaw(",");
+      }
+      pushRaw(JSON.stringify(k));
+      pushRaw(":");
+      if (write(entry, depth + 1, k)) {
+        wroteAny = true;
+      } else {
+        out.length = beforeLen;
+        totalChars = beforeChars;
+      }
+    }
+    pushRaw("}");
+  };
+
+  const writeObjectValue = (val: object, depth: number, key?: string): boolean => {
+    // Emit compact binary placeholders even after the node budget is exhausted.
+    const binary = formatBinaryPlaceholder(val);
+    if (binary !== null) {
+      pushLeaf(binary);
+      return true;
+    }
+    visitedNodes += 1;
+    if (visitedNodes > MAX_SERIALIZED_NODES) {
+      pushRaw('"[Truncated: node limit exceeded]"');
+      return true;
+    }
+    if (depth > MAX_SERIALIZED_DEPTH) {
+      pushRaw('"[Truncated: max depth exceeded]"');
+      return true;
+    }
+    if (active.has(val)) {
+      pushRaw('"[Circular]"');
+      return true;
+    }
+    active.add(val);
+    try {
+      const toJSON = (val as { toJSON?: (k?: string) => unknown }).toJSON;
+      if (typeof toJSON === "function") {
+        if (val instanceof Date || isWithinSerializationBudget(val, precheckBudget)) {
+          return write(toJSON.call(val, key), depth + 1, key);
+        }
+        pushRaw('"[Truncated: node limit exceeded]"');
+        return true;
+      }
+      if (charLimitHit) {
+        pushRaw('"[Truncated: char limit exceeded]"');
+        return true;
+      }
+      if (Array.isArray(val)) {
+        writeArray(val, depth);
+      } else {
+        writeObject(val, depth);
+      }
+      return true;
+    } finally {
+      active.delete(val);
+    }
+  };
+
+  const write = (val: unknown, depth: number, key?: string): boolean => {
+    if (val === null || typeof val === "boolean" || typeof val === "string") {
+      pushLeaf(JSON.stringify(val));
+      return true;
+    }
+    if (typeof val === "number") {
+      pushLeaf(Number.isFinite(val) ? String(val) : "null");
+      return true;
+    }
+    if (typeof val === "bigint") {
+      throw new TypeError("Do not know how to serialize a BigInt");
+    }
+    if (typeof val !== "object") {
+      return false;
+    }
+    return writeObjectValue(val, depth, key);
+  };
+
+  return write(value, 0) ? out.join("") : undefined;
+}
+
 const safelyJSONStringify = withSafety({
-  fn: JSON.stringify,
+  fn: boundedJSONStringify,
   onError: onError("Error stringifying JSON"),
 });
 
