@@ -757,8 +757,56 @@ function formatToolCalls(run: Run) {
   return toolAttributes;
 }
 
+const REDACTED_METADATA_VALUE = "[REDACTED]";
+const CREDENTIAL_METADATA_KEY_RE =
+  /(?:^|[_./:-])(?:api[_-]?key|access[_-]?token|auth[_-]?token|bearer[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|secret|password|passwd|pwd|credential|credentials|authorization|cookie|set[_-]?cookie|x[_-]?api[_-]?key|token(?!_(?:count|limit|length|usage)))(?:$|[_./:-])/i;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!isObject(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function isCredentialMetadataKey(key: string): boolean {
+  const normalized = key
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2");
+  return CREDENTIAL_METADATA_KEY_RE.test(normalized);
+}
+
+function redactMetadataCredentials(value: unknown, seen = new WeakSet<object>()): unknown {
+  if (Array.isArray(value)) {
+    if (seen.has(value)) {
+      return "[Circular]";
+    }
+    seen.add(value);
+    const out = value.map((item) => redactMetadataCredentials(item, seen));
+    seen.delete(value);
+    return out;
+  }
+  if (!isPlainObject(value)) {
+    return value;
+  }
+  if (seen.has(value)) {
+    return "[Circular]";
+  }
+  seen.add(value);
+  const redacted: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    redacted[key] = isCredentialMetadataKey(key)
+      ? REDACTED_METADATA_VALUE
+      : redactMetadataCredentials(entry, seen);
+  }
+  seen.delete(value);
+  return redacted;
+}
+
 /**
  * Formats the metadata of a langchain run into OpenInference attributes.
+ * Credential-named entries (e.g. API keys copied from RunnableConfig.configurable)
+ * are redacted before serialization.
  * @param run - The langchain run to extract the metadata from
  * @returns The OpenInference attributes for the metadata
  */
@@ -767,7 +815,9 @@ function formatMetadata(run: Run) {
     return null;
   }
   return {
-    [SemanticConventions.METADATA]: safelyJSONStringify(run.extra.metadata),
+    [SemanticConventions.METADATA]: safelyJSONStringify(
+      redactMetadataCredentials(run.extra.metadata),
+    ),
   };
 }
 
