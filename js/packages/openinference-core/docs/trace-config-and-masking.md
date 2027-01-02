@@ -182,7 +182,7 @@ attributes set on it:
 | `llm.response.model_name`, `output.value` (JSON, LLM spans) | `gen_ai.response.model` |
 | `output.value` (JSON, LLM spans) | `gen_ai.response.id` |
 | `llm.tools.*` | `gen_ai.tool.definitions` (JSON) |
-| `tool.*`, `output.value` (TOOL spans) | `gen_ai.tool.name`, `gen_ai.tool.type`, `gen_ai.tool.description`, `gen_ai.tool.call.id`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result` |
+| `tool.*`, `tool_call.function.arguments`, `input.value` (JSON object), `output.value` (TOOL spans) | `gen_ai.tool.name`, `gen_ai.tool.type`, `gen_ai.tool.description`, `gen_ai.tool.call.id`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result` |
 | `retrieval.documents.*`, `input.value` (RETRIEVER spans) | `gen_ai.retrieval.documents` (JSON), `gen_ai.retrieval.query.text` |
 | `embedding.embeddings.*` (EMBEDDING spans) | `gen_ai.embeddings.dimension.count` |
 
