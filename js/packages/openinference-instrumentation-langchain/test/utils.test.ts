@@ -447,6 +447,21 @@ describe("formatMessages", () => {
               content: null,
               additional_kwargs: null,
             },
+            {
+              ...getLangchainMessage({
+                lc_kwargs: {
+                  content: "should-not-leak-undefined",
+                  additional_kwargs: {
+                    function_call: {
+                      name: "secret_fn",
+                      args: "{}",
+                    },
+                  },
+                },
+              }),
+              content: undefined,
+              additional_kwargs: undefined,
+            },
           ],
         ],
       });
@@ -461,6 +476,9 @@ describe("formatMessages", () => {
           {
             "message.role": "user",
             "message.content": "",
+          },
+          {
+            "message.role": "user",
           },
           {
             "message.role": "user",
