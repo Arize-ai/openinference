@@ -775,6 +775,17 @@ def _get_attributes_from_inline_data(
         logger.debug("Failed to extract file data attributes.")
 
 
+def _get_attributes_from_file_data(
+    file_data: types.FileData, prefix: str = ""
+) -> Iterator[tuple[str, AttributeValue]]:
+    if file_data.file_uri and file_data.mime_type and "image" in file_data.mime_type:
+        yield (
+            f"{prefix}{MessageContentAttributes.MESSAGE_CONTENT_IMAGE}.{ImageAttributes.IMAGE_URL}",
+            file_data.file_uri,
+        )
+        yield f"{prefix}{MessageContentAttributes.MESSAGE_CONTENT_TYPE}", "image"
+
+
 @stop_on_exception
 def _get_attributes_from_parts(
     obj: Iterable[types.Part],
@@ -817,6 +828,9 @@ def _get_attributes_from_parts(
         elif inline_data := part.inline_data:
             prefix = f"{span_attribute}.{message_index}.{MESSAGE_CONTENTS}.{i}."
             yield from _get_attributes_from_inline_data(inline_data, prefix)
+        elif file_data := part.file_data:
+            prefix = f"{span_attribute}.{message_index}.{MESSAGE_CONTENTS}.{i}."
+            yield from _get_attributes_from_file_data(file_data, prefix)
 
 
 @stop_on_exception
