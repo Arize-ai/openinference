@@ -1080,4 +1080,76 @@ describe("formatMetadata", () => {
 
     expect(safelyFormatMetadata(run)).toEqual(expected);
   });
+
+  it("should redact credential-named metadata keys without altering benign keys or mutating input", () => {
+    const metadata: Record<string, unknown> = {
+      apiKey: "dummy-api-key",
+      openAIApiKey: "dummy-openai-key",
+      openai_api_key: "dummy-snake-key",
+      accessToken: "dummy-access-token",
+      authorization: "Bearer dummy",
+      "x-api-key": "dummy-header-key",
+      "openai.api_key": "dummy-dotted-key",
+      AWS_SECRET_ACCESS_KEY: "dummy-aws-secret",
+      nested: {
+        clientSecret: "dummy-secret",
+        password: "dummy-password",
+        safe: "keep-me",
+      },
+      items: [{ token: "dummy-token", label: "ok" }],
+      max_tokens: 512,
+      token_count: 42,
+      tokenizer: "cl100k_base",
+      author: "alice",
+      session_id: "sess-1",
+    };
+    const run = getLangchainRun({ extra: { metadata } });
+    const result = safelyFormatMetadata(run);
+    expect(result).toEqual({
+      metadata: JSON.stringify({
+        apiKey: "[REDACTED]",
+        openAIApiKey: "[REDACTED]",
+        openai_api_key: "[REDACTED]",
+        accessToken: "[REDACTED]",
+        authorization: "[REDACTED]",
+        "x-api-key": "[REDACTED]",
+        "openai.api_key": "[REDACTED]",
+        AWS_SECRET_ACCESS_KEY: "[REDACTED]",
+        nested: {
+          clientSecret: "[REDACTED]",
+          password: "[REDACTED]",
+          safe: "keep-me",
+        },
+        items: [{ token: "[REDACTED]", label: "ok" }],
+        max_tokens: 512,
+        token_count: 42,
+        tokenizer: "cl100k_base",
+        author: "alice",
+        session_id: "sess-1",
+      }),
+    });
+    expect(metadata.apiKey).toBe("dummy-api-key");
+  });
+
+  it("should handle circular references, shared siblings, and preserve non-plain objects safely", () => {
+    const ts = new Date("2027-01-01T00:00:00.000Z");
+    const shared = { note: "ok" };
+    const metadata: Record<string, unknown> = {
+      apiKey: "dummy-key",
+      createdAt: ts,
+      a: shared,
+      b: shared,
+    };
+    metadata.self = metadata;
+    const run = getLangchainRun({ extra: { metadata } });
+    expect(safelyFormatMetadata(run)).toEqual({
+      metadata: JSON.stringify({
+        apiKey: "[REDACTED]",
+        createdAt: ts,
+        a: { note: "ok" },
+        b: { note: "ok" },
+        self: "[Circular]",
+      }),
+    });
+  });
 });
